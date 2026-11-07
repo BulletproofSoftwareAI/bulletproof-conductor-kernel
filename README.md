@@ -130,6 +130,10 @@ See [`API.md §11 Versioning Rules`](API.md) for how semver applies to each part
 
 ---
 
+## Known issues in this release
+
+- **The first spawn of a stream is not recorded when `jsonpatch` is installed.** `lib/stream/stream-state-mutate.sh` falls back to its built-in patcher only on `ImportError`. With `jsonpatch` installed, which `lib/stream/STATE-PERSISTENCE.md` recommends for production, appending to `/spawned_workflow_ids/-` on a stream state that has no `spawned_workflow_ids` yet raises `JsonPointerException`: the script exits 1 with a traceback, and neither the state change nor its `stream.state_mutate` audit event is written, to the database or to the JSONL fallback. `stream-spawn-workflow.sh` ignores that exit status and still prints `{"ok":true}`, so the spawned workflow is missing from the parent's `spawned_workflow_ids`, and every later spawn fails the same way. Without `jsonpatch` the built-in patcher creates the list and the append works. This is why `tests/test-stream-audit-fallback.sh` fails 8 of 60 checks on GitHub's ubuntu runner, which ships `python3-jsonpatch`; it passes 60 of 60 where `jsonpatch` is absent.
+
 ## Security
 
 Security issues: see [`SECURITY.md §17.2`](SECURITY.md) for the coordinated disclosure policy. Do **not** open public issues or PRs for vulnerabilities.
