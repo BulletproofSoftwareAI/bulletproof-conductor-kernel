@@ -1,0 +1,85 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:a29cb98f-0cfa-4c18-a073-01d482ddebc9",
+  "version": 2,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "bom-ref": "pkg:generic/conductor-kernel@0.2.8",
+      "name": "conductor-kernel",
+      "version": "0.2.8",
+      "description": "Domain-agnostic orchestration kernel for multi-agent workflows in Claude Code (a Claude Code plugin).",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:generic/conductor-kernel@0.2.8",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bulletproofsoftware-ai/bulletproof-conductor-kernel"
+        }
+      ]
+    }
+  },
+  "components": [],
+  "compositions": [
+    {
+      "aggregate": "complete",
+      "assemblies": [
+        "pkg:generic/conductor-kernel@0.2.8"
+      ],
+      "comment": "Composition is COMPLETE \u2014 the kernel bundles NO third-party packages. It comprises Markdown agent/skill definitions, JSON Schema state contracts, Bash and Python (standard library) scripts, and JavaScript templates. Run-time tools the scripts call (bash, python3, jq, sqlite3, curl, uuidgen; the optional Python packages jsonschema and mcp; gitleaks, syft) are OPERATOR-PROVIDED environment dependencies, not bundled with the kernel (see docs/SBOM.md)."
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:generic/conductor-kernel@0.2.8",
+      "dependsOn": []
+    }
+  ],
+  "vulnerabilities": [],
+  "properties": [
+    {
+      "name": "cyclonedx:cisa:minimum-elements:supplier-name",
+      "value": "conductor-kernel maintainers"
+    },
+    {
+      "name": "cyclonedx:cisa:minimum-elements:component-name",
+      "value": "conductor-kernel"
+    },
+    {
+      "name": "cyclonedx:cisa:minimum-elements:component-version",
+      "value": "0.2.8"
+    },
+    {
+      "name": "cyclonedx:cisa:minimum-elements:other-unique-identifier",
+      "value": "pkg:generic/conductor-kernel@0.2.8"
+    },
+    {
+      "name": "cyclonedx:cisa:minimum-elements:dependency-relationship",
+      "value": "none \u2014 the root component bundles no dependencies"
+    },
+    {
+      "name": "cyclonedx:cisa:minimum-elements:sbom-author",
+      "value": "conductor-kernel:supply-chain-security agent (manual run, Phase 8)"
+    },
+    {
+      "name": "cyclonedx:cisa:minimum-elements:timestamp",
+      "value": "2026-10-29T00:00:00Z"
+    },
+    {
+      "name": "conductor-kernel:sbom-generation-method",
+      "value": "manual-author (Syft unavailable at authoring time); no CI job generates it. Re-generate with Syft whenever the composition changes (OH-3)"
+    },
+    {
+      "name": "conductor-kernel:sbom-verified-by",
+      "value": "scripts/verify-agent-tools.sh + manual file enumeration; install commands: brew install syft OR curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh"
+    }
+  ]
+}

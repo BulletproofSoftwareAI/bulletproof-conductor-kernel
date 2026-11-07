@@ -1,0 +1,147 @@
+# Security Policy — conductor-kernel
+
+This document is the canonical security policy and threat model summary for `conductor-kernel`. Its structure is prescribed by `API.md §17` (RC-14 / F-21). Six sections follow in order.
+
+It describes **what the shipped code does**. Controls that the design specifies but no shipped code implements are listed separately in §17.6, in the table **"Specified, not implemented"**. Do not rely on anything in that table.
+
+---
+
+## 17.1 Threat Model Summary
+
+`conductor-kernel` is a Claude Code plugin. It ships Markdown agent and skill definitions, JSON Schema state contracts, a `SessionStart` and a `PostToolUse` hook, the stream-mode shell scripts under `lib/stream/`, an opt-in workflow-mode audit emitter (`hooks/scripts/lib/audit_emitter.py`), and maintainer/verification scripts under `scripts/`. Domain plugins (for example `conductor-dev`) dispatch the kernel's agents with Claude Code's own Task tool; the kernel does not mediate dispatch, memory recall or validation. The `kernel.*` workflow and shared "primitives" named in `API.md §4` and `§6` are prose contracts that the orchestrating model follows (`lib/dispatcher-core.md`); they have no executable implementation.
+
+The threat model was developed using **STRIDE**, **OWASP LLM Top 10 (2025)**, **MITRE ATLAS**, **SLSA v1.0**, and **NIST SSDF (SP 800-218 v1.1)**, evaluating the public API surface for identity, dispatch, gate-enforcement, and audit risks.
+
+### Controls that ship
+
+- **Phase-gate hook.** `hooks/scripts/post-state-write.sh` runs after every `Write`/`Edit` of a workflow state file. At the STANDARD, MAJOR and CRITICAL tiers, a phase transition whose required gates are not satisfied (per `schemas/gate-contract.json`), or that is attempted with uncommitted changes in the state directory, is reported as a block: the hook prints `{"decision":"block","reason":…}` on stdout and the reason on stderr and exits 2. It is a PostToolUse hook, so the write has **already landed**; the hook reports the block to Claude and keeps its phase cache at the previous phase, so every later state write re-blocks until the gates pass. MINOR and TRIVIAL tiers get advisory warnings only. Schema validation in the same hook is warn-only.
+- **Stream event authentication (F-10).** `subscriptions[].authentication` is REQUIRED in `stream-state.schema.json`. `lib/stream/stream-handle-event.sh` verifies authentication BEFORE schema validation and dispatches nothing on failure (`KER-SE-004`, audited as `stream.event_auth_failure`). The subscription is the one in the stream's stored state (`stream-state-get.sh`) whose `source` matches the event; a subscription supplied by the caller is ignored, a stream with no stored state is rejected (`KER-SE-001`), and an event with no matching subscription or unreadable state is rejected (`KER-SE-004`). The `hmac` (hmac-sha256) and `shared_secret` kinds verify; `kind: "none"` is accepted only when the stored subscription has `audit_warning_acknowledged: true` (`stream-init.sh` refuses it otherwise, `KER-SI-005`); `oauth_jwt` and `mtls` always fail.
+- **Stream budget presence (RC-7).** `lib/stream/stream-init.sh` refuses a stream with no budget (`KER-SI-006`). Nothing enforces the budget's limits afterwards.
+- **Inline n8n credential stripping (RC-9).** `stream-init.sh` strips credential-like fields (`n8n_api_token`, `api_key`, `password`, `secret`, `token`) from its config and reports `stream.inline_credential_rejected`.
+- **Gemini validator fails closed.** The `gemini-validator` agent reaches Gemini only through `scripts/agy-print.sh` (the `agy` CLI). If `agy` or the kernel cannot be found, or the call fails, the verdict is `VERDICT: ERROR`, never a silent pass.
+- **Substrate audit transport trust.** The `substrate` transport of the audit emitter takes the interpreter and working directory only from an operator-owned config file outside the project (see `docs/ADMINISTRATOR.md`, `CONDUCTOR_AUDIT_SUBSTRATE_CONFIG`); values in the state file are ignored.
+- **No shell value becomes Python source.** Hook and script values are passed to Python through argv/env (`tests/test-hook-injection.sh`, `tests/test-script-injection.py`).
+- **Agent tool lists.** Every agent declares a `tools:` list, the frontmatter key Claude Code enforces for subagents (`scripts/verify-agent-tools.sh`). The lists are broad (several include `Write`, `Edit` and `Bash`; `analyze-codebase` and `recovery-engine` include `Task`); see `docs/ADMINISTRATOR.md`.
+
+### Critical findings
+
+Four CRITICAL findings drove the API design. Only F-10 is implemented:
+
+- **F-10 — Unauthenticated stream event ingestion.** Implemented as described above.
+- **F-02 — Indirect prompt injection on agent dispatch** (envelope form `dispatch_agent_v2`), **F-05 — Cross-domain memory leakage** (mandatory domain filter, `KER-MR-005`), and **F-07 — HUMAN_GATE bypass** (`gates_evaluate_and_enforce`, `KER-GE-002`): the mitigations are specified in `API.md §4`/`§6` but **not implemented** — see §17.6. The kernel ships no human-approval gate; that is a domain-plugin / governance-plugin concern.
+
+### High and medium findings
+
+Eight HIGH and seven MEDIUM findings produced further specified controls (per-trace dispatch budgets, HMAC-token gated audit writes, the audit redactor hook, data classification on Gemini validation, recovery override scoping, `state_init` path validation, workflow-state `additionalProperties: false`). Except where §17.6 says otherwise, these are **not implemented**. The `prompt_ref`/`response_ref` audit form exists only as fields in `schemas/events/audit-event.schema.json`.
+
+### Residual risks
+
+The residual risks and every unimplemented control are enumerated in `§17.6 Known Limitations`. `plugin.json` lists the names `kernel.memory_recall_cross_domain`, `kernel.audit_verify` and `kernel.local_validate` as reserved; nothing implements them.
+
+---
+
+## 17.2 Coordinated Disclosure
+
+```
+Report security issues privately via: GitHub private vulnerability reporting
+                                      https://github.com/bulletproofsoftware-ai/bulletproof-conductor-kernel/security/advisories/new
+GPG key fingerprint:                  6931 BF66 8102 203A 51A1  48C7 FB57 C3EF 125A 0BCE
+GPG long key id:                      FB57C3EF125A0BCE
+GPG key (armored public block):       docs/security-pgp-public-key.asc
+Key algorithm / expiry:               ed25519 (cert+sign) / cv25519 (encrypt) — expires 2028-05-13
+Auto-acknowledgment SLA:              24 hours
+Triage SLA:                           14 days (severity classification + remediation plan)
+Public disclosure SLA:                90 days (responsible-disclosure window; mutual agreement may extend)
+Safe-harbor language:                 Researchers who follow this policy receive a non-prosecution commitment for good-faith research that does not exfiltrate user data, degrade availability, or violate the privacy of third parties.
+Hall of fame:                         not maintained — researchers credited inline in the public advisory issued for each fix
+```
+
+GitHub private vulnerability reporting must be enabled and the GPG key published before a public release tag is cut (per the Phase 8 OSS-release pre-flight in `API.md §12.3`).
+
+Do **not** open a public GitHub issue or pull request for a vulnerability. Use the GitHub private vulnerability reporting link above; we will coordinate a private fix and a public advisory after a fix is available.
+
+---
+
+## 17.3 Supported Versions
+
+| Version    | Support status                | Until           |
+|------------|-------------------------------|-----------------|
+| 0.2.x      | Active (current: 0.2.8)       | 0.3.0 release   |
+| < 0.2.0    | Not supported                 | n/a             |
+
+This table is updated on every release. The current 0.2.x line receives security fixes as patch releases. Earlier versions are unsupported.
+
+---
+
+## 17.4 Data Flow & Classifications
+
+This section enumerates every data flow that crosses a trust boundary in `conductor-kernel`. Operators are responsible for verifying each flow matches their compliance posture before deployment.
+
+- **Stream-mode audit: local.** The seven event-emitting stream scripts (`lib/stream/stream-{init,handle-event,pause,resume,health,spawn-workflow,state-mutate}.sh`) write each event through `kernel_audit_emit` (`scripts/lib/paths.sh`): a plain `INSERT` (Python `sqlite3`, bound parameters, up to 2 s wait on a lock) into the governance-plugin audit database at the path `kernel_audit_db_path` resolves. There is no token, signature or HMAC on these writes, and the kernel does not set the database's file mode. When the database is absent, or it exists but the `INSERT` fails (no `audit_events` table or a different schema, a read-only file, a lock held past the wait), the event is appended to the JSONL fallback file (`$CONDUCTOR_AUDIT_FALLBACK`, default `<kernel root>/.audit-fallback.jsonl`, inside the plugin install directory) and the database error is printed on stderr. When the fallback cannot be written either, the script prints `AUDIT EVENT LOST` on stderr and the emit returns non-zero (pause, resume, health, spawn-workflow and state-mutate then exit non-zero; init and handle-event keep their own exit code).
+- **Workflow-mode audit: opt-in, may leave the machine.** `hooks/scripts/lib/audit_emitter.py` sends nothing unless `audit_sink.enabled` is true in the state file. When enabled it sends over the configured transport: `syslog-udp` (the default when `transport` is omitted) and `syslog-tcp` (both cleartext), `syslog-tls`, `http`/`https` (an `X-Conductor-Signature` HMAC-SHA256 header is added only when `auth.hmac_secret_env` names a set variable), `file`, or `substrate` (runs an operator-supplied external CLI, `substrate_orchestrator.conduct_audit`, which is not shipped with the kernel). Network transports egress audit content to the configured target. Every event the emitter computes is queued in an outbox together with the prior-state snapshot it was derived from, so the snapshot never advances past events that are not saved. The outbox lives in `<state-dir>/.conductor-cache/audit-outbox.json`; when that cannot be written (a read-only cache, a non-file in the way, an unreadable outbox left in place), the queue and its snapshot go to `<state-dir>/.conductor-audit-outbox.json` instead. That fallback is on the same filesystem as the cache, so it does not help on a full disk. It is sent oldest first and stops at the first failed send; a record leaves it only once sent. So a failed event is sent on a later state write, in order and before newer events, even if the state has moved on in between (a gate that failed then passed still reports its `gate_block`). Delivery is at least once: each record carries a stable `event_id`, and delivered ids are remembered so a re-derived event is not sent again; the cases that can send one twice are listed below. Parallel emitters on one state file serialise on an exclusive lock (`audit-outbox.lock`, waited on for at most 3 s). After taking it, and before each outbox write, an emitter checks that the lock file is still the one it locked; if it was deleted or replaced, the emitter writes its queue to a spill file instead of over the outbox and stops sending. An emitter that times out keeps the state it read in a uniquely named spill file, which the next emitter diffs in order; when no spill file can be written either, it diffs from the snapshot on disk and sends at once, possibly ahead of older queued events, rather than drop them. Files are fsynced before the atomic rename and the directory after it, so a queue survives a killed process and, on filesystems that honour fsync, a power loss. Limits: when neither outbox location can be written, the queue and the state writes it came from go to a spill file (in the cache, else beside the state file), which is sent from and read like an outbox, and `audit_sink.last_error` starts with `AUDIT OUTBOX NOT SAVED`. When no spill file can be written either (a full disk defeats all three, since they share a filesystem), the events of that write exist only in memory: they are sent if the sink is up; otherwise they are not kept and the snapshot stays where it was. When the state directory itself is read-only, the state file cannot be rewritten either, so `last_error` is not updated at all: the emitter prints an `audit_emitter: ALERT:` line on stderr and the hook shows it to the operator as its `systemMessage` (`AUDIT EVENTS AT RISK: ...`), which is then the only record. An outbox, fallback or spill file that cannot be read (mode 000, another owner) is left in place, never written over or deleted, and read again on every write, so its events are sent once it becomes readable (after the events sent while it was unreadable: order across that period is not kept). Queued records from every home and spill file are merged by `event_id` and each is sent once; sent ids are remembered in the queue file's `delivered` list: the last 2,000, and every older one that a queue file still present (unreadable, or impossible to remove) held when it was last read, up to 20,000 more. Order depends neither on the clock nor on file identity (inode, size, mtime): each emitter that holds the lock takes the next value of a counter kept in the lock file before it reads the state file, every snapshot is saved with the counter of the write it came from, and the lock file names the home that holds the newest one. When that snapshot cannot be read, or a state write taken since it is missing while some queue file cannot be read, no events are derived: each state write is held, with its counter, in whichever home can be written, and the held writes are diffed in counter order once everything needed can be read. As tested, with the lock file intact and the `.conductor-cache` directory readable: no event is lost under any sequence of either outbox, `prior_state.json` or a spill file being unreadable or impossible to remove, for up to 100 distinct held state writes, with the clock stepped an hour back or forward between writes and with 8 emitters per write; and a record sent while a copy of it stays behind in such a file is not sent again after more than 2,000 further events. Duplicates are possible: a crash between a send and the outbox rewrite re-sends that record with the same `event_id`; a state kept by an emitter that timed out on the lock is diffed after the snapshot that is current when it is read, so when it is older than that snapshot its transitions are sent again (with new ids); a crash while a queue is being saved, a deleted `prior_state.json` (the next write derives from an older snapshot, and `last_error` says so) and giving up the wait (below) derive transitions again; and past 20,000 pinned older ids `last_error` says the others may be sent twice; and a record already sent can be sent again, with the same `event_id`, while the cache outbox (which holds the list of delivered ids) cannot be read and a copy of that record remains in a fallback or spill file that could not be removed (the same applies to the `audit_events_lost` record of a file that becomes unreadable again). Known limitation, not reported: write order is kept in a counter inside `.conductor-cache/audit-outbox.lock`. If that file is deleted, torn, replaced by an older copy or cannot be opened (including a `.conductor-cache` directory at mode 000) while the cache outbox, `prior_state.json` or the fallback outbox cannot be read, gate transitions written in that period can be lost with no `audit_events_lost` record, and `last_error` is then cleared. Apart from that, losses are possible in two cases, each reported to the sink as an `audit_events_lost` record (payload `reason`, `count`, `first_seq`, `last_seq`) as well as in `last_error` and on stderr: after 100 distinct held state writes the emitter stops waiting for the unreadable snapshot and diffs from the newest one it can read, so transitions kept only in the unreadable file are not derived; and held state writes whose file was deleted, or torn and moved aside, before it could be read. An HTTP sink's error is reported as its status code, and any other HTTP-layer failure (a malformed status line, a dropped connection, a refused redirect) as the exception's class name only; text the sink sent (reason phrase, body, status line, redirect target) is never reported, and alert text is reduced to printable ASCII. A torn file is moved aside (`<name>.corrupt-<time>-<pid>`); its complete records are re-sent and `last_error` says how many were recovered and how many were lost. Either kind of loss also queues one `audit_events_lost` record (severity `error`; payload `file`, `reason`, `recovered`, `lost` (null when unknown), `moved_to`, `left_in_place`), sent whether or not it is listed in `events_to_emit`, so a later clean write that clears `last_error` does not hide it. `last_error` is not cleared while any event is still queued. The outbox holds at most 1,000 records: past that the oldest are dropped and replaced by one `audit_events_dropped` record (severity `error`, with the count per event type), the drop is written to `audit_sink.last_error` and logged on stderr. Ad-hoc events (`gate_cold_start` and the enforcement-visibility events) go through the same outbox. The enforcement-visibility events `gate_shed`, `domain_initiator_mismatch` and `phase_unparseable` are sent whenever the sink is enabled, even if not listed in `events_to_emit`.
+- **Gemini egress: `gemini-validator`, `research`, `pentest-coordinator` agents.** These agents call the `agy` CLI through `scripts/agy-print.sh` with a prompt that includes the content under review. **This egresses that content to Google's Gemini service.** No code checks a data classification before the call: do not dispatch these agents on content you may not send to Google.
+- **Memory egress: depends on your memory server.** Agents that declare `mcp__claude-memory__*` tools (e.g. `retrospective`, `prediction-engine`) call an optional, external memory MCP server that the kernel does not ship. Where that server stores data is its own configuration. Stream-mode state is read and written directly over Qdrant's REST API at `QDRANT_URL` (default `http://localhost:6333`, optional `QDRANT_API_KEY`). Pointing either at a remote host creates egress.
+- **n8n egress: per stream configuration.** Stream-mode scripts call the n8n REST API at the configured `n8n_url` / `N8N_URL` (default `http://localhost:5679`). The kernel does not store n8n credentials, but `stream-init.sh`, `stream-handle-event.sh`, `stream-pause.sh`, `stream-resume.sh` and `stream-health.sh` read `N8N_API_KEY` from the environment, when it is set, to call n8n directly. Stream `subscriptions[].authentication.kind == "none"` requires explicit operator acknowledgment (RC-4 / F-10).
+- **Prompt content in audit rows.** No kernel code emits `agent.dispatch` audit rows. `schemas/events/audit-event.schema.json` defines literal `prompt`/`response` and `prompt_ref`/`response_ref` fields for producers that do; `templates/n8n-audit-emitter.json` rejects a payload that mixes the two forms (`KER-AE-004`).
+
+No data-flow diagram ships yet (see §17.6).
+
+---
+
+## 17.5 Hardening Recommendations
+
+For consumers planning to deploy `conductor-kernel` in regulated, multi-tenant, or otherwise high-assurance environments, work through this checklist before production rollout:
+
+1. **Audit file permissions.** The audit database belongs to governance-plugin; the kernel neither creates it nor sets its mode. Verify it is mode `0600` and writable only by the intended identity: `bash scripts/verify-audit-emission.sh` checks the mode, or use `stat -f '%Mp%Lp' <path>` (macOS) / `stat -c '%a' <path>` (Linux). Treat the JSONL fallback file the same way.
+2. **Secret management.** Stream-mode subscriptions reference secrets via `secret_ref`. Only `env://VAR` and `file:///path` resolve today; `vault://` always fails and any other value (including an inline secret) is rejected. Keep the referenced variable or file readable only by the operator. Rotate secrets per operator policy.
+3. **n8n credential scope.** Limit the n8n API token to the four capabilities listed in `API.md §5.0`: `create_workflow`, `trigger_webhook` (or `trigger_webhook_workflow`), `list_executions`, `get_workflow_details`. If you set `N8N_API_KEY` for the direct fallback, scope that key the same way.
+4. **Stream authentication.** Use `hmac` or `shared_secret` for every `subscriptions[].authentication.kind`; they are the only kinds that verify. `kind: "none"` is permitted only with explicit `audit_warning_acknowledged: true` and is contraindicated outside dev / lab environments (RC-4 / F-10).
+5. **Network audit sinks.** If you enable `audit_sink` with a network transport, prefer `syslog-tls` or `https` with `auth.hmac_secret_env` set; `syslog-udp` and `syslog-tcp` send audit content in cleartext.
+6. **Gemini egress.** Do not dispatch `gemini-validator`, `research` or `pentest-coordinator` on regulated content without an executed data-processing agreement covering Google's Gemini service. If regulated data must be validated, use `conductor-kernel:critic` (no external model call) or a local validator of your own.
+7. **Gate hook limits.** The phase-gate hook runs only on Claude Code `Write`/`Edit` tool calls: a state file written through `Bash` or by another process is never gated, and deleting `<state-dir>/.conductor-cache/conductor_last_phase` skips enforcement for exactly one transition (reported as `COLD START`). Where that matters, protect state files outside Claude Code (file permissions, immutability flags, or an append-only store).
+8. **OSS-readiness gate.** Before any public release tag, run the standard pre-release checks: gitleaks secret scan, SBOM regeneration, license audit, and signed-release verification.
+
+---
+
+## 17.6 Known Limitations
+
+Items below are tracked for transparency. Where one exists, each cites the originating CISO finding (F-XX) and the deferred-hardening item (OH-X) so downstream consumers can track resolution.
+
+- **Phase gates report after the write.** The gate hook is PostToolUse: a blocked transition has already been written to disk; the block is reported to Claude and repeated on every later state write until the gates pass (§17.1, §17.5 item 7).
+- **Workflow-mode state-file HMAC signature.** F-08 / A-08 (final adversarial review). The CISO F-08 recommendation was an HMAC `state_signature` over the state file so that direct filesystem edits would be detectable. It is not implemented and is accepted as a known risk. Compensating controls today: (a) workflow-mode state-file integrity is operator responsibility; (b) stream-mode state lives in Qdrant, where access is governed at the database boundary (`QDRANT_API_KEY`); (c) the `post-state-write.sh` hook warns (never blocks) on schema violations and blocks gated phase transitions for Claude-Code-driven writes. Consumers requiring tamper-evident workflow state should pin state files on filesystems with immutability flags (Linux `chattr +a`, macOS `chflags uimmutable`) or store state in an append-only object store.
+- **Tier-aware Gemini ERROR handling.** A-01 (final adversarial review). `agents/gemini-validator.md` (the FAILURE HANDLING table, lines 334-344) instructs the orchestrator to treat `ERROR` as non-blocking only at TRIVIAL/MINOR, PAUSE at STANDARD and BLOCK at MAJOR/CRITICAL. This is a prose instruction to the orchestrating model; no hook enforces it.
+- **Stream-mode audit integrity.** Stream scripts write audit rows with plain `sqlite3` INSERTs; any local process that can write the database can write rows the kernel would have written.
+- **Code-mode audit tool always fails.** `scripts/code-mode-audit-mcp.py` (`conductor_audit_emit`) needs the `mcp` Python package and always fails closed with `audit_emit_unavailable`: the shipped `audit_emitter.py` has no `emit_event_to_audit_db` function and no `--emit-direct` mode.
+- **SBOM.** `sbom.cdx.json` is hand-authored (`docs/SBOM.md`); no CI job generates it. F-16 / OH-3.
+- **Bundled dependency license audit.** F-20 / OH-4. The kernel ships under Apache-2.0 and bundles no third-party packages; it uses operator-provided `bash`, `python3`, `jq`, `sqlite3`, `curl` and `uuidgen`, plus the optional `mcp` Python package for `code-mode-audit-mcp.py`. A license audit is required before public release; any GPL/AGPL contamination would force a relicense decision.
+
+### Specified, not implemented
+
+Each control below is specified in `API.md`, `lib/dispatcher-core.md` or earlier versions of this document. **No shipped code implements it**, and no code returns the error codes listed.
+
+| Control (finding) | Where specified | What exists today |
+|---|---|---|
+| `kernel.dispatch_agent_v2` prompt envelope; `<UNTRUSTED:…>` wrapping and isolation preamble (F-02 / RC-1) | `API.md §6` | Nothing. Dispatch is Claude Code's Task tool; prompts are passed as written. |
+| Namespace-collision check `KER-DA-006`, `KER-DA-001..004/007/008` (F-01) | `API.md §6` | Nothing. |
+| Per-dispatch token/cost budgets, `KER-DA-005`, `dispatch.budget_exceeded` (RC-7 / F-09) | `API.md §6`, `lib/budget-defaults.yaml` | No script reads `lib/budget-defaults.yaml`. Stream mode only checks that a budget is present at init (`KER-SI-006`); `stream.budget_exceeded` is never emitted. |
+| Memory domain isolation `KER-MR-001..005`; auto-injected, unforgeable `domain`/`stored_by` (F-05 / RC-2, F-06 / RC-8) | `API.md §6` | Nothing. Agents call the external memory MCP tools directly. |
+| `kernel.workflow.gates_evaluate_and_enforce`, human gates, `KER-GE-001..004` (F-07 / RC-3) | `API.md §4` | Nothing. The gate hook checks gate status values only, not who wrote them or whether a human approved. |
+| `state_init` path containment via `realpath`/`commonpath`, `KER-SI-003`/`KER-SI-007` for state paths (F-19 / RC-11) | `API.md §4` | Nothing for workflow state. (`stream-init.sh` does reject an unsafe `workflow_template` path with its own `KER-SI-003`.) |
+| HMAC service-token gated audit writes, `state/audit.token`, `AUDIT-001 unsigned_row`, `KER-AE-003` (F-03 / RC-5) | `API.md §6` | Kernel writes are unauthenticated `sqlite3` INSERTs. `templates/n8n-audit-emitter.json` computes an HMAC over its rows, but no receiver that verifies it ships with the kernel. |
+| Kernel-enforced `0600` mode on the audit database | earlier SECURITY.md | The kernel never sets the mode; `verify-audit-emission.sh` only checks it. |
+| Audit redactor hook `kernel.audit_register_redactor` / `audit_unregister_redactor` (F-04 / RC-6) | `API.md §6` | Nothing. |
+| `agent.dispatch` audit rows with prompt/response (F-04 / RC-6) | `API.md §6` | No kernel code emits `agent.dispatch`. |
+| `data_classification` on Gemini validation; refusal of `regulated`, `KER-GV-001..004` (F-17 / RC-10) | `API.md §6` | Nothing; see §17.4. Failures surface as `VERDICT: ERROR`. |
+| Recovery override scoping, `recovery_override_mode`, cosign-signed playbooks, `KER-RC-001..003` (F-13 / RC-15) | `API.md §6` | Nothing reads `recovery_override_mode` or `lib/recovery-playbook.yaml` (a minimal strategy table the orchestrator may consult). |
+| Top-level `additionalProperties: false` on `workflow-state.schema.json` (F-18 / RC-13) | `API.md §7.1` | The workflow-state schema's top level is `additionalProperties: true`. (`stream-state.schema.json` is `false`.) |
+| Workflow-state HMAC `state_signature` (F-08) | `API.md §7.1` | Nothing (see above). |
+| Per-row Ed25519 audit signatures; `kernel.audit_verify`, `KER-AV-001/002` (F-03 / OH-6) | `API.md §6` | Nothing. |
+| `kernel.memory_recall_cross_domain`, `KER-MR-006` (F-05 / OH-5) | `API.md §6` | Reserved name only. |
+| `kernel.local_validate`, `KER-LV-001` (F-17 / OH-2) | `API.md §6` | Reserved name only. |
+| OS-level chaining of rejected audit writes (`auditd` / `OSLogStore`) (F-03) | earlier SECURITY.md | Nothing. |
+| `oauth_jwt` and `mtls` stream authentication; `vault://` secret references | `API.md §5` | All three always fail closed in `stream-handle-event.sh`. |
+| `kernel.stream.init` creating the stream-state document in Qdrant (`kernel_stream_state`) | `API.md §5` | `stream-init.sh` validates the subscriptions and audits the attempt, but writes no stream state. The operator writes it with `stream-state-mutate.sh`; until then `stream-handle-event.sh` rejects the stream's events with `KER-SE-001`. |
+| Data-flow diagram with trust boundaries (OH-8) | `API.md §17.4` | Not written. |
+| SBOM generation in CI (F-16 / OH-3) | `API.md §12.3` | No CI job; the SBOM is hand-authored. |
+
+---

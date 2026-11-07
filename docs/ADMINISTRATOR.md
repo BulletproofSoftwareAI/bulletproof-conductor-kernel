@@ -1,0 +1,282 @@
+# conductor-kernel — Administrator Guide
+
+This guide covers operating and hardening the kernel: the agent/tool surface, the
+hooks, the audit trail, verification scripts, and the deployment preconditions an
+operator is responsible for. For the security threat model see
+[`../SECURITY.md`](../SECURITY.md).
+
+---
+
+## Agent & tool surface (RC-12 / F-15)
+
+Every one of the 19 kernel agents declares an explicit `tools:` list in its
+frontmatter. `tools:` is the key Claude Code enforces for subagents; it ignores
+`allowed-tools:` in agent frontmatter. `scripts/verify-agent-tools.sh` checks that
+every agent declares `tools:` and none declares `allowed-tools:`; it does not check
+what the lists contain. The lists are broad, not minimal, and two agents
+(`analyze-codebase`, `recovery-engine`) include `Task`, so they can dispatch other
+agents. The table below is copied from the frontmatter (`grep '^tools:' agents/*.md`).
+
+| Agent | Model | tools |
+|---|---|---|
+| `critic` | opus[1m] | Read, Bash, Grep, Glob, Write, Skill |
+| `gemini-validator` | sonnet | Read, Grep, Bash, Write, Edit |
+| `completeness-validator` | opus[1m] | Read, Grep, Glob, Write, Edit, Bash, WebFetch |
+| `checkpoint` | haiku | Read, Write, Edit, Bash |
+| `event-router` | haiku | Read, Write, Edit, Bash |
+| `outcome-collector` | haiku | Read, Grep, Glob, Write |
+| `retrospective` | sonnet | Read, Write, Edit, Grep, Glob, Bash, Skill, mcp__claude-memory__memory_recall, mcp__claude-memory__memory_store |
+| `prediction-engine` | haiku | Read, Bash, mcp__claude-memory__memory_recall |
+| `research` | opus[1m] | Read, Bash, WebFetch, WebSearch, Write, Edit |
+| `ciso` | opus[1m] | Read, Bash, Grep, Glob, Write |
+| `llm-security` | sonnet | Read, Grep, Glob, Write, Edit, Bash |
+| `pentest-coordinator` | opus[1m] | Read, Bash, Write, Edit, mcp__claude-memory__memory_recall |
+| `secrets-lifecycle` | sonnet | Read, Bash, Write, Edit, Grep, Glob, mcp__claude-memory__memory_recall |
+| `supply-chain-security` | sonnet | Read, Bash, Write, Grep, Glob, mcp__claude-memory__memory_recall |
+| `compliance` | opus[1m] | Read, Grep, Glob, Write, Bash |
+| `compliance-overview` | sonnet | Read, Grep, Glob, Write, Bash |
+| `recovery-engine` | sonnet | Read, Write, Edit, Bash, Task |
+| `bug-find` | sonnet | Read, Grep, Glob, Bash, Write, Edit |
+| `analyze-codebase` | sonnet | Read, Bash, Grep, Glob, Write, Task |
+
+Every agent except `outcome-collector` has `Bash`, and agent frontmatter offers no
+per-command Bash restriction, so treat each of them as able to run arbitrary
+commands with your permissions. The narrower lists in
+[`../API.md §13.5`](../API.md) are the original design target, not what ships. The
+`mcp__claude-memory__*` tools belong to an optional external memory MCP server that
+the kernel does not ship.
+
+---
+
+## Hooks
+
+Declared in [`../hooks/hooks.json`](../hooks/hooks.json):
+
+| Event | Script | Purpose |
+|---|---|---|
+| `SessionStart` | `hooks/scripts/session-start.sh` | If an active workflow state file is found, writes its status summary to `conductor-last-status.txt` next to it. Prints nothing else. |
+| `PostToolUse` (matcher `Write\|Edit`) | `hooks/scripts/post-state-write.sh` | Validates state-file writes against the schema (warn-only), blocks gated phase transitions, and runs the opt-in audit emitter. |
+
+The `PostToolUse` hook checks a written state file's schema (with `jsonschema` if
+installed, else a `jq` required-field check) and only warns on problems; malformed
+JSON is a warning too. At the STANDARD, MAJOR and CRITICAL tiers it blocks a phase
+transition whose required gates (per `schemas/gate-contract.json`) are not
+satisfied, or that is made with uncommitted changes in the state directory
+(`conductor-state.json`, `workflow-state.json`, `.conductor-cache/`,
+`.conductor/change-log.jsonl` and the audit outbox fallback files
+`.conductor-audit-outbox.json`, `.conductor-audit-outbox.lock`,
+`.conductor-audit-outbox.spill-<32 hex>.json`, their `<name>.<8 chars>.tmp`
+temp files and `<name>.corrupt-<time>-<pid>` copies are excluded from that check;
+each excluded name is compared whole, as a file, so a directory of that name or
+any other name with that prefix is not; a rename or copy is judged by its source
+as well, so moving a tracked file onto an excluded name still blocks): it prints
+`{"decision":"block","reason":…}` on stdout and the reason on stderr and exits 2.
+The write has already landed; the hook keeps its phase cache at the previous phase,
+so every later state write re-blocks until the gates pass. It checks gate values
+only, not who wrote them, and there is no `state_advance` code to go through.
+Limits: it does not run for state files written through `Bash`; deleting
+`.conductor-cache/conductor_last_phase` skips enforcement for one transition
+(reported as `COLD START`); without `jq`, gate enforcement is disabled with a
+warning.
+
+---
+
+## The audit trail (RC-5 / F-03)
+
+`governance-plugin` is an **optional** dependency of the kernel. Its source is at
+[`bulletproofsoftware-ai/bulletproof-governance-plugin`](https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin),
+which may not be publicly reachable to every reader — that does not block using
+the kernel.
+
+- **Location**: resolved by `scripts/lib/paths.sh` (`kernel_audit_db_path`; mirrored
+  in `scripts/code-mode-audit-mcp.py` and used by the `critic` agent), in this order.
+  `<config>` is `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+  1. `$AUDIT_DB_OVERRIDE` — explicit path, if set.
+  2. `$GOVERNANCE_AUDIT_DB` — governance-plugin's own override, if set.
+  3. `$GOVERNANCE_DATA_DIR/audit.db` — if `GOVERNANCE_DATA_DIR` is set.
+  4. `$GOVERNANCE_PLUGIN_ROOT/state/audit.db` — legacy layout; only if that file exists.
+  5. `<config>/plugins/data/governance-*/audit.db` — the first that exists
+     (governance-plugin's marketplace-install data directory).
+  6. `<config>/governance/audit.db` — governance-plugin's non-marketplace default.
+  When none exists, the resolver returns step 6's path; callers test for existence.
+  - If governance-plugin is not installed, none of these paths exist.
+    All seven event-emitting stream-mode scripts (`lib/stream/`) then append to a
+    local JSONL fallback file instead (also when the database exists but the
+    `INSERT` fails: no `audit_events` table, a read-only file, a lock held past
+    2 s; the error is printed on stderr; see
+    `kernel_audit_fallback_path`, default `<kernel root>/.audit-fallback.jsonl`,
+    overridable via `$CONDUCTOR_AUDIT_FALLBACK`). This is a supported
+    configuration, not an error. Workflow-mode emission by the
+    `post-state-write.sh` hook does NOT use this fallback: it is opt-in via
+    `audit_sink` in the state file (default OFF).
+- **How the kernel writes**: the stream scripts insert rows with plain `sqlite3`
+  `INSERT`s. There is no token, signature or HMAC, and the kernel does not set the
+  database's file mode; any local process that can write the file can add rows.
+  File mode and integrity are governance-plugin's and the operator's concern.
+- `kernel.audit_emit`, HMAC-token gated writes, per-row Ed25519 signatures and the
+  `kernel.audit_verify` integrity checker are specified but **not implemented**
+  (see [`../SECURITY.md §17.6`](../SECURITY.md)).
+
+Verify the trail:
+
+```bash
+bash scripts/verify-audit-emission.sh
+# Confirms audit.db exists at the resolved path and is mode 0600 (exit 0),
+# or reports a genuine misconfiguration (exit 1 / advisory exit 3).
+# Exit 77 = SKIP: no audit database at the resolved path. Without
+# governance-plugin this is a PASS-equivalent, supported configuration; with it,
+# set GOVERNANCE_AUDIT_DB or AUDIT_DB_OVERRIDE to its audit.db.
+```
+
+---
+
+## Environment variables
+
+All external paths are resolved by `scripts/lib/paths.sh`; nothing in the kernel
+assumes a particular checkout layout (e.g. `~/Code/...`). The table below is the
+complete set of environment variables an operator can set.
+
+| Variable | Purpose | Default when unset |
+|---|---|---|
+| `AUDIT_DB_OVERRIDE` | Explicit path to the governance-plugin audit database. Takes priority over every other source. | Not set — falls through the resolution order above. |
+| `GOVERNANCE_AUDIT_DB` | governance-plugin's own audit-DB override; honoured by the kernel too. | Not set — falls through. |
+| `GOVERNANCE_DATA_DIR` | governance-plugin's data-directory override; the kernel reads `$GOVERNANCE_DATA_DIR/audit.db`. | Not set — falls through. |
+| `GOVERNANCE_PLUGIN_ROOT` | Legacy: root of a governance-plugin checkout; `$GOVERNANCE_PLUGIN_ROOT/state/audit.db` is used only if that file exists. | Not set — falls through to `<config>/plugins/data/governance-*/audit.db`, then `<config>/governance/audit.db`. |
+| `CONDUCTOR_STATE_DIR` | Where the kernel keeps data it owns (the `verify-cross-plugin-dispatch.sh` scaffold and the fallback skill-index path), overriding the whole state directory at once. The audit fallback file is NOT here (see `CONDUCTOR_AUDIT_FALLBACK`). | `${XDG_STATE_HOME:-~/.local/state}/conductor-kernel` |
+| `CONDUCTOR_AUDIT_FALLBACK` | Path to the local JSONL file the stream-mode scripts append audit events to when no governance-plugin audit DB is found or its `INSERT` fails. | `<kernel root>/.audit-fallback.jsonl` (inside the plugin install directory) |
+| `QDRANT_URL` | REST endpoint for Qdrant, used by memory and stream-state primitives. | `http://localhost:6333` (Qdrant's documented default port; use a different value only if you remapped the host port) |
+| `CONDUCTOR_SKILL_DIRS` | Colon-separated list of additional directories to scan when building the skill index — how a sibling domain plugin's skills get indexed. | Not set — only `~/.claude/skills`, the kernel's own `skills/`, and discovered marketplace/local plugin dirs are scanned. |
+| `CONDUCTOR_SKILL_INDEX` | Output path for the generated skill index. | `~/.claude/skill-index.json` (or `--output` if passed to `build-skill-index.sh`) |
+| `CONDUCTOR_AUDIT_EMITTER` | Path to the audit emitter (`hooks/scripts/lib/audit_emitter.py`) for `scripts/code-mode-audit-mcp.py`. | Not set. Set or unset, the code-mode audit tool `conductor_audit_emit` currently **always fails closed** with `audit_emit_unavailable`: the shipped emitter has neither the `emit_event_to_audit_db` function nor the `--emit-direct` mode it calls. |
+| `CONDUCTOR_DOC_SYNC_HOOK` | Path to an executable invoked with a generated document's path, used by the `compliance-overview` agent to publish docs to an operator-chosen destination (e.g. a personal notes tool). | Not set (default) — no sync is attempted; this is expected behavior, not a warning. |
+| `CONDUCTOR_NOTIFY_HOOK` | Path to an executable invoked with a message string, used by the `retrospective` agent to notify the operator out-of-band (e.g. a chat bot script). | Not set (default) — no notification is attempted; this is expected behavior, not a warning. |
+| `TEST_PLUGIN_DIR` | Where `scripts/verify-cross-plugin-dispatch.sh` scaffolds its throwaway test plugin. | `$(kernel_state_dir)/kernel-dispatch-test` |
+| `XDG_STATE_HOME` | Standard XDG base-directory variable; used only as the parent of the kernel's own state dir. | `~/.local/state` |
+| `CONDUCTOR_KERNEL_ROOT` | Directory of the installed kernel. The `gemini-validator`, `research` and `pentest-coordinator` agents use it to find `scripts/agy-print.sh`; the maintainer instruments (`check-gate-contract.sh`, `tests/test-audit-emitter-parity.py`) use it as the `kernel` root override. | `$CLAUDE_PLUGIN_ROOT` if set, else the newest `conductor-kernel` under `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/cache/` or `plugins/local/`. If nothing is found the validator reports `VERDICT: ERROR` (never a silent pass). |
+| `CLAUDE_CONFIG_DIR` | Claude Code's own config directory; used to locate the installed kernel (above) and the governance audit DB (`<config>` in the resolution order). The maintainer instruments do not use it: `check-copies.sh` reads the install registry from the manifest's fixed `~/.claude/plugins/installed_plugins.json`, and `build-skill-index.sh` scans `~/.claude/skills` and `~/.claude/plugins/local`. | `~/.claude` |
+| `CONDUCTOR_AUDIT_SUBSTRATE_CONFIG` | Absolute path of the operator-owned JSON file that names the interpreter and working directory for the `substrate` audit transport (`{"substrate_python": "/abs/.venv/bin/python", "substrate_cwd": "/abs/dir"}`). The file, interpreter and cwd must be outside the project and `/tmp`, owned by you or root, and not group/world-writable. `conductor-state.json` is never consulted for these values. | `~/.config/conductor-kernel/audit-substrate.json`. If it is absent, a `substrate` sink records `last_error` and executes nothing. |
+| `CONDUCTOR_DEV_ROOT`, `CONDUCTOR_BP_KERNEL_ROOT`, `CONDUCTOR_BP_DEV_ROOT`, `CONDUCTOR_CLUE_SOC_ROOT` | Maintainer-only: override a checkout root declared in `scripts/copies-manifest.json` for the cross-repo consistency instruments (`check-gate-contract.sh`, `tests/test-audit-emitter-parity.py`). `check-copies.sh` reads only the manifest (or `--manifest <path>`). | The manifest's `~/`-relative `.roots` values. An unresolved root is a visible SKIP; under `STRICT=1` it is a FAIL only when the root is required (below). |
+| `CONDUCTOR_REQUIRED_ROOTS` | Maintainer-only, `check-gate-contract.sh`: space- or comma-separated copies-manifest root names this run requires. An absent required root FAILS under `STRICT=1`; every other declared root is optional, and when absent its assertions are skipped with a `::notice::` that does not fail the run. Repos are identified by their `plugin.json` name, never by directory name, so a checkout at `.kernel-pinned` still counts as conductor-kernel. | The roots set through `CONDUCTOR_<NAME>_ROOT`, plus the root that is the current checkout. |
+| `STRICT` | `1` turns every SKIP in the maintainer instruments into a FAIL, except a skip caused only by an absent optional root (`check-gate-contract.sh`). | `0` |
+
+A missing or failing optional hook (`CONDUCTOR_DOC_SYNC_HOOK`, `CONDUCTOR_NOTIFY_HOOK`) never blocks the primary work of the agent that consults it — each degrades to a no-op with a one-line log message. `CONDUCTOR_AUDIT_EMITTER` is different: the code-mode audit tool fails closed (above).
+
+---
+
+## Data egress — what leaves the machine
+
+| Path | Egress | Control |
+|---|---|---|
+| Stream-mode audit (`audit.db` / JSONL fallback) | **None** — local files. | Operator verifies file modes post-deploy; the kernel sets none. |
+| Workflow-mode `audit_sink` | **Yes, when enabled** with a network transport (`syslog-udp` default, `syslog-tcp`, `syslog-tls`, `http`/`https`). | Off by default. Prefer `syslog-tls` or `https` with `auth.hmac_secret_env`; UDP/TCP syslog is cleartext. |
+| `gemini-validator`, `research`, `pentest-coordinator` (via `agy`) | **Yes** — content goes to Google's Gemini service. | No classification check exists. Do not dispatch these agents on content you may not send to Google. |
+| Memory (`mcp__claude-memory__*` tools) | Depends on the external memory server's configuration. | Operator-controlled. |
+| Stream-mode state (Qdrant) | Per `QDRANT_URL` (default `http://localhost:6333`). | Operator-controlled. |
+| Stream-mode n8n calls | Per the operator's own n8n instance (`N8N_URL`, default `http://localhost:5679`). | Operator-controlled; kernel introduces no hosted n8n. |
+
+The Gemini-calling agents are the largest egress surface. Treat dispatching them on
+regulated data as requiring a data-processing agreement with Google.
+
+---
+
+## Operator deployment preconditions
+
+The kernel surfaces failures clearly but cannot fix operator misconfiguration.
+Before deploying (especially in regulated environments), work through the
+hardening checklist in [`../SECURITY.md §17.5`](../SECURITY.md). The load-bearing
+items:
+
+1. **Audit file permissions** — verify the resolved `audit.db` (and the JSONL
+   fallback file) is `0600`; `bash scripts/verify-audit-emission.sh` checks the DB.
+2. **n8n credentials** live in the `n8n-mcp` MCP server config, never in kernel
+   config. Scope the n8n API token to `create_workflow`, `trigger_webhook`,
+   `list_executions`, `get_workflow_details` (RC-9). The kernel never stores, logs,
+   or accepts inline n8n credentials; `stream-init.sh` strips inline credential
+   fields and reports `stream.inline_credential_rejected`. The stream scripts do
+   read `N8N_API_KEY` from the environment, when set, for a direct n8n fallback;
+   scope that key the same way.
+3. **Subscription secrets** — `secret_ref` supports `env://VAR` and `file:///path`
+   only; `vault://` always fails and anything else (including an inline value) is
+   rejected.
+4. **Stream authentication** — use `hmac` or `shared_secret`; `oauth_jwt` and
+   `mtls` always fail, and `kind: "none"` needs explicit acknowledgment (RC-4).
+5. **Gate hook limits** — the phase-gate hook covers only Claude Code `Write`/`Edit`
+   writes of the state file; protect state files from other writers yourself.
+
+The redactor hook, `recovery_override_mode` and `state_init` path validation that
+earlier versions of this list mentioned are not implemented
+([`../SECURITY.md §17.6`](../SECURITY.md)).
+
+---
+
+## Verification scripts
+
+| Script | Checks |
+|---|---|
+| `scripts/verify-agent-tools.sh` | Every agent under `agents/` declares a `tools:` list and none declares `allowed-tools:` (which Claude Code ignores for agents). It does not check the list contents. |
+| `scripts/verify-audit-emission.sh` | `audit.db` present at the resolved path and mode `0600`; exits 77 (SKIP) if there is none, which is a PASS-equivalent when governance-plugin is not installed. |
+| `scripts/verify-cross-plugin-dispatch.sh` | Scaffolds and validates a sibling test plugin, then exits 77 and prints the manual steps (inside Claude Code) that check it can dispatch `conductor-kernel:critic`. No `agent.dispatch` audit row is written by any kernel code. |
+| `scripts/ci-dispatcher-diff.sh` | Drift detector — fails if a domain command's duplicated canonical prose (`BEGIN_CANONICAL`/`END_CANONICAL`) drifts from `lib/dispatcher-core.md` (RC-16 hash gate first, then block diff). A maintainer tool: the kernel's CI does not run it, and no pre-commit hook ships. |
+
+Additional scripts under `scripts/` support code-mode dispatch
+(`code-mode-dispatch.sh`, `code-mode-audit-mcp.py`, which needs the `mcp` Python
+package and whose audit tool currently always fails closed), the change-log attribution
+system (`change-log-query.sh`), and skill mining/promotion
+(`skill-promote.sh`, `skill-promote-patch.sh`, `skill-publish.sh`,
+`build-skill-index.sh`). These are consumed by the agents (notably `critic` and
+`retrospective`) and by domain workflows; they are not entry points an operator
+runs directly in normal operation.
+
+---
+
+## State schemas
+
+| Schema | Version | Required fields |
+|---|---|---|
+| [`workflow-state.schema.json`](../schemas/workflow-state.schema.json) | 3.0 | None enforced — see note below. `schema_version` accepts `1.0`–`3.0` for backward compatibility. |
+| [`stream-state.schema.json`](../schemas/stream-state.schema.json) | 3.0 | `schema_version`, `domain`, `stream_id`, `subscriptions` (each subscription requires `source`, `kind`, `authentication`). |
+
+**Workflow-state required-field note**: the required list is intentionally empty. A
+survey of 29 live state files found 14 missing one or more of the originally
+"required" fields at any given time (completed workflows without a `task_queue`,
+early-phase workflows without a `current_step`, recovery-session files without a
+`project_name`). The schema documents the structure of declared fields when
+present; it does not enforce phase-dependent presence. Domain-specific structure
+belongs under `domain_extensions`.
+
+The workflow-state schema's top level is `additionalProperties: true`, and the hook's
+schema check is warn-only. The stream-state schema is stricter
+(`additionalProperties: false` at the top level and inside subscriptions), so
+`stream-state-mutate.sh` rejects a mutation that produces a polluted stream-state
+document (`KER-SS-002`).
+
+---
+
+## CI
+
+[`../.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs three jobs on push
+and PR to `main`: `shellcheck` (error severity, warn-only, over all `*.sh` files),
+`gate-contract` (the gate-enforcement behavioural suite plus
+`scripts/check-gate-contract.sh`), and `kernel-tests` (version sync, `agy-print`,
+skill-promote headings, audit-emitter substrate trust, parity and retry,
+`verify-agent-tools.sh`, the CI-layout gate-contract check, the hook/script
+injection tests, the stream-mode audit fallback test and the audit-DB path test).
+`scripts/ci-dispatcher-diff.sh` is not run by CI. The `actions/checkout` action is
+pinned to a commit SHA. The workflow has `permissions: contents: read` and
+interpolates no untrusted `github.event.*` input into `run:` steps.
+
+---
+
+## Upgrades & versioning
+
+The kernel follows semver per [`../API.md §11`](../API.md). While `0.y.z`, breaking
+changes are allowed in minor bumps but discouraged; once `1.0.0` ships, strict
+semver applies to the `stability.v0.1.0.stable` surface in
+[`../plugin.json`](../plugin.json); the names under `specified` there are prose
+contracts with no implementation. Reserved namespaces
+(`memory_recall_cross_domain`, `audit_verify`, `local_validate`) and experimental
+stream-mode primitives may gain implementations additively without a major bump.
+
+---
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

@@ -1,0 +1,243 @@
+{
+  "contract_version": "1.0.0",
+  "updated": "2026-10-29",
+  "$comment": "Roots are machine-specific BY DESIGN and are committed (as ~/-relative paths, expanded by every consumer; override per run with CONDUCTOR_<NAME>_ROOT where the instrument supports it), so that no instrument depends on ambient environment variables (CISO NC-8). Absolute paths must never be copied into schemas/gate-contract.json (NC-10). This file declares itself under expected_variants: mirrors are compared with .roots removed, and .roots is asserted for shape and resolvability instead of for literal equality.",
+  "roots": {
+    "kernel": "~/src/conductor-kernel",
+    "dev": "~/src/conductor-dev",
+    "clue_soc": "~/src/clue-soc",
+    "bp_kernel": "~/src/bulletproof-conductor-kernel",
+    "bp_dev": "~/src/bulletproof-conductor-dev"
+  },
+  "roots_required_marker": "plugin.json",
+  "install_registry": "~/.claude/plugins/installed_plugins.json",
+  "$comment_install_registry": "NC-6. The copies that EXECUTE are the installPath values this registry declares — exactly one per plugin. Do NOT glob ~/.claude/plugins/cache/**: that expands to every archived version pin (measured: 4 kernel + 2 dev on 2026-09-13) and those execute nothing. Do NOT use ~/.claude/plugins/local/<plugin>/ either: those are symlinks back into the repo roots already declared above, so comparing them to their own source is a tautology, and they are NOT what Claude Code loads.",
+  "executing_plugins": [
+    {
+      "registry_key": "conductor-kernel@conductor-kernel",
+      "root": "kernel"
+    },
+    {
+      "registry_key": "conductor-dev@conductor-dev",
+      "root": "dev"
+    },
+    {
+      "registry_key": "clue-soc@clue-soc",
+      "root": "clue_soc"
+    }
+  ],
+  "$comment_canonical": "NC-18/NC-23. The canonical block has ONE source and THREE consumers. No instrument may hardcode the consumer set or describe it as a pair. bp_dev/commands/conduct.md was missing from every earlier revision; it carries BOTH sync_hash syntaxes (:226 colon, :229 attribute), END_CANONICAL at :611, an anchored extraction of 381 lines, and the NC-17 $<digits> defect at :313-315. Per D2 its declared hash fa554799... is bp_kernel's sha256: bp_dev was never broken, it is faithfully synced to the wrong source.",
+  "canonical_source": {
+    "root": "kernel",
+    "path": "lib/dispatcher-core.md",
+    "mirrored_to": [
+      "bp_kernel"
+    ],
+    "note": "The kernel wins: bp_kernel is a MIRROR, not a fork. Its extra line at :281 is deleted by A1 Step 4."
+  },
+  "canonical_consumers": [
+    {
+      "root": "dev",
+      "path": "commands/conduct.md",
+      "sync_hash_forms": [
+        "colon",
+        "attribute"
+      ],
+      "begin": 230,
+      "end": 611,
+      "extracted_lines": 380
+    },
+    {
+      "root": "clue_soc",
+      "path": "commands/clue.md",
+      "sync_hash_forms": [
+        "attribute"
+      ],
+      "begin": 17,
+      "end": 398,
+      "extracted_lines": 380,
+      "note": "TWO extraction traps, not one (NC-30, revision 3.3). TRAP 1, file-specific: a prose mention of BEGIN_CANONICAL at :11 PRECEDES the real marker at :17. TRAP 2, universal: lib/dispatcher-core.md:5 names BOTH markers in prose, and that line is INSIDE the canonical body, so EVERY consumer carries both tokens inside its own block. Measured by anchored vs loose grep: clue.md loose=3 / anchored=1; conduct.md loose=2 / anchored=1. An extractor taking the LAST loose match truncates 6 lines off the front of the block (229 -> 235). Both traps are defeated by the same rule and only by it: match markers ONLY at line start."
+    },
+    {
+      "root": "bp_dev",
+      "path": "commands/conduct.md",
+      "sync_hash_forms": [
+        "colon",
+        "attribute"
+      ],
+      "begin": 230,
+      "end": 611,
+      "extracted_lines": 380,
+      "note": "NC-18. Was declared 229/611/381; MEASURED 2026-09-14 as 230/611/380. The 381 described the block BEFORE D2 removed the anchor comment inherited from bp_kernel:281, and the end line was never reconciled after that removal, so TWO of the three fields were stale, not one. The +1 on begin/end is A7 inserting the workflow_initiator step above the marker. All three consumers now read 380 extracted lines, which is what D2 predicted."
+    }
+  ],
+  "$comment_consumer_lines": "begin/end/extracted_lines are RECORDED MEASUREMENTS from 2026-09-13, not assertions. A8 Step 5 and B5 shift them. Any instrument MUST re-derive marker positions at run time; these fields exist so a builder can tell whether the tree moved under them, and check-canonical-render.sh MUST NOT use them as offsets.",
+  "$comment_manifest_grows": "NC-27/NC-29, revision 3.3. THE MANIFEST DECLARES ONLY WHAT EXISTS NOW. A declared path that exists in no root makes check-copies.sh exit 1 (CISO reproduced A1 Step 5 in a scratch root: ACTUAL EXIT=1) and there is no STRICT level and no skip that rescues it, because :584, :609, A12 Stage 1 Step 3 and A11 clause 3 all demand EXIT=0 with ZERO SKIPS. THE RULE: the task that CREATES a path is the task that ADDS it to this manifest, in the same commit, before its own A12 run. A4 adds tests/test-dispatcher-diff.sh; A8 adds scripts/check-canonical-render.sh and tests/test-canonical-render.sh. Each addition is itself an edit to copies-manifest.json, which is a declared expected_variants path, so that same A12 run propagates the new manifest alongside the new instrument — one run, not two.",
+  "$comment_out_of_scope": "Revision 3.3, count corrected in 3.4. THREE path families are DECLARED OUT OF A12's SCOPE so the undeclared-path guard cannot trip on them: (a) commands/**  — canonical consumers, governed by canonical_consumers + ci-dispatcher-diff.sh, NEVER copied root-to-root (see a12_never_propagates below); (b) docs/**  — per-repo documentation, including docs/conductor/canonical-block-contract.md (A5) and docs/conductor/track-a-baseline.md (A0), which are kernel-only records and are not mirrored; (c) .gitignore — see $comment_gitignore immediately below. A Files: line naming a docs/**, commands/** or .gitignore path is neither a manifest gap nor a propagation target.",
+  "a12_never_propagates": [
+    "commands/**",
+    "docs/**",
+    ".gitignore"
+  ],
+  "$comment_gitignore": "NC-33. .gitignore is edited per root in A1 Step 4c to add .conductor-cache/, and is NOT propagated: each root's ignore file has its own unrelated content. Listed here so the undeclared-path guard treats it as exempt rather than as a manifest gap.",
+  "identical_everywhere": [
+    {
+      "path": "schemas/gate-contract.json",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1"
+    },
+    {
+      "path": "scripts/check-gate-contract.sh",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1"
+    },
+    {
+      "path": "scripts/check-copies.sh",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1"
+    },
+    {
+      "path": "scripts/a12-propagate.sh",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1",
+      "note": "The propagation tool is itself a declared path — otherwise a mirror could carry an older propagator and silently apply different variant-line rules. It is created in A1 alongside check-copies.sh (NOT in A12) so the dependency graph stays acyclic: A1 writes both instruments, A12 run 1 propagates both."
+    },
+    {
+      "path": "tests/test-gate-contract.py",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1"
+    },
+    {
+      "path": "scripts/ci-dispatcher-diff.sh",
+      "roots": [
+        "kernel",
+        "bp_kernel"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1",
+      "note": "NC-22: RE-SCOPED from 4 roots to 2. Measured 2026-09-13 — this file is ABSENT from conductor-dev/scripts/ and bp_dev/scripts/, and lib/dispatcher-core.md is absent from both dev roots entirely, so a byte-identical copy planted in a dev root exits 1 at its own canonical-source guard. It is a kernel-owned instrument that REACHES the other roots through .roots; it does not SHIP to them. It EXISTS in kernel and bp_kernel today (measured 2026-09-13), which is why A1 may declare it."
+    },
+    {
+      "path": "lib/dispatcher-core.md",
+      "roots": [
+        "kernel",
+        "bp_kernel"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A1"
+    },
+    {
+      "path": "tests/test-dispatcher-diff.sh",
+      "roots": [
+        "kernel",
+        "bp_kernel"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A4",
+      "note": "NC-9: created by A4; scoped with the script it tests."
+    },
+    {
+      "path": "scripts/check-canonical-render.sh",
+      "roots": [
+        "kernel",
+        "bp_kernel"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A8",
+      "note": "NC-22: resolves canonical_source and canonical_consumers through .roots, never dirname $0."
+    },
+    {
+      "path": "tests/test-canonical-render.sh",
+      "roots": [
+        "kernel",
+        "bp_kernel"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "A8",
+      "note": "NC-9: created by A8; scoped with the script it tests."
+    },
+    {
+      "path": "hooks/scripts/lib/audit_emitter.py",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "added_by": "F2",
+      "note": "The emitter had forked: emit_substrate() existed only in the kernel copies, and the dev copies returned early on a missing syslog_target, so a substrate sink in a dev workflow recorded nothing and no error. Resolved kernel-wins (D2 precedent): every root carries the kernel's file byte-for-byte, including the substrate-trust fix. Behavioural regression: tests/test-audit-emitter-parity.py."
+    }
+  ],
+  "$comment_deferred_entries": "NC-27. These entries are NOT in identical_everywhere above, because at A1 (execution order #2) they exist in no root and a declared-but-absent path is EXIT=1 with no skip available. They are added verbatim by the task that creates them, as a Files:-declared edit to this manifest, before that task's own A12 run. (1) tests/test-dispatcher-diff.sh  roots ['kernel','bp_kernel']  added_by A4 — LANDED 2026-09-14 in A4's commit alongside the file itself; it is now declared above and is no longer deferred. (2) scripts/check-canonical-render.sh  roots ['kernel','bp_kernel']  added_by A8 — LANDED 2026-09-14 in A8's commit alongside the file itself (A8 Step 3b); it is now declared above. (3) tests/test-canonical-render.sh  roots ['kernel','bp_kernel']  added_by A8 — LANDED 2026-09-14 in the same commit; it is now declared above. NOTHING REMAINS DEFERRED under NC-27: all three entries have landed with their files. A builder MUST NOT pre-declare a future entry here to 'save a step' — that is exactly the defect NC-27 names.",
+  "expected_variants": [
+    {
+      "path": "hooks/scripts/post-state-write.sh",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "variant_lines": [
+        {
+          "match": "^SCHEMA_FILE=",
+          "expected_by_root": {
+            "kernel": "SCHEMA_FILE=\"$PLUGIN_ROOT/schemas/workflow-state.schema.json\"",
+            "bp_kernel": "SCHEMA_FILE=\"$PLUGIN_ROOT/schemas/workflow-state.schema.json\"",
+            "dev": "SCHEMA_FILE=\"$PLUGIN_ROOT/schemas/conductor-state.schema.json\"",
+            "bp_dev": "SCHEMA_FILE=\"$PLUGIN_ROOT/schemas/conductor-state.schema.json\""
+          },
+          "note": "NC-26/critic D12, revision 3.3 — expected_by_root REPLACES the flat expected_values allowlist. The old form declared two strings and clause 4 asserted MEMBERSHIP, not per-root equality, so setting dev's line to the KERNEL's value passed: CISO ran a faithful clause 1-5 implementation against exactly that mutation and check-copies.sh printed NO FAILURE. Membership is not identity. The per-root map makes it identity. This is not cosmetic: CISO measured that conductor-dev and bulletproof-conductor-dev DO NOT SHIP schemas/workflow-state.schema.json AT ALL, so a dev root silently bound to the kernel line points SCHEMA_FILE at a nonexistent file and the hook stops validating state entirely — an enforcement-off condition that the flat allowlist declared legal. NC-12 is unchanged in strength and strictly sharpened: a line matching the pattern must now EQUAL expected_by_root[<that root>]; any other value, INCLUDING another root's legitimate value, is a failure."
+        }
+      ]
+    },
+    {
+      "path": "scripts/copies-manifest.json",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "variant_pointer": "/roots",
+      "note": "Compared as `jq -S 'del(.roots)'`. The .roots object is asserted separately: exactly the five declared keys, each resolving to a directory containing roots_required_marker."
+    }
+  ],
+  "excluded_roots": {
+    "~/src/worktrees/**": "transient worktrees; not shipping copies",
+    "~/src/attic/**": "archived; not a shipping copy"
+  }
+}

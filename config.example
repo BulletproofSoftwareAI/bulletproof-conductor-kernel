@@ -1,0 +1,45 @@
+# conductor-kernel — optional operator configuration (placeholders only).
+#
+# Every variable is OPTIONAL; the kernel runs with none of them set. Copy the
+# lines you need into your shell profile (or the environment Claude Code is
+# started from). Full reference: docs/ADMINISTRATOR.md "Environment variables".
+
+# --- Locating the installed kernel ------------------------------------------
+# Agents that call scripts/agy-print.sh find the kernel through these, in order:
+# CONDUCTOR_KERNEL_ROOT, CLAUDE_PLUGIN_ROOT, then the newest conductor-kernel
+# under ${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/{cache,local}.
+# export CONDUCTOR_KERNEL_ROOT="$HOME/path/to/conductor-kernel"
+# export CLAUDE_CONFIG_DIR="$HOME/.claude"
+
+# --- Audit trail -------------------------------------------------------------
+# export AUDIT_DB_OVERRIDE="$HOME/.local/state/governance-plugin/state/audit.db"
+# export GOVERNANCE_PLUGIN_ROOT="$HOME/path/to/governance-plugin"
+# export CONDUCTOR_AUDIT_FALLBACK="$HOME/.local/state/conductor-kernel/audit-fallback.jsonl"
+# export CONDUCTOR_AUDIT_EMITTER="$HOME/path/to/audit-emitter"
+#
+# Substrate audit transport (audit_sink.transport = "substrate"): the interpreter
+# and cwd come ONLY from this operator-owned file, never from conductor-state.json.
+# File mode 0600, directory 0700, outside every project and outside /tmp:
+#   {"substrate_python": "/abs/path/to/.venv/bin/python", "substrate_cwd": "/abs/path/to/substrate"}
+# export CONDUCTOR_AUDIT_SUBSTRATE_CONFIG="$HOME/.config/conductor-kernel/audit-substrate.json"
+
+# --- State, memory and skills --------------------------------------------------
+# export CONDUCTOR_STATE_DIR="$HOME/.local/state/conductor-kernel"
+# export QDRANT_URL="http://localhost:6333"
+# export CONDUCTOR_SKILL_DIRS="$HOME/path/to/other-plugin/skills"
+# export CONDUCTOR_SKILL_INDEX="$HOME/.local/state/conductor-kernel/skill-index.json"
+
+# --- Optional operator hooks (unset = feature off) -----------------------------
+# export CONDUCTOR_DOC_SYNC_HOOK="$HOME/bin/publish-doc"     # compliance-overview
+# export CONDUCTOR_NOTIFY_HOOK="$HOME/bin/notify-me"         # retrospective
+
+# --- Maintainer instruments only (cross-repo consistency checks) ---------------
+# Override a root declared in scripts/copies-manifest.json:
+# export CONDUCTOR_DEV_ROOT="$HOME/src/conductor-dev"
+# export CONDUCTOR_BP_KERNEL_ROOT="$HOME/src/bulletproof-conductor-kernel"
+# export CONDUCTOR_BP_DEV_ROOT="$HOME/src/bulletproof-conductor-dev"
+# export CONDUCTOR_CLUE_SOC_ROOT="$HOME/src/clue-soc"
+# Roots that must be present (default: the ones set above, plus this checkout);
+# any other absent root is skipped with a notice, even under STRICT=1:
+# export CONDUCTOR_REQUIRED_ROOTS="kernel dev"
+# export STRICT=1

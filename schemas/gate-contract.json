@@ -1,0 +1,245 @@
+{
+  "$comment": "GATE CONTRACT MANIFEST. Single source of truth for which verification gates exist, which phase exit they gate, where they live in conductor-state.json, and what counts as satisfied. This file MUST be byte-identical in every repo named in byte_identical_across below — FOUR copies as of A3, not the two earlier revisions named. It is NOT read at hook runtime (the hook keeps a hard-coded table so it has no filesystem dependency inside target projects); scripts/check-gate-contract.sh asserts the hook table, the JSON schemas, and the canonical prose lists all agree with this file.",
+  "contract_version": "1.0.0",
+  "updated": "2026-08-12",
+  "$comment_byte_identical_across": "A3 Step 4. THE REAL LIST: four copies, not two. Entries are REPO-QUALIFIED RELATIVE paths, `<repo-dir-name>/<repo-relative-path>`. ABSOLUTE PATHS MUST NEVER ENTER THIS FILE (NC-10) — it is itself byte-identical across four repos on two different layouts, so an absolute path here would either be wrong in three of them or make the file non-identical in all four. scripts/check-gate-contract.sh assertion F maps each repo-dir-name to a filesystem path through scripts/copies-manifest.json .roots, and FAILS on a name no declared root resolves to, so this list cannot rot into decoration. No recorded-checksum sidecar file accompanies this list (NC-15): a number nobody re-computes is a fourth decorative field beside schema_typed_in_dev and satisfied_values, and the job it was invented for — the copy operation cannot silently update its own invariant — is done by scripts/check-copies.sh comparing copies-manifest.json to itself across roots, which is a live assertion rather than a recorded number.",
+  "byte_identical_across": [
+    "conductor-kernel/schemas/gate-contract.json",
+    "conductor-dev/schemas/gate-contract.json",
+    "bulletproof-conductor-kernel/schemas/gate-contract.json",
+    "bulletproof-conductor-dev/schemas/gate-contract.json"
+  ],
+  "tiers": {
+    "blocking": ["STANDARD", "MAJOR", "CRITICAL"],
+    "advisory": ["MINOR", "TRIVIAL"],
+    "unknown_or_absent_default": "MAJOR",
+    "$comment": "CRITICAL exists in the kernel schema tier enum only; the dev schema enum lacks it (REQ-E-09). The hook treats CRITICAL as blocking explicitly rather than letting it fall through the unknown-tier default, so the reason string is accurate."
+  },
+  "satisfied_values": {
+    "verification_status": {
+      "blocking": ["pass", "advisory_pass_with_findings"],
+      "advisory": ["pass", "advisory_pass_with_findings", "skipped"],
+      "$comment": "CISO C1: 'skipped' is NOT satisfying on any blocking path. It remains satisfying on the advisory path only because verification-gates.md defines skip as the legitimate MINOR/TRIVIAL gate mode, and the advisory path never blocks anything. Gate waivers with provenance are REQ-E-07, not this contract."
+    },
+    "verdict_ALIGNED": { "blocking": ["ALIGNED"], "advisory": ["ALIGNED"] },
+    "verdict_PROCEED": { "blocking": ["PROCEED"], "advisory": ["PROCEED"] },
+    "status_completed": {
+      "blocking": ["completed"],
+      "advisory": ["completed"],
+      "$comment": "conduct.md: 'Never record a skipped gate as a pass.' skipped_unavailable / skipped_operator_override are explicitly NOT satisfying."
+    }
+  },
+  "applicability": {
+    "always": "Gate is evaluated on every domain.",
+    "dev_or_absent": "CISO C2 fail-closed: evaluated when state.domain is 'dev', absent, empty, or null (kernel schema: 'Absence defaults to dev'). Shed ONLY on an explicitly listed known non-dev domain. Comparison is case-insensitive after trim."
+  },
+  "known_non_dev_domains": ["soc", "clue", "clue-soc"],
+  "unenforced_state_shapes": [
+    {
+      "shape": "current_phase as a bare JSON string (e.g. \"phase_4_verification\")",
+      "status": "KNOWN-UNENFORCED",
+      "why": "workflow-state.schema.json current_phase.oneOf[1] admits it, but a string phase id has no ordering and no row in the phase table; the hook resolves no phase number and enforces nothing. Legacy state files only.",
+      "followup": "REQ-E-10"
+    },
+    {
+      "shape": "bash-mediated writes to conductor-state.json (jq > file, mv, sed -i, python scripts, any editor outside the Write/Edit tools)",
+      "status": "KNOWN-UNENFORCED",
+      "why": "post-state-write.sh is a PostToolUse hook on the Write/Edit tools. A state file rewritten by a shell command never fires the trigger, so no gate is evaluated and the phase cache silently goes stale — the next tool-mediated write then reads a previous phase that no longer reflects reality. This is a bypass of the entire contract, not an edge case in it, and it cannot be closed from inside this hook.",
+      "followup": "REQ-E-13"
+    },
+    {
+      "shape": "fractional phases (0.5, 2.5, 3.5, 5.5, 5.6, 5.7)",
+      "status": "INTENTIONALLY-UNENFORCED",
+      "why": "Sub-steps of their parent integer phase. Their gates fire at the parent integer phase exit (e.g. post_supply_chain is authored at 5.7 and gates the exit of phase 5). No fractional row exists in the phase table, so a transition FROM a fractional phase enforces nothing.",
+      "followup": null
+    }
+  ],
+  "gates": [
+    {
+      "id": "post_extraction",
+      "phase_exit": 1,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_extraction",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-BRD-EXTRACTION (Phase 1, Step 5)"
+    },
+    {
+      "id": "post_ciso",
+      "phase_exit": 1,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_ciso",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-CISO (Phase 1, Step 3)"
+    },
+    {
+      "id": "spec_alignment",
+      "phase_exit": 2,
+      "kind": "root_verdict",
+      "state_path": "spec_alignment.verdict",
+      "satisfied": "verdict_ALIGNED",
+      "applicability": "always",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "conduct.md §2.2 Spec Alignment Check"
+    },
+    {
+      "id": "post_architect",
+      "phase_exit": 2,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_architect",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-ARCHITECT (Phase 2, Step 8)"
+    },
+    {
+      "id": "post_qa",
+      "phase_exit": 2,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_qa",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-QA (Phase 2, Step 10)"
+    },
+    {
+      "id": "builder_readback",
+      "phase_exit": 3,
+      "kind": "root_verdict",
+      "state_path": "builder_readback.verdict",
+      "satisfied": "verdict_PROCEED",
+      "applicability": "always",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "conduct.md §2.3 Builder Readback"
+    },
+    {
+      "id": "post_implementation",
+      "phase_exit": 3,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_implementation",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-IMPLEMENTATION (Phase 3, Step 14)"
+    },
+    {
+      "id": "hardening",
+      "phase_exit": 3,
+      "kind": "root_status",
+      "state_path": "hardening.status",
+      "satisfied": "status_completed",
+      "applicability": "dev_or_absent",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "conduct.md 'Code Hardener QA Phase'; ordered before adversarial review, which phase-workflows.md:16 places at Phase 3 step 13b"
+    },
+    {
+      "id": "adversarial_review",
+      "phase_exit": 3,
+      "kind": "root_status",
+      "state_path": "adversarialReview.status",
+      "state_path_legacy": "adversarial_review.status",
+      "satisfied": "status_completed",
+      "applicability": "dev_or_absent",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "phase-workflows.md:16 'Multi-model adversarial review (Phase 3, step 13b)'"
+    },
+    {
+      "id": "pre_release",
+      "phase_exit": 4,
+      "kind": "verification_status",
+      "state_path": "verification_status.pre_release",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md PRE-RELEASE (Phase 4, Step 6)"
+    },
+    {
+      "id": "post_pentest",
+      "phase_exit": 4,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_pentest",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-PENTEST (Phase 4). phase-workflows.md:17 says 'Pentest coordination (Phase 5.6)' — divergence flagged as REQ-E-11; the hook follows the explicit gate doc."
+    },
+    {
+      "id": "post_documentation",
+      "phase_exit": 5,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_documentation",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "phase-workflows.md 'Phase 5: Documentation'. Typed gate in the dev schema; included so the REQ-E-01 bug class (typed gate silently unenforced) cannot recur."
+    },
+    {
+      "id": "post_supply_chain",
+      "phase_exit": 5,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_supply_chain",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "phase-workflows.md:18 'Supply chain security (Phase 5.7)' — 5.7 is a sub-step of phase 5, so the gate fires at the phase-5 exit."
+    },
+    {
+      "id": "post_deployment",
+      "phase_exit": 6,
+      "kind": "verification_status",
+      "state_path": "verification_status.post_deployment",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": false,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md POST-DEPLOYMENT (Phase 6, Step 22). Phase 6 is optional; if never entered, no 6-exit transition occurs and the gate never fires."
+    },
+    {
+      "id": "completeness_validation",
+      "phase_exit": 7,
+      "kind": "verification_status",
+      "state_path": "verification_status.completeness_validation",
+      "satisfied": "verification_status",
+      "applicability": "always",
+      "canonical_eight": true,
+      "schema_typed_in_dev": true,
+      "doc": "verification-gates.md COMPLETENESS (Phase 7)"
+    }
+  ],
+  "non_gate_verification_status_keys": ["advisory_findings", "completeness_report_path"],
+  "followups": [
+    {
+      "id": "REQ-E-13",
+      "title": "Bash-mediated state writes bypass the PostToolUse trigger entirely",
+      "status": "documented_not_implemented",
+      "note": "See unenforced_state_shapes. Closing this needs enforcement outside the tool hook (pre-commit hook, a state-file watcher, or moving gate evaluation into the kernel state_advance primitive) — deliberately NOT attempted here."
+    },
+    {
+      "id": "REQ-E-14",
+      "title": "Consolidate the hook's per-gate jq invocations into a single pass",
+      "status": "documented_not_implemented",
+      "note": "The hook currently spawns one jq per gate per write (plus tier, domain and phase reads). A single jq pass emitting all gate statuses at once would cut the per-write cost materially on multi-gate phases. Performance only — no behavioural change intended, so it is tracked rather than folded into a correctness fix."
+    }
+  ],
+  "canonical_prose_sources": [
+    { "path": "lib/dispatcher-core.md", "repo": "kernel", "form": "fenced_code_block", "must_contain": "canonical_eight" },
+    { "path": "commands/conduct.md", "repo": "dev", "form": "fenced_code_block", "must_contain": "canonical_eight" },
+    { "path": "API.md", "repo": "kernel", "form": "prose_parenthetical", "must_contain": "canonical_eight" }
+  ]
+}
