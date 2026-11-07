@@ -32,7 +32,7 @@ Most multi-agent Claude Code setups end up reinventing the same five things:
 
 ```bash
 # 1. Add the marketplace and install the kernel
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
 /plugin install conductor-kernel@conductor-kernel
 
 # 2. Confirm it's loaded
@@ -46,7 +46,7 @@ Stream-mode scripts (`lib/stream/`) append their audit events to a local JSONL f
 `skills/state-management/SKILL.md`) and has **no** automatic file fallback.
 If you want the full audit trail, its source (not guaranteed publicly reachable to
 every reader) is at
-[`bulletproofsoftware-ai/bulletproof-governance-plugin`](https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin).
+[`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin).
 
 For a deeper walkthrough, read [`examples/example-domain/README.md`](examples/example-domain/README.md) — total reading time 10 minutes, total integration time ~30 minutes for a new contributor. That walkthrough uses the bundled example domain plugin — there is nothing further to install.
 
@@ -114,7 +114,7 @@ For the threat model, coordinated disclosure policy, data-flow boundaries, and h
 ## Installation
 
 ```
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
 /plugin install conductor-kernel@conductor-kernel
 ```
 

@@ -68,7 +68,7 @@ if [ ! -e "$AUDIT_DB" ]; then
   echo "  or ~/.claude). Otherwise name its database directly:"
   echo "    export GOVERNANCE_AUDIT_DB=/path/to/audit.db   # or AUDIT_DB_OVERRIDE"
   echo ""
-  echo "  See: https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin"
+  echo "  See: https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin"
   exit 77
 fi
 

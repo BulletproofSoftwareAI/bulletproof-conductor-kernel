@@ -255,7 +255,7 @@ Every domain command that uses the kernel must fail loud if the kernel is absent
 CHECK: Resolve 'conductor-kernel:critic' via Task subagent_type.
   IF resolution fails:
     EMIT: "conductor-kernel not installed.
-           Install via: /plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+           Install via: /plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
                         /plugin install conductor-kernel@conductor-kernel
            This plugin requires conductor-kernel >= 0.1.0."
     EXIT (do not proceed silently)

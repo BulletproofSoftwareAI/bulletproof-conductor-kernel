@@ -42,7 +42,7 @@ From a fresh Claude Code workspace, with this repository cloned locally:
 
 ```bash
 # 1. Add the marketplace and install the kernel (one-time)
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
 /plugin install conductor-kernel@conductor-kernel
 
 # 2. Install this example (path to your local clone of this repo)

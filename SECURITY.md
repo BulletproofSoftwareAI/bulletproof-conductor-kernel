@@ -44,7 +44,7 @@ The residual risks and every unimplemented control are enumerated in `§17.6 Kno
 
 ```
 Report security issues privately via: GitHub private vulnerability reporting
-                                      https://github.com/bulletproofsoftware-ai/bulletproof-conductor-kernel/security/advisories/new
+                                      https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/security/advisories/new
 GPG key fingerprint:                  6931 BF66 8102 203A 51A1  48C7 FB57 C3EF 125A 0BCE
 GPG long key id:                      FB57C3EF125A0BCE
 GPG key (armored public block):       docs/security-pgp-public-key.asc

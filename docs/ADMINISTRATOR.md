@@ -84,7 +84,7 @@ warning.
 ## The audit trail (RC-5 / F-03)
 
 `governance-plugin` is an **optional** dependency of the kernel. Its source is at
-[`bulletproofsoftware-ai/bulletproof-governance-plugin`](https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin),
+[`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin),
 which may not be publicly reachable to every reader — that does not block using
 the kernel.
 

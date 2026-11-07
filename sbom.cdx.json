@@ -22,7 +22,7 @@
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/bulletproofsoftware-ai/bulletproof-conductor-kernel"
+          "url": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel"
         }
       ]
     }

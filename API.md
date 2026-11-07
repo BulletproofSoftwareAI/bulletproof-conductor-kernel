@@ -1278,7 +1278,7 @@ CHECK: Resolve 'conductor-kernel:critic' via Task subagent_type.
   IF resolution fails:
     EMIT user-facing error:
       "❌ conductor-kernel not installed.
-       Install via: /plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+       Install via: /plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
                     /plugin install conductor-kernel@conductor-kernel
        This plugin requires conductor-kernel >= 0.1.0."
     EXIT (do not proceed silently)
@@ -1401,7 +1401,7 @@ Verbatim contents of `conductor-kernel/plugin.json` at this release (the `stabil
   "description": "Domain-agnostic orchestration kernel for multi-agent workflows. Exports 19 agents, 14 skills, workflow-mode and stream-mode primitives, audit-emission, memory recall/store, and recovery classification. No slash command — domain plugins (e.g. conductor-dev) export commands that consume this kernel.",
   "version": "0.2.8",
   "author": { "name": "bulletproofsoftware-ai" },
-  "homepage": "https://github.com/bulletproofsoftware-ai/bulletproof-conductor-kernel",
+  "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel",
   "license": "Apache-2.0",
   "namespace": "conductor-kernel",
   "exports": {
@@ -1562,7 +1562,7 @@ ls plugin.json agents skills schemas lib templates hooks
 Then, in Claude Code, install from the marketplace:
 
 ```
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
 /plugin install conductor-kernel@conductor-kernel
 /plugin list
 ```
@@ -1761,7 +1761,7 @@ Two- to three-page summary of the security threat model for `conductor-kernel`. 
 
 ```
 Report security issues privately to: GitHub private vulnerability reporting (Security tab),
-                                      https://github.com/bulletproofsoftware-ai/bulletproof-conductor-kernel/security/advisories/new
+                                      https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/security/advisories/new
 GPG key:                              published — fingerprint, long key id and armored
                                       block in SECURITY.md §17.2
 Auto-acknowledgment SLA:              24 hours

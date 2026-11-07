@@ -12,7 +12,7 @@ nothing to compile. Installation is registering the plugin with Claude Code.
 |---|---|---|
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) `>= 1.0.0` | The runtime that loads the plugin, resolves qualified agent names, and runs hooks. | **Yes** |
 | `bash`, `python3` | Verification scripts, hooks, and stream-mode scripts are Bash; several embed Python (the audit emitter and schema checks are Python). | **Yes** (present on macOS/Linux by default) |
-| [`governance-plugin`](https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin) `>= 0.1.0` | Provides the audit database (`audit.db`) that the stream-mode scripts write to and `verify-audit-emission.sh` checks, and its own human-approval gates. | **Optional** — the rest of the kernel works unchanged without it. Stream-mode audit events fall back to a local JSONL file; workflow-mode audit emission is opt-in (`audit_sink`) and has no file fallback. Note: that repository may not be publicly accessible to every reader; its absence does not block using this kernel. |
+| [`governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin) `>= 0.1.0` | Provides the audit database (`audit.db`) that the stream-mode scripts write to and `verify-audit-emission.sh` checks, and its own human-approval gates. | **Optional** — the rest of the kernel works unchanged without it. Stream-mode audit events fall back to a local JSONL file; workflow-mode audit emission is opt-in (`audit_sink`) and has no file fallback. Note: that repository may not be publicly accessible to every reader; its absence does not block using this kernel. |
 | An external memory MCP server exposing `memory_recall` / `memory_store` tools (not shipped with the kernel), and Qdrant (default REST port `6333`) | The memory server only for the agents that declare `mcp__claude-memory__*` tools; Qdrant only for stream-mode state persistence. | Optional |
 | `agy` (Antigravity CLI) on `PATH` | Only if you use the `gemini-validator` or `research` agents' Gemini reviews; they call it through `scripts/agy-print.sh`. | Optional |
 | `jq`, `sqlite3`, `curl`, `uuidgen` | `jq` is needed by the phase-gate hook (without it gate enforcement is disabled, with a warning); the `sqlite3` CLI by the audit-emission verifier and by `stream-health.sh`'s metrics (stream-mode audit writes use Python's `sqlite3` module); `curl` by the stream-mode n8n/Qdrant calls. Operator-provided; not bundled. | Optional (`jq` strongly recommended) |
@@ -27,7 +27,7 @@ The kernel bundles **no third-party packages** of its own — see
 
 ```bash
 # 1. Add the marketplace
-/plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
 
 # 2. Install the kernel from it
 /plugin install conductor-kernel@conductor-kernel
@@ -40,7 +40,7 @@ The kernel bundles **no third-party packages** of its own — see
 `governance-plugin` is an **optional** dependency — install it separately only if
 you want the full audit trail and human-approval gates (see Prerequisites above).
 Its repository lives at
-[`bulletproofsoftware-ai/bulletproof-governance-plugin`](https://github.com/bulletproofsoftware-ai/bulletproof-governance-plugin)
+[`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin)
 and may not be publicly accessible to every reader; that does not block using the
 kernel. Without it, stream-mode audit events are appended to a local JSONL file
 (`<kernel root>/.audit-fallback.jsonl`) instead of a database; workflow-mode audit
@@ -148,7 +148,7 @@ their respective locations and are removed separately if desired.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| A domain command errors with "conductor-kernel not installed" | Kernel not registered in this session | Run `/plugin marketplace add bulletproofsoftware-ai/bulletproof-conductor-kernel` then `/plugin install conductor-kernel@conductor-kernel`, then re-run `/plugin list`. |
+| A domain command errors with "conductor-kernel not installed" | Kernel not registered in this session | Run `/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel` then `/plugin install conductor-kernel@conductor-kernel`, then re-run `/plugin list`. |
 | `verify-audit-emission.sh` exits 77 | No governance audit DB at the resolved path (governance-plugin not installed, or installed somewhere the resolver does not look) | If governance-plugin is not installed, this is expected and supported: stream-mode audit uses the local JSONL fallback. If it is installed, point `GOVERNANCE_AUDIT_DB` or `AUDIT_DB_OVERRIDE` at its `audit.db` (resolution order: [`ADMINISTRATOR.md`](ADMINISTRATOR.md)). |
 | `verify-audit-emission.sh` exits 1 | Audit DB present but wrong file mode or unreadable | `chmod 600` the resolved DB path, or check `$AUDIT_DB_OVERRIDE` / `$GOVERNANCE_AUDIT_DB` / `$GOVERNANCE_DATA_DIR`. |
 | `gemini-validator` returns `VERDICT: ERROR` | `agy` (Antigravity CLI) not on `PATH`, the kernel's `scripts/agy-print.sh` not found, or the Gemini call failed | Install `agy`, or set `CONDUCTOR_KERNEL_ROOT` to the installed kernel; or use `conductor-kernel:critic` for validation instead. |
