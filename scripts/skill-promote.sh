@@ -263,20 +263,26 @@ echo "Type APPROVE to promote, REJECT to archive, or anything else to cancel."
 echo "================================================================="
 printf "Operator decision: "
 
-# Read from stdin — refuse to proceed if stdin is closed (defensive: prevent
-# accidental auto-promotion if the script is invoked from a non-interactive
-# context).
-if [[ -t 0 ]] || [[ -n "${SKILL_PROMOTE_NONINTERACTIVE_DECISION:-}" ]]; then
-    if [[ -n "${SKILL_PROMOTE_NONINTERACTIVE_DECISION:-}" ]]; then
-        # Test-only path; the env var is for fixture tests only.
-        DECISION="$SKILL_PROMOTE_NONINTERACTIVE_DECISION"
-        echo "(non-interactive: $DECISION)"
-    else
-        IFS= read -r DECISION || DECISION=""
-    fi
+# APPROVE and REJECT are read from a terminal and from nowhere else. An agent
+# running this script through a shell tool has no terminal on stdin, so it cannot
+# answer the prompt; until this was fixed it could, by setting
+# SKILL_PROMOTE_NONINTERACTIVE_DECISION=APPROVE, and the audit trail then recorded
+# an operator approval that never happened.
+#
+# The variable survives for the fixture tests with ONE accepted value, CANCEL,
+# which only reaches the "did not approve" branch below: it cannot promote or
+# archive anything. Any other value without a terminal is refused.
+if [[ -t 0 ]]; then
+    IFS= read -r DECISION || DECISION=""
+elif [[ "${SKILL_PROMOTE_NONINTERACTIVE_DECISION:-}" =~ ^[Cc][Aa][Nn][Cc][Ee][Ll]$ ]]; then
+    DECISION="CANCEL"
+    echo "(non-interactive: CANCEL)"
 else
-    log "stdin is closed and SKILL_PROMOTE_NONINTERACTIVE_DECISION not set — refusing to auto-decide."
-    log "Re-run interactively or set SKILL_PROMOTE_NONINTERACTIVE_DECISION (test fixtures only)."
+    echo ""
+    log "stdin is not a terminal — refusing to decide. APPROVE and REJECT must be typed by the operator."
+    if [[ -n "${SKILL_PROMOTE_NONINTERACTIVE_DECISION:-}" ]]; then
+        log "SKILL_PROMOTE_NONINTERACTIVE_DECISION is ignored unless it is CANCEL."
+    fi
     exit 1
 fi
 

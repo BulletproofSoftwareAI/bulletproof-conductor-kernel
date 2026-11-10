@@ -48,9 +48,9 @@
       "followup": "REQ-E-13"
     },
     {
-      "shape": "fractional phases (0.5, 2.5, 3.5, 5.5, 5.6, 5.7)",
+      "shape": "moves that stay inside one integer phase: into a sub-step (3 -> 3.5) or between sub-steps (5.5 -> 5.7) of fractional phases 0.5, 2.5, 3.5, 5.5, 5.6, 5.7",
       "status": "INTENTIONALLY-UNENFORCED",
-      "why": "Sub-steps of their parent integer phase. Their gates fire at the parent integer phase exit (e.g. post_supply_chain is authored at 5.7 and gates the exit of phase 5). No fractional row exists in the phase table, so a transition FROM a fractional phase enforces nothing.",
+      "why": "Sub-steps of their parent integer phase. Their gates fire at the parent integer phase exit (e.g. post_supply_chain is authored at 5.7 and gates the exit of phase 5). No fractional row exists in the phase table, so a move that does not leave the parent phase enforces nothing. The exit itself IS enforced whichever write performs it: N -> N+1, or N.x -> N+1 after a sub-step, enforces the exit gates of every integer phase from intpart(source) to intpart(target)-1.",
       "followup": null
     }
   ],

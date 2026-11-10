@@ -106,6 +106,61 @@ if [[ ! -f "$SPEC_PATH" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Output directory safety
+# ---------------------------------------------------------------------------
+# The bundle step below REPLACES the output directory. Until this check existed,
+# `--output "$HOME"` (or a project root) deleted that directory recursively. The
+# output directory is therefore refused when it is:
+#   - `/`, the home directory, or an ancestor of either the home directory or the
+#     skill directory (which includes the skill directory itself);
+#   - a symlink, or something that exists and is not a directory;
+#   - an existing, non-empty directory that this script did not write: a previous
+#     bundle is recognised by its manifest.json `generator` field.
+# Paths are compared after symlink resolution.
+OUTPUT_CHECK="$(
+    OUT="$OUTPUT_DIR" SKILL="$SKILL_DIR" HOME_DIR="${HOME:-}" python3 -c '
+import json, os, sys
+raw = os.environ["OUT"]
+if not raw.strip() or "\x00" in raw:
+    print("output directory is empty"); sys.exit(0)
+out = os.path.realpath(raw)
+skill = os.path.realpath(os.environ["SKILL"])
+home = os.path.realpath(os.environ["HOME_DIR"]) if os.environ.get("HOME_DIR") else ""
+
+def within(path, root):          # path == root, or path is inside root
+    root = root.rstrip("/") or "/"
+    return path == root or root == "/" or path.startswith(root + "/")
+
+if out == "/":
+    print("output directory is the filesystem root")
+elif home and within(home, out):
+    print("output directory is the home directory or one of its ancestors: " + out)
+elif within(skill, out):
+    print("output directory is the skill directory or one of its ancestors: " + out)
+elif os.path.islink(raw.rstrip("/") or raw):
+    print("output directory is a symlink: " + raw)
+elif os.path.lexists(out) and not os.path.isdir(out):
+    print("output path exists and is not a directory: " + out)
+elif os.path.isdir(out) and os.listdir(out):
+    ok = False
+    try:
+        with open(os.path.join(out, "manifest.json"), encoding="utf-8") as f:
+            gen = json.load(f).get("generator")
+        ok = isinstance(gen, str) and gen.startswith("conductor-kernel/scripts/skill-publish.sh@")
+    except Exception:
+        ok = False
+    if not ok:
+        print("output directory exists, is not empty, and holds no manifest.json written by "
+              "skill-publish.sh; refusing to replace it: " + out)
+'
+)" || { echo "ERROR: could not check the output directory" >&2; exit 1; }
+if [[ -n "$OUTPUT_CHECK" ]]; then
+    echo "ERROR: $OUTPUT_CHECK" >&2
+    echo "       Choose an empty or new directory, or a previous bundle written by this script." >&2
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
 # Run compliance check
 # ---------------------------------------------------------------------------
 REPORT="$(bash "$VALIDATOR" "$SKILL_MD" --spec "$SPEC_PATH")"
@@ -142,7 +197,8 @@ esac
 # ---------------------------------------------------------------------------
 # Build bundle (PASS or WARN)
 # ---------------------------------------------------------------------------
-# Clean prior .publish/ if present (don't merge stale files)
+# Clean a prior bundle if present (don't merge stale files). The directory has
+# passed "Output directory safety" above: it is empty or a previous bundle of ours.
 if [[ -d "$OUTPUT_DIR" ]]; then
     rm -rf "$OUTPUT_DIR"
 fi

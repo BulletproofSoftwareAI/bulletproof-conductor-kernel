@@ -49,6 +49,43 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 HOOK = os.path.join(ROOT, "hooks", "scripts", "post-state-write.sh")
+
+
+# --- audit sink destination: opt in to the state-file sink for THIS suite ----------------------
+# The emitter no longer takes transport/target/auth from conductor-state.json (see
+# tests/test-audit-sink-trust.py). The cases below are about what happens AFTER a destination is
+# chosen (diffing, queueing, retries, the hook's handling), and they build that destination per
+# case in the state file. So this suite points $CONDUCTOR_AUDIT_SUBSTRATE_CONFIG at a private
+# operator config that sets "trust_state_sink": true. The operator's real config is never read.
+def _trust_state_sink_for_tests():
+    import atexit as _atexit
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    def under_temp(path):
+        real = os.path.realpath(path)
+        for root in {os.path.realpath("/tmp"), os.path.realpath("/var/tmp"), "/tmp", "/var/tmp"}:
+            if real == root or real.startswith(root.rstrip("/") + "/"):
+                return True
+        return False
+
+    d = _tempfile.mkdtemp(prefix="sinkcfg-")
+    if under_temp(d):               # the emitter refuses a trusted config under /tmp
+        _shutil.rmtree(d, ignore_errors=True)
+        parent = os.path.join(os.path.expanduser("~"), ".cache", "conductor-kernel-tests")
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        os.chmod(parent, 0o700)
+        d = _tempfile.mkdtemp(prefix="sinkcfg-", dir=parent)
+    os.chmod(d, 0o700)
+    _atexit.register(_shutil.rmtree, d, ignore_errors=True)
+    cfg = os.path.join(d, "audit-substrate.json")
+    with open(cfg, "w") as f:
+        f.write('{"trust_state_sink": true}\n')
+    os.chmod(cfg, 0o600)
+    os.environ["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = cfg
+
+
+_trust_state_sink_for_tests()
 MANIFEST = json.loads(Path(ROOT, "schemas", "gate-contract.json").read_text())
 
 VERBOSE = "--verbose" in sys.argv
@@ -765,12 +802,42 @@ def specials():
     check("S5/current_phase-number-as-numeric-string-IS-enforced", rc, out, "block")
 
     # --- S6 fractional phases (R6) ------------------------------------------
-    for frac in ["0.5", "2.5", "3.5", "5.5"]:
+    # A fractional phase has no row, so its parent's exit gates can only fire on the
+    # write that LEAVES the parent phase. 3 -> 3.5 enforces nothing for phase 3, so
+    # 3.5 -> 4 must: before this was fixed, N -> N.5 -> N+1 passed every phase-N
+    # exit gate unevaluated.
+    for frac in ["0.5", "2.5", "3.5"]:
         st = base_state(4, "MAJOR")
         st["verification_status"]["post_implementation"] = "fail"
         st["verification_status"]["post_qa"] = "fail"
         rc, out, _ = run_hook(st, frac)
-        check(f"S6/transition-FROM-fractional-{frac}-enforces-nothing", rc, out, "allow")
+        check(f"S6/transition-FROM-fractional-{frac}-across-an-integer-boundary-enforces-the-parent-exit",
+              rc, out, "block")
+    # ... and is allowed once every gate of every phase it leaves has passed
+    st = base_state(4, "MAJOR")
+    rc, out, _ = run_hook(st, "3.5")
+    check("S6/transition-FROM-fractional-3.5-allowed-when-phase-3-gates-pass", rc, out, "allow")
+    # only the phases actually left: 3.5 -> 4 does not re-judge phase 2
+    st = base_state(4, "MAJOR")
+    st["verification_status"]["post_qa"] = "fail"                # a PHASE 2 gate
+    rc, out, _ = run_hook(st, "3.5")
+    check("S6/transition-FROM-fractional-3.5-does-not-enforce-phase-2", rc, out, "allow")
+    # a move between sub-steps of ONE phase leaves nothing behind
+    st = base_state(5, "MAJOR")
+    st["current_phase"]["number"] = "5.7"
+    st["verification_status"]["post_documentation"] = "fail"     # a PHASE 5 gate
+    rc, out, _ = run_hook(st, "5.5")
+    check("S6/transition-between-sub-steps-of-one-phase-enforces-nothing", rc, out, "allow")
+    # the phase-5 exit is enforced when it happens through a sub-step
+    st = base_state(6, "MAJOR")
+    st["verification_status"]["post_supply_chain"] = "fail"      # a PHASE 5 gate
+    rc, out, _ = run_hook(st, "5.7")
+    check("S6/transition-5.7-to-6-enforces-the-phase-5-exit", rc, out, "block")
+    # 5.5 -> 4 is a rollback, which never blocks (H5)
+    st = base_state(4, "MAJOR")
+    st["verification_status"]["post_implementation"] = "fail"
+    rc, out, _ = run_hook(st, "5.5")
+    check("S6/transition-FROM-fractional-5.5-backward-is-a-rollback", rc, out, "allow")
     # transition INTO a fractional phase still enforces the integer source phase
     st = base_state(4, "MAJOR")
     st["current_phase"]["number"] = "3.5"
@@ -1079,11 +1146,12 @@ def specials():
     st["verification_status"]["post_qa"] = "fail"
     rc, out, _ = run_hook(st, "3")
     check("H1/equal-phases-different-spelling-is-not-a-transition", rc, out, "allow")
-    # fractional phases keep their documented advisory-silent behaviour
+    # a fractional source is canonicalised too (2.50 == 2.5) and, crossing an
+    # integer boundary, enforces the exit gates of the phases it leaves
     st = base_state(4, "MAJOR")
     st["verification_status"]["post_implementation"] = "fail"
     rc, out, _ = run_hook(st, "2.50")
-    check("H1/fractional-2.50-still-enforces-nothing", rc, out, "allow")
+    check("H1/fractional-2.50-to-4-enforces-the-phase-3-exit", rc, out, "block")
 
     # --- H5 backward transitions never block ---------------------------------
     st = base_state(2, "MAJOR")

@@ -32,6 +32,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EMITTER = ROOT / "hooks" / "scripts" / "lib" / "audit_emitter.py"
 
+
+# --- audit sink destination: opt in to the state-file sink for THIS suite ----------------------
+# The emitter no longer takes transport/target/auth from conductor-state.json (see
+# tests/test-audit-sink-trust.py). The cases below are about what happens AFTER a destination is
+# chosen (diffing, queueing, retries, the hook's handling), and they build that destination per
+# case in the state file. So this suite points $CONDUCTOR_AUDIT_SUBSTRATE_CONFIG at a private
+# operator config that sets "trust_state_sink": true. The operator's real config is never read.
+def _trust_state_sink_for_tests():
+    import atexit as _atexit
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    def under_temp(path):
+        real = os.path.realpath(path)
+        for root in {os.path.realpath("/tmp"), os.path.realpath("/var/tmp"), "/tmp", "/var/tmp"}:
+            if real == root or real.startswith(root.rstrip("/") + "/"):
+                return True
+        return False
+
+    d = _tempfile.mkdtemp(prefix="sinkcfg-")
+    if under_temp(d):               # the emitter refuses a trusted config under /tmp
+        _shutil.rmtree(d, ignore_errors=True)
+        parent = os.path.join(os.path.expanduser("~"), ".cache", "conductor-kernel-tests")
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        os.chmod(parent, 0o700)
+        d = _tempfile.mkdtemp(prefix="sinkcfg-", dir=parent)
+    os.chmod(d, 0o700)
+    _atexit.register(_shutil.rmtree, d, ignore_errors=True)
+    cfg = os.path.join(d, "audit-substrate.json")
+    with open(cfg, "w") as f:
+        f.write('{"trust_state_sink": true}\n')
+    os.chmod(cfg, 0o600)
+    os.environ["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = cfg
+
+
+_trust_state_sink_for_tests()
+
 PASS = 0
 FAIL = 0
 

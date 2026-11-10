@@ -21,6 +21,10 @@
 # and cwd come ONLY from this operator-owned file, never from conductor-state.json.
 # File mode 0600, directory 0700, outside every project and outside /tmp:
 #   {"substrate_python": "/abs/path/to/.venv/bin/python", "substrate_cwd": "/abs/path/to/substrate"}
+# The same file is the ONLY place the file/http/syslog audit destination is read from
+# (transport, syslog_target, syslog_facility, syslog_app_name, auth). The state file can
+# only switch the sink on and add event types:
+#   {"audit_sink": {"enabled": true, "transport": "file", "syslog_target": "/abs/path/audit.jsonl"}}
 # export CONDUCTOR_AUDIT_SUBSTRATE_CONFIG="$HOME/.config/conductor-kernel/audit-substrate.json"
 
 # --- State, memory and skills --------------------------------------------------

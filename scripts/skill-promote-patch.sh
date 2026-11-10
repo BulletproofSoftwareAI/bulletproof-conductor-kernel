@@ -242,15 +242,20 @@ echo "Type APPROVE to apply patch, REJECT to archive, or anything else to cancel
 echo "================================================================="
 printf "Operator decision: "
 
-if [[ -t 0 ]] || [[ -n "${SKILL_PATCH_NONINTERACTIVE_DECISION:-}" ]]; then
-    if [[ -n "${SKILL_PATCH_NONINTERACTIVE_DECISION:-}" ]]; then
-        DECISION="$SKILL_PATCH_NONINTERACTIVE_DECISION"
-        echo "(non-interactive: $DECISION)"
-    else
-        IFS= read -r DECISION || DECISION=""
-    fi
+# APPROVE and REJECT are read from a terminal and from nowhere else (see the same
+# gate in skill-promote.sh). SKILL_PATCH_NONINTERACTIVE_DECISION is honoured for
+# the fixture tests with ONE value, CANCEL, which cannot apply or archive a patch.
+if [[ -t 0 ]]; then
+    IFS= read -r DECISION || DECISION=""
+elif [[ "${SKILL_PATCH_NONINTERACTIVE_DECISION:-}" =~ ^[Cc][Aa][Nn][Cc][Ee][Ll]$ ]]; then
+    DECISION="CANCEL"
+    echo "(non-interactive: CANCEL)"
 else
-    log "stdin closed and SKILL_PATCH_NONINTERACTIVE_DECISION not set — refusing to auto-decide."
+    echo ""
+    log "stdin is not a terminal — refusing to decide. APPROVE and REJECT must be typed by the operator."
+    if [[ -n "${SKILL_PATCH_NONINTERACTIVE_DECISION:-}" ]]; then
+        log "SKILL_PATCH_NONINTERACTIVE_DECISION is ignored unless it is CANCEL."
+    fi
     exit 1
 fi
 

@@ -101,7 +101,14 @@ if ! jq -e '.trajectory_id and (.steps | type == "array")' "${TASK_FILE}" >/dev/
   exit 1
 fi
 
-TRAJECTORY_ID="$(jq -r '.trajectory_id' "${TASK_FILE}")"
+TRAJECTORY_ID="$(jq -r '.trajectory_id | tostring' "${TASK_FILE}")"
+
+# The agent name becomes part of the registered tool name and of the program
+# text, so it is held to the characters an agent name can have.
+if [[ ! "${AGENT}" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$ ]]; then
+  printf 'agent name is not [A-Za-z0-9_.:-]+ (max 128 chars)\n' >&2
+  exit 1
+fi
 
 # ---------- Step 2: Validate tool surface is MCP-only ----------
 
@@ -122,6 +129,34 @@ done
 
 if (( ${#NON_MCP_TOOLS[@]} > 0 )); then
   printf 'tool surface includes non-MCP tools: %s\n' "${NON_MCP_TOOLS[*]}" >&2
+  exit 2
+fi
+
+# The surface check above says which tools the program MAY call. The program is
+# built from task.steps[].tool, so each of those must (a) be a bare identifier —
+# it is emitted as the callee of `await <tool>(...)`, and anything else is
+# program text chosen by whoever wrote the task file — and (b) be one of the
+# tools in the declared surface. Before this check a step tool such as
+# `x(); <any JavaScript>; await y` rendered verbatim, outside the surface and
+# able to skip or forge the audit bracketing.
+SURFACE_JSON="$(printf '%s\n' "${TOOL_LIST[@]}" | tr -d ' ' | jq -R 'select(length > 0)' | jq -cs .)"
+BAD_STEPS="$(
+  jq -r --argjson surface "${SURFACE_JSON}" '
+    (.steps // []) | to_entries
+    | map(
+        (.value | if type == "object" then .tool else null end) as $t
+        | select(
+            ($t | type) != "string"
+            or ($t | test("^[A-Za-z_][A-Za-z0-9_]*$") | not)
+            or (($surface | index($t)) == null)
+          )
+        | "steps[" + (.key | tostring) + "].tool=" + ($t | tojson)
+      )
+    | join(", ")
+  ' "${TASK_FILE}"
+)" || { printf 'task JSON steps[] could not be checked: %s\n' "${TASK_FILE}" >&2; exit 1; }
+if [[ -n "${BAD_STEPS}" ]]; then
+  printf 'task steps name a tool that is not an identifier in the tool surface: %s\n' "${BAD_STEPS}" >&2
   exit 2
 fi
 
@@ -146,24 +181,32 @@ fi
 # Build the envelope block by extracting hard_limits[], prohibited_behaviors[],
 # objectives[] (top 3 by priority), and trade_offs[]. Each line is prefixed
 # with " * " so it nests cleanly inside the /* */ comment we wrap later.
+#
+# Intent text is written by whoever wrote the state file and lands INSIDE the
+# comment. `inert` makes it unable to leave it: a `*/` would close the comment
+# (everything after it would be program text, and the critic's envelope regex
+# would stop there), and a line break would start a line without the " * "
+# prefix. Both are replaced; non-string values are rendered as JSON.
 ENVELOPE_BLOCK="$(
   jq -r '
+    def inert: (if type == "string" then . else tojson end)
+      | gsub("[\r\n\u2028\u2029]+"; " ") | gsub("\\*/"; "* /");
     [
       " * ### Hard Limits (inviolable)",
-      (.hard_limits // [] | map(" * - " + .) | join("\n")),
+      (.hard_limits // [] | map(" * - " + inert) | join("\n")),
       " *",
       " * ### Prohibited Behaviors (immediate stop)",
-      (.prohibited_behaviors // [] | map(" * - " + .) | join("\n")),
+      (.prohibited_behaviors // [] | map(" * - " + inert) | join("\n")),
       " *",
       " * ### Active Objectives (ranked)",
       (.objectives // [] | sort_by(-(.priority // 0)) | .[0:3]
-        | to_entries | map(" * " + ((.key + 1) | tostring) + ". " + (.value.goal // "")) | join("\n")),
+        | to_entries | map(" * " + ((.key + 1) | tostring) + ". " + ((.value.goal // "") | inert)) | join("\n")),
       " *",
       " * ### Trade-Off Resolutions",
-      (.trade_offs // [] | map(" * - When " + (.dimension_a // "?") + " conflicts with " + (.dimension_b // "?") + ": " + (.resolution // "?")) | join("\n"))
+      (.trade_offs // [] | map(" * - When " + ((.dimension_a // "?") | inert) + " conflicts with " + ((.dimension_b // "?") | inert) + ": " + ((.resolution // "?") | inert)) | join("\n"))
     ] | join("\n")
   ' <<<"${INTENT_JSON}"
-)"
+)" || { printf 'state.intent could not be rendered from %s\n' "${STATE_FILE}" >&2; exit 3; }
 
 # Prefer the live envelope_hash from state.intent if present (it is the
 # authoritative source per critic regex /\(Envelope hash:\s*(sha256:[a-f0-9]{64})\)/);
@@ -178,6 +221,12 @@ if [[ -z "${ENVELOPE_HASH}" ]]; then
               | shasum -a 256 | cut -d' ' -f1)"
   ENVELOPE_HASH="sha256:${RAW_HASH}"
 fi
+# The hash is substituted into the comment and into a string literal, and it too
+# comes from the state file. Only the documented form is accepted.
+if [[ ! "${ENVELOPE_HASH}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  printf 'state.intent.envelope_hash is not sha256:<64 hex> in %s\n' "${STATE_FILE}" >&2
+  exit 3
+fi
 
 # ---------- Step 4: Render template ----------
 
@@ -188,32 +237,36 @@ fi
 
 # Build per-task tool calls block from task.steps[].
 # Each step is expected to be {tool, args} where tool is fully qualified
-# (e.g., "siem__query") and args is a JSON object.
+# (e.g., "siem__query") and args is a JSON object. Every .tool was checked in
+# Step 2 (identifier, member of the tool surface); args are emitted as JSON,
+# with U+2028/U+2029 escaped so no JavaScript engine reads them as line breaks.
 PER_TASK_CALLS="$(
   jq -r '
     (.steps // [])
     | to_entries
     | map(
         "    const step_" + (.key | tostring) + " = await "
-        + (.value.tool // "noop") + "("
-        + ((.value.args // {}) | tojson) + ");"
+        + .value.tool + "("
+        + ((.value.args // {}) | tojson | gsub("\u2028"; "\\u2028") | gsub("\u2029"; "\\u2029")) + ");"
       )
     | join("\n")
   ' "${TASK_FILE}"
 )"
 
 # Build output schema shape from the schema file (jq dumps the top-level
-# `properties` keys as a comma-separated JS-object stub).
+# `properties` keys as a comma-separated JS-object stub). Keys are emitted as
+# JSON string literals, which are valid JavaScript property names, so a key
+# cannot carry program text. The schema path is not echoed into the program.
 if [[ -r "${OUTPUT_SCHEMA}" ]]; then
   OUTPUT_SHAPE="$(
     jq -r '
       (.properties // {}) | keys
-      | map("      " + . + ": null,")
+      | map("      " + (tojson | gsub("\u2028"; "\\u2028") | gsub("\u2029"; "\\u2029")) + ": null,")
       | join("\n")
     ' "${OUTPUT_SCHEMA}" 2>/dev/null || true
   )"
 else
-  OUTPUT_SHAPE="      // (output schema unavailable: ${OUTPUT_SCHEMA})"
+  OUTPUT_SHAPE="      // (output schema unavailable)"
 fi
 
 # Read the template and substitute placeholders. We use python3 rather than
@@ -229,20 +282,29 @@ RENDERED_JS="$(
   SHAPE="${OUTPUT_SHAPE}" \
   TEMPLATE="${TEMPLATE_PATH}" \
   python3 -c '
-import os, sys
+import json, os, sys
 with open(os.environ["TEMPLATE"], "r", encoding="utf-8") as fh:
     src = fh.read()
+
+def js_string_body(value):
+    # The template writes these two inside double quotes. json.dumps (ASCII-only)
+    # escapes quotes, backslashes, control characters and U+2028/U+2029; without
+    # its own quotes it is the body of a JavaScript string literal.
+    return json.dumps(value)[1:-1]
+
 sub = {
     "<<ENVELOPE_HASH>>":             os.environ["ENVHASH"],
     "<<CONSTRAINT_ENVELOPE_BLOCK>>": os.environ["ENVBLOCK"],
-    "<<TRAJECTORY_ID>>":             os.environ["TRAJID"],
-    "<<AGENT_NAME>>":                os.environ["AGENT_NAME"],
+    "<<TRAJECTORY_ID>>":             js_string_body(os.environ["TRAJID"]),
+    "<<AGENT_NAME>>":                js_string_body(os.environ["AGENT_NAME"]),
     "<<PER_TASK_TOOL_CALLS>>":       os.environ["CALLS"],
     "<<OUTPUT_SCHEMA_SHAPE>>":       os.environ["SHAPE"],
 }
-for placeholder, value in sub.items():
-    src = src.replace(placeholder, value)
-sys.stdout.write(src)
+# One pass over the TEMPLATE only: a substituted value is never scanned again, so a
+# placeholder name inside intent text or step args cannot pull another value in
+# (step args inside the leading comment could close it).
+import re
+sys.stdout.write(re.sub(r"<<[A-Z_]+>>", lambda m: sub.get(m.group(0), m.group(0)), src))
 '
 )"
 

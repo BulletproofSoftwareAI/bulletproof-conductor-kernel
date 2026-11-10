@@ -67,5 +67,11 @@ jobs:
         run: python3 tests/test-audit-emitter-retry.py
       - name: The ratchet ignores exactly the audit outbox files, and emitter alerts reach the operator
         run: python3 tests/test-audit-outbox-hook.py
+      - name: The audit destination comes from the operator-owned config, never the state file
+        run: python3 tests/test-audit-sink-trust.py
+      - name: skill-publish --output never deletes a directory it did not write
+        run: bash tests/test-skill-publish-output.sh
+      - name: Code-mode dispatch renders no task, state or schema value as program text
+        run: python3 tests/test-code-mode-dispatch.py
       - name: Governance audit DB is found where governance-plugin writes it
         run: bash tests/test-audit-db-path.sh
