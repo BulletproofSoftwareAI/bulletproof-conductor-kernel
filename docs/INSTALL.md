@@ -34,7 +34,7 @@ The kernel bundles **no third-party packages** of its own — see
 
 # 3. Confirm the plugin is loaded
 /plugin list
-# Expected line: conductor-kernel  0.2.8  enabled
+# Expected line: conductor-kernel  0.2.9  enabled
 ```
 
 `governance-plugin` is an **optional** dependency — install it separately only if
@@ -62,7 +62,7 @@ pass.
 
 ```bash
 /plugin list | grep conductor-kernel
-# Expected: conductor-kernel  0.2.8  enabled
+# Expected: conductor-kernel  0.2.9  enabled
 ```
 
 ### 2. Every agent declares a tool list (RC-12)

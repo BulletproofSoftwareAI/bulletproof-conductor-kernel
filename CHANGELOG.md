@@ -2,11 +2,97 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## 0.2.9 — 2026-11-10
+
+Security fixes from the 2026-11-10 review, and the `jsonpatch` first-append fix that 0.2.8 listed as
+a known issue. `hooks/scripts/lib/audit_emitter.py`, `hooks/scripts/post-state-write.sh` (modulo its
+`SCHEMA_FILE` line), `schemas/gate-contract.json`, `tests/test-gate-contract.py`,
+`tests/test-audit-sink-trust.py`, `tests/test-audit-emitter-retry.py` and
+`tests/test-audit-outbox-hook.py` change byte-for-byte together with conductor-dev 1.2.9; ship the
+pair. The marketplace pin moves to `conductor-kernel--v0.2.9`.
+
+### Behaviour changes — read before upgrading
+
+- **An audit sink configured only in `conductor-state.json` stops sending.** The destination
+  (`transport`, `syslog_target`, `syslog_facility`, `syslog_app_name`, `auth`) is now read only from
+  the operator-owned file named by `CONDUCTOR_AUDIT_SUBSTRATE_CONFIG` (default
+  `~/.config/conductor-kernel/audit-substrate.json`), under its `audit_sink` object. Move the
+  destination there and set `enabled: true` in both files. Until then no events are sent; the state
+  write is not blocked, and a notice naming the file appears once per project on stderr and in
+  `audit_sink.last_error`. `"trust_state_sink": true` in that file restores the old behaviour and
+  removes the control; it is for migration and tests. The `substrate` transport is unaffected.
+- **Leaving a phase from a sub-step is gated.** A workflow that went `3 -> 3.5 -> 4` was not gated at
+  either write; `3.5 -> 4` now blocks until the phase 3 exit gates pass.
+
+### Security
+
+- **The state file could choose where the audit trail went.** Any agent that can write
+  `conductor-state.json` could point the `file`, `http` or `syslog-*` sink at a file or host of its
+  choosing. The emitter now takes the destination from the operator-owned config (absolute, outside
+  the project and `/tmp`, owned by you or root, not group/world-writable); the same keys in the state
+  file are ignored. A sink sends only when both files say `enabled: true`. `events_to_emit` is the
+  union of the two lists, so the state file can add event types but not remove one the operator
+  listed. A trusted config that exists but fails a trust check is reported on every run.
+- **A transition out of a fractional phase enforced nothing.** `N -> N.5` enforces nothing for
+  phase N and `N.5 -> N+1` did not either, so a sub-step skipped the parent's exit gates. A move from
+  a fractional phase across an integer boundary now enforces the exit gates of every integer phase
+  it leaves, as the integer case does. A move between sub-steps of one phase (`3.5 -> 3.7`) still
+  enforces nothing; `schemas/gate-contract.json` records that as the only unenforced shape.
+- **`skill-publish.sh --output` could delete a directory it did not write.** The bundle step replaces
+  the output directory, so `--output "$HOME"` removed it recursively. The script now refuses `/`, the
+  home directory, any ancestor of the home or skill directory, a symlink, a non-directory, and a
+  non-empty directory with no `manifest.json` written by this script.
+- **`code-mode-dispatch.sh` rendered task values as program text.** A `steps[].tool` that is not an
+  identifier in `--tool-surface` is refused (exit 2). Trajectory id, agent name, step arguments and
+  schema keys are emitted as JSON literals; intent text cannot leave its comment; `envelope_hash`
+  must be `sha256:` plus 64 hex characters (exit 3); placeholders are substituted in one pass.
+- **An agent could approve its own skill proposal (partial fix).** `skill-promote.sh` and
+  `skill-promote-patch.sh` took APPROVE or REJECT from `SKILL_PROMOTE_NONINTERACTIVE_DECISION` /
+  `SKILL_PATCH_NONINTERACTIVE_DECISION`, and the audit trail then recorded an operator approval.
+  Both are now read only from a terminal on stdin; the variables are honoured with one value,
+  `CANCEL`, and piped input is refused. Not closed: a process that allocates a pseudo-terminal
+  (`script`, `expect`) can still answer the prompt. Pair the scripts with a permission rule that
+  prompts for them.
+
+### Fixed
+
+- **The first append to `spawned_workflow_ids` was lost with `jsonpatch` installed.** RFC 6902
+  refuses `add /spawned_workflow_ids/-` on a state with no such list, so
+  `lib/stream/stream-state-mutate.sh` exited 1 with a traceback and wrote neither the state change
+  nor its `stream.state_mutate` audit event. The `jsonpatch` path now creates the missing list
+  first, as the built-in patcher already did. Invalid patches still fail closed.
+
+### Known limitations
+
+- `lib/stream/stream-spawn-workflow.sh` still ignores a failed mutate and prints `{"ok":true}`
+  (README "Known issues in this release").
+- The skill-promote terminal check is not a boundary against a pseudo-terminal (above).
+
+### Changed
+
+- CI: CodeQL runs behind a gate job that skips the analysis while the repository is private and
+  code scanning is unavailable (`CODEQL_ON_PRIVATE=true` overrides); it starts by itself once the
+  repository is public.
+- Repository links, install commands and package metadata point at the `BulletproofSoftwareAI`
+  organization. Author and copyright names are unchanged.
+- `SECURITY.md`, `docs/ADMINISTRATOR.md`, `docs/HOW-TO-USE.md` and `config.example` describe the
+  audit destination rule; `agents/retrospective.md` describes the terminal-only approval.
+
+### Tests
+
+- New: `tests/test-audit-sink-trust.py` (25), `tests/test-code-mode-dispatch.py` (30),
+  `tests/test-skill-publish-output.sh`. All three run in CI.
+- `tests/test-gate-contract.py`: S6 covers a fractional source across an integer boundary, between
+  sub-steps, backward, and `5.7 -> 6`.
+- `tests/test-stream-audit-fallback.sh` 60 -> 61: the first append with either patcher.
+- `tests/test-skill-promote-headings.sh`: cases 9-14, APPROVE and REJECT set through the variable
+  with no terminal are refused and nothing is promoted, applied or archived.
+- `tests/test-audit-emitter-retry.py` and `tests/test-audit-outbox-hook.py` build their sink in the
+  state file, so each runs with a private trusted config that sets `trust_state_sink`.
+
 ## 0.2.8 — 2026-11-06
 
-Known issue found after release (see README "Known issues in this release"): with `jsonpatch` installed, the first `spawned_workflow_ids` append fails and its `stream.state_mutate` audit event is lost, while `stream-spawn-workflow.sh` reports success.
-
-Fixed since (not yet in a tagged version): `lib/stream/stream-state-mutate.sh` creates the missing list before an append when `jsonpatch` is installed, so the state change and its audit event are written. `stream-spawn-workflow.sh` still ignores a failed mutate.
+Known issue found after release: with `jsonpatch` installed, the first `spawned_workflow_ids` append fails and its `stream.state_mutate` audit event is lost, while `stream-spawn-workflow.sh` reports success. Fixed in 0.2.9; `stream-spawn-workflow.sh` still ignores a failed mutate.
 
 Seventh patch from the 2026-11-04 release audit, after an independent re-verify of 0.2.7.
 `hooks/scripts/lib/audit_emitter.py`, `hooks/scripts/post-state-write.sh` (modulo its `SCHEMA_FILE`

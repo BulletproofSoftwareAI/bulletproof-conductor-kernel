@@ -124,7 +124,7 @@ Then confirm with `/plugin list`. See [`docs/INSTALL.md`](docs/INSTALL.md) for p
 
 ## Status
 
-**v0.2.8** — a patch release on v0.2.7 (see the CHANGELOG). v0.2.0 added the gate-contract enforcement work, declared agent tool allow-lists, a fail-closed Gemini validator path, and the audit-emitter substrate-trust fix. See [`CHANGELOG.md`](CHANGELOG.md), including its **Known issues** section, before upgrading. Stream-mode primitives remain experimental.
+**v0.2.9** — a patch release on v0.2.8 with security fixes (see the CHANGELOG). It changes behaviour: an audit sink configured only in `conductor-state.json` stops sending until its destination is moved to `~/.config/conductor-kernel/audit-substrate.json`, and leaving a phase from a sub-step (`3.5 -> 4`) is now gated. v0.2.0 added the gate-contract enforcement work, declared agent tool allow-lists, a fail-closed Gemini validator path, and the audit-emitter substrate-trust fix. See [`CHANGELOG.md`](CHANGELOG.md), including its **Known issues** section, before upgrading. Stream-mode primitives remain experimental.
 
 See [`API.md §11 Versioning Rules`](API.md) for how semver applies to each part of the surface.
 
@@ -132,7 +132,8 @@ See [`API.md §11 Versioning Rules`](API.md) for how semver applies to each part
 
 ## Known issues in this release
 
-- **The first spawn of a stream is not recorded when `jsonpatch` is installed.** `lib/stream/stream-state-mutate.sh` falls back to its built-in patcher only on `ImportError`. With `jsonpatch` installed, which `lib/stream/STATE-PERSISTENCE.md` recommends for production, appending to `/spawned_workflow_ids/-` on a stream state that has no `spawned_workflow_ids` yet raises `JsonPointerException`: the script exits 1 with a traceback, and neither the state change nor its `stream.state_mutate` audit event is written, to the database or to the JSONL fallback. `stream-spawn-workflow.sh` ignores that exit status and still prints `{"ok":true}`, so the spawned workflow is missing from the parent's `spawned_workflow_ids`, and every later spawn fails the same way. Without `jsonpatch` the built-in patcher creates the list and the append works. This is why `tests/test-stream-audit-fallback.sh` fails 8 of 60 checks on GitHub's ubuntu runner, which ships `python3-jsonpatch`; it passes 60 of 60 where `jsonpatch` is absent. **Fixed after the release, not yet in a tagged version:** `stream-state-mutate.sh` now creates the missing list before an append on the `jsonpatch` path too, and `tests/test-stream-audit-fallback.sh` checks the first append with either patcher. Still open: `stream-spawn-workflow.sh` ignores a failed mutate and prints `{"ok":true}`.
+- **A spawn whose state update fails still reports success.** `lib/stream/stream-spawn-workflow.sh` ignores the exit status of `stream-state-mutate.sh` and prints `{"ok":true}`, so when the mutate fails the spawned workflow is missing from the parent's `spawned_workflow_ids` with no error shown. The one known cause, the first append with `jsonpatch` installed (a known issue of 0.2.8), is fixed in 0.2.9; the ignored exit status is not.
+- **Skill promotion's terminal check is not a boundary against a pseudo-terminal.** `scripts/skill-promote.sh` and `scripts/skill-promote-patch.sh` read APPROVE/REJECT only from a terminal, but a process that allocates one (`script`, `expect`) can still answer. Pair them with a permission rule that prompts for those scripts (`SECURITY.md`).
 
 ## Security
 
