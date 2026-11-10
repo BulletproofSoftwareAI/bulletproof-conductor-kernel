@@ -96,6 +96,16 @@ run_case resume  stream.resume         "$STREAM/stream-resume.sh" --stream-id s-
 run_case health  stream.health_checked "$STREAM/stream-health.sh" --stream-id s-fallback
 run_case mutate  stream.state_mutate   "$STREAM/stream-state-mutate.sh" --stream-id s-fallback \
     --mutation '[{"op":"add","path":"/spawned_workflow_ids/-","value":{"workflow_id":"wfm-test","state_file_path":"/tmp/x.json","trigger_event_id":"evt-test","spawned_at":"2026-11-04T00:00:00Z","outcome":"pending"}}]'
+# The stored state has no spawned_workflow_ids yet. The first append must create
+# the list with or without the optional jsonpatch module: RFC 6902 refuses to
+# append to an absent list, which lost this mutation and its audit event.
+if CONDUCTOR_AUDIT_FALLBACK="$TMP/fb-first-append.jsonl" bash "$STREAM/stream-state-mutate.sh" --stream-id s-fallback \
+    --mutation '[{"op":"add","path":"/spawned_workflow_ids/-","value":{"workflow_id":"wfm-first","state_file_path":"/tmp/x.json","trigger_event_id":"evt-test","spawned_at":"2026-11-04T00:00:00Z","outcome":"pending"}}]' 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True and [w["workflow_id"] for w in d["state"]["spawned_workflow_ids"]] == ["wfm-first"], d' 2>/dev/null; then
+    ok "mutate: the first append creates spawned_workflow_ids ($(python3 -c 'import jsonpatch' 2>/dev/null && echo "jsonpatch installed" || echo "built-in patcher"))"
+else
+    bad "mutate: the first append to an absent spawned_workflow_ids did not produce the list"
+fi
 printf '%s\n' '{"domain":"soc","description":"fallback test"}' > "$TMP/wf.json"
 run_case spawn   stream.spawn_workflow "$STREAM/stream-spawn-workflow.sh" --stream-id s-fallback \
     --workflow-def "$TMP/wf.json"

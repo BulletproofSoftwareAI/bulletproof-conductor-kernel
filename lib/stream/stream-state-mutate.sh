@@ -115,10 +115,23 @@ NEW_STATE="$(CURRENT_STATE_INPUT="$CURRENT_STATE" MUTATION="$MUTATION" python3 <
 import json, os, sys
 state = json.loads(os.environ["CURRENT_STATE_INPUT"])
 mutation = json.loads(os.environ["MUTATION"])
+def ensure_append_target(doc, path):
+    # RFC 6902 "add /list/-" fails when /list is absent; the built-in patcher
+    # below creates it. Create it here too, so the first append to
+    # spawned_workflow_ids works whether or not jsonpatch is installed.
+    parts = [x.replace("~1", "/").replace("~0", "~") for x in path[:-2].split("/")[1:]]
+    cur = doc
+    for i, k in enumerate(parts):
+        if not isinstance(cur, dict):
+            return
+        cur = cur.setdefault(k, [] if i == len(parts) - 1 else {})
 try:
     import jsonpatch
-    patch = jsonpatch.JsonPatch(mutation)
-    result = patch.apply(state)
+    result = state
+    for op in mutation if isinstance(mutation, list) else [mutation]:
+        if isinstance(op, dict) and op.get("op") == "add" and str(op.get("path", "")).endswith("/-"):
+            ensure_append_target(result, op["path"])
+        result = jsonpatch.JsonPatch([op]).apply(result)
 except ImportError:
     # Minimal fallback supporting: replace "", add /key, add /list/-
     result = dict(state) if isinstance(state, dict) else state
