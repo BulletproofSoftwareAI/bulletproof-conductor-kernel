@@ -150,8 +150,10 @@ fi
 #
 # NOTE (intentional): there are no fractional rows (0.5 / 2.5 / 3.5 / 5.5 / 5.6 / 5.7).
 # Fractional phases are sub-steps; their gates fire at the parent integer phase exit
-# (post_supply_chain is authored at 5.7 and gates the exit of phase 5). A transition
-# FROM a fractional phase therefore enforces nothing, by design.
+# (post_supply_chain is authored at 5.7 and gates the exit of phase 5). That exit is
+# the write that leaves the parent phase: N -> N+1 directly, or N.x -> N+1 when the
+# workflow went through a sub-step. A move between sub-steps of the same phase
+# enforces nothing.
 PHASE_GATES="
 1:post_ciso,post_extraction
 2:spec_alignment,post_architect,post_qa
@@ -743,9 +745,14 @@ _enforce_phase_gates() {
                     '{from_phase:$f, to_phase:$t, enforcement:"skipped_backward_transition"}' 2>/dev/null)"
         elif [[ "$PREV_PHASE" == *.* ]]; then
             # Fractional source phase: a sub-step with no row of its own. Its
-            # gates fire at the parent integer phase exit. Documented as
-            # INTENTIONALLY-UNENFORCED in schemas/gate-contract.json.
-            REQUIRED_GATES=""
+            # gates fire at the parent integer phase exit, and THIS is that
+            # exit when the move crosses an integer boundary: N -> N.5 enforces
+            # nothing for phase N (the range [N .. N-1] is empty), so N.5 -> N+1
+            # is the only write that can. It enforces every integer phase in
+            # [intpart(PREV) .. intpart(CURR)-1], exactly like the integer case
+            # below. A move between sub-steps of one phase (3.5 -> 3.7) leaves
+            # the range empty and enforces nothing.
+            REQUIRED_GATES="$(_gates_for_range "$(_phase_int "$PREV_PHASE")" "$(( $(_phase_int "$CURR_PHASE") - 1 ))")"
         else
             # H6: a multi-phase jump leaves several phases behind at once. Every
             # integer phase in [PREV .. intpart(CURR)-1] contributes its exit

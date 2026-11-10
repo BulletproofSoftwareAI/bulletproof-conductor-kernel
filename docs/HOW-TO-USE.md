@@ -237,7 +237,10 @@ reads an override playbook or verifies a signature.
   audit database when one is found (plain `sqlite3` inserts, no token or signature),
   else into the local JSONL fallback file
   (`<kernel root>/.audit-fallback.jsonl`, or `$CONDUCTOR_AUDIT_FALLBACK`).
-- **Workflow mode**: nothing by default. Set `audit_sink.enabled: true` in the state
+- **Workflow mode**: nothing by default. Put the destination (`transport`,
+  `syslog_target`, `auth`) under `audit_sink` in the operator-owned
+  `~/.config/conductor-kernel/audit-substrate.json` (see
+  [`ADMINISTRATOR.md`](ADMINISTRATOR.md)), then set `audit_sink.enabled: true` in the state
   file to have the hook's emitter send state-transition events to syslog, HTTP, a
   file or the `substrate` transport (see
   [`../skills/state-management/SKILL.md`](../skills/state-management/SKILL.md)).

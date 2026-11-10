@@ -7,14 +7,25 @@ Compares the new state against the cached prior state, identifies new audit
 events, filters by audit_sink.events_to_emit[], and emits each as JSON over
 the configured transport.
 
-Configuration lives in conductor-state.json:
+WHERE THE SINK IS CONFIGURED. conductor-state.json is written by the agent the
+audit trail is about, so it does NOT choose where audit records go. The
+destination (`transport`, `syslog_target`, `syslog_facility`, `syslog_app_name`,
+`auth`) is read from the "audit_sink" object of the operator-owned config
+outside every project (see "Trusted operator config" below):
+$CONDUCTOR_AUDIT_SUBSTRATE_CONFIG, else
+~/.config/conductor-kernel/audit-substrate.json. The state file still opts the
+project in (`enabled`) and picks `events_to_emit`; its transport, target and
+auth keys are ignored, with a one-time notice. See resolve_sink().
+
+The trusted file's "audit_sink" and the state file's use the same key names
+(keys marked T are honoured only in the trusted file):
 
     "audit_sink": {
         "enabled": true,
-        "transport": "syslog-udp",     # syslog-udp | syslog-tcp | syslog-tls | http | file
-        "syslog_target": "wazuh.example.com:514",   # host:port for syslog; URL for http; path for file
-        "syslog_facility": "local0",   # optional, default local0
-        "syslog_app_name": "conductor", # optional, default conductor
+        "transport": "syslog-udp",     # T  syslog-udp | syslog-tcp | syslog-tls | http | file
+        "syslog_target": "wazuh.example.com:514",   # T  host:port for syslog; URL for http; path for file
+        "syslog_facility": "local0",   # T  optional, default local0
+        "syslog_app_name": "conductor", # T  optional, default conductor
         "events_to_emit": [
             "phase_transition",
             "gate_pass",
@@ -35,7 +46,7 @@ Configuration lives in conductor-state.json:
             "workflow_complete"
         ],
         "auth": {
-            "hmac_secret_env": "CONDUCTOR_AUDIT_HMAC_SECRET"  # for http transport
+            "hmac_secret_env": "CONDUCTOR_AUDIT_HMAC_SECRET"  # T  for http transport
         },
         "emit_count": 0,
         "last_error": null
@@ -362,7 +373,7 @@ _ALLOWED_HTTP_SCHEMES = {"http", "https"}
 def emit_http(record, sink_config):
     """Emit via HTTP POST (e.g., Wazuh API, generic webhook).
 
-    Target URL is operator-configured in conductor-state.json.audit_sink.syslog_target.
+    Target URL is audit_sink.syslog_target of the trusted operator config (see resolve_sink).
     Scheme is allowlisted to http(s) only — rejects file://, ftp://, gopher://, etc. that
     would otherwise let urllib.urlopen exfiltrate the audit payload or read local files.
     """
@@ -422,7 +433,7 @@ def emit_file(record, sink_config):
         f.write(json.dumps(record) + "\n")
 
 
-# ---------- Substrate transport: trusted interpreter / cwd ----------
+# ---------- Trusted operator config: substrate interpreter / cwd (and the sink destination) ----------
 #
 # SECURITY. The substrate transport EXECUTES a program. Until
 # this fix it took that program (`substrate_python`) and its working directory (`substrate_cwd`) from
@@ -516,18 +527,15 @@ def _require_trusted_path(label, raw, state_path, kind):
     return real
 
 
-def resolve_substrate_exec(state_path):
-    """Return (python_bin, cwd) for the substrate CLI from the trusted operator config ONLY.
-
-    `python_bin` is returned as configured (not resolved) so a venv interpreter keeps its venv; its
-    realpath has been validated. Raises SubstrateTrustError when no valid trusted config exists."""
+def trusted_config_path():
+    """Path of the operator-owned config: $CONDUCTOR_AUDIT_SUBSTRATE_CONFIG, else the default."""
     override = os.environ.get(SUBSTRATE_CONFIG_ENV)
-    cfg_path = override if override else os.path.expanduser(DEFAULT_SUBSTRATE_CONFIG)
-    if not os.path.lexists(cfg_path):
-        raise SubstrateTrustError(
-            f"no trusted substrate config at {cfg_path!r}; conductor-state.json audit_sink."
-            "substrate_python/substrate_cwd are ignored, so nothing was executed"
-        )
+    return override if override else os.path.expanduser(DEFAULT_SUBSTRATE_CONFIG)
+
+
+def load_trusted_config(state_path, cfg_path):
+    """Read and validate the operator-owned config at `cfg_path` (which must exist). Returns the
+    parsed JSON object; raises SubstrateTrustError when the file fails any trust check."""
     real_cfg = _require_trusted_path("substrate config", cfg_path, state_path, "config")
     try:
         with open(real_cfg, "rb") as f:
@@ -542,11 +550,130 @@ def resolve_substrate_exec(state_path):
         raise SubstrateTrustError(f"substrate config {cfg_path!r} is not valid JSON: {e}")
     if not isinstance(cfg, dict):
         raise SubstrateTrustError(f"substrate config {cfg_path!r} is not a JSON object")
+    return cfg
+
+
+def resolve_substrate_exec(state_path):
+    """Return (python_bin, cwd) for the substrate CLI from the trusted operator config ONLY.
+
+    `python_bin` is returned as configured (not resolved) so a venv interpreter keeps its venv; its
+    realpath has been validated. Raises SubstrateTrustError when no valid trusted config exists."""
+    cfg_path = trusted_config_path()
+    if not os.path.lexists(cfg_path):
+        raise SubstrateTrustError(
+            f"no trusted substrate config at {cfg_path!r}; conductor-state.json audit_sink."
+            "substrate_python/substrate_cwd are ignored, so nothing was executed"
+        )
+    cfg = load_trusted_config(state_path, cfg_path)
     python_bin = cfg.get("substrate_python")
     cwd = cfg.get("substrate_cwd")
     _require_trusted_path("substrate_python", python_bin, state_path, "exe")
     real_cwd = _require_trusted_path("substrate_cwd", cwd, state_path, "dir")
     return python_bin, real_cwd
+
+
+# ---------- Sink destination: trusted operator config, never the state file ----------
+#
+# SECURITY. conductor-state.json is written by the agent whose actions the audit trail records, and
+# post-state-write.sh runs this emitter after every state write with no permission prompt. Until this
+# fix the emitter took the whole audit_sink block from that file, so one state write could:
+#   - point the `file` transport at any path the user can write (a shell rc file: the appended JSON
+#     line carries state strings, and bash and zsh both run a $(...) inside it at next start);
+#   - point `http` / syslog at any host and ship state content there, outside the permission system;
+#   - name any environment variable as the HMAC key (`auth.hmac_secret_env`) for a body it receives.
+#
+# The destination now comes ONLY from "audit_sink" in the trusted operator config (the same file,
+# found and validated the same way, that holds substrate_python / substrate_cwd):
+#
+#     {"audit_sink": {"enabled": true, "transport": "file",
+#                     "syslog_target": "/var/log/conductor/audit.jsonl"}}
+#
+# What the state file still decides, because neither can redirect a record:
+#   - `enabled`: a project emits only when BOTH the trusted config and its state file say so, so a
+#     machine-wide sink does not start receiving events from projects that never opted in;
+#   - `events_to_emit`: which event types (the trusted config may list more; the two are merged);
+#   - `transport: "substrate"` with no trusted "audit_sink": kept as before, because that transport
+#     has no target and its program and cwd already come only from the trusted config.
+#
+# LEGACY OPT-IN. An operator who accepts the risk above can put `"trust_state_sink": true` in the
+# trusted config; the state file's audit_sink is then used as it was before this fix. It is UNSAFE
+# by construction and exists for migration and for the tests of the queueing logic.
+#
+# A state file that still carries a destination and is now ignored gets a notice: an ALERT line on
+# stderr (post-state-write.sh shows those to the operator) and audit_sink.last_error, once per
+# project (a marker in .conductor-cache). A trusted config that exists but fails a trust check is
+# reported on every run until it is fixed. Neither ever blocks the state write.
+SINK_TRUSTED_KEYS = ("transport", "syslog_target", "syslog_facility", "syslog_app_name", "auth")
+SINK_NOTICE_MARKER = "audit-sink-migration-noticed"
+
+
+def _str_list(v):
+    return [e for e in v if isinstance(e, str)] if isinstance(v, list) else []
+
+
+def resolve_sink(state_path, state_sink):
+    """Return (sink, notice, repeat): the sink the emitter may use, a message for the operator (or
+    None), and whether that message repeats on every run (a rejected trusted config) or is shown
+    once (a state-file destination that is now ignored)."""
+    state_sink = state_sink if isinstance(state_sink, dict) else {}
+    opted_in = bool(state_sink.get("enabled"))
+    state_events = _str_list(state_sink.get("events_to_emit"))
+    cfg_path = trusted_config_path()
+    cfg, problem = None, None
+    if os.path.lexists(cfg_path):
+        try:
+            cfg = load_trusted_config(state_path, cfg_path)
+        except SubstrateTrustError as e:
+            problem = str(e)
+    if cfg is not None and cfg.get("trust_state_sink") is True:
+        return dict(state_sink), None, False
+    trusted = cfg.get("audit_sink") if cfg is not None else None
+    if isinstance(trusted, dict):
+        sink = {k: trusted[k] for k in SINK_TRUSTED_KEYS if k in trusted}
+        sink["enabled"] = trusted.get("enabled") is True and opted_in
+        sink["events_to_emit"] = list(dict.fromkeys(state_events + _str_list(trusted.get("events_to_emit"))))
+        return sink, None, False
+    if state_sink.get("transport") == "substrate":
+        return {"enabled": opted_in, "transport": "substrate", "events_to_emit": state_events}, None, False
+    if not opted_in:
+        return {"enabled": False}, None, False
+    if problem:
+        return {"enabled": False}, (
+            f"AUDIT SINK NOT USED: the trusted config {cfg_path} was rejected ({problem[:160]}); "
+            "no audit events are being sent"), True
+    if state_sink.get("syslog_target"):
+        return {"enabled": False}, (
+            "AUDIT SINK IGNORED: audit_sink transport/target/auth in conductor-state.json are no "
+            "longer used (the agent can write that file), so no audit events are being sent. Move "
+            f"them to \"audit_sink\" in {cfg_path} (see SECURITY.md)"), False
+    return {"enabled": False}, None, False
+
+
+def effective_sink(state_path, current):
+    """The sink for this run (see resolve_sink), after telling the operator about an ignored or
+    rejected configuration. Never raises: fail-open for the state write, closed for sending."""
+    try:
+        sink, notice, repeat = resolve_sink(state_path, (current or {}).get("audit_sink"))
+    except Exception as e:
+        print(f"audit_emitter: ALERT: {printable(f'audit sink not resolved ({e}); nothing sent')}",
+              file=sys.stderr)
+        return {"enabled": False}
+    if notice:
+        marker = os.path.join(cache_dir(state_path), SINK_NOTICE_MARKER)
+        if repeat or not os.path.lexists(marker):
+            print(f"audit_emitter: ALERT: {printable(notice)}", file=sys.stderr)
+            if not repeat:
+                try:
+                    update_emit_count(state_path, 0, notice)
+                except Exception:
+                    pass
+                try:
+                    os.makedirs(os.path.dirname(marker), exist_ok=True)
+                    with open(marker, "w") as f:
+                        f.write(datetime.now(timezone.utc).isoformat() + "\n")
+                except OSError:
+                    pass
+    return sink
 
 
 def emit_substrate(record, sink_config, state_path):
@@ -1689,7 +1816,9 @@ def _process_busy(state_path, build):
         new_records = build(ob.prior, current, str(ob.prior_seq))[0]
     if not new_records:
         return []
-    sink = current.get("audit_sink") or {}
+    sink = effective_sink(state_path, current)
+    if not sink.get("enabled"):
+        return []
     sent, failed = [], []
     for r in new_records:
         try:
@@ -1732,7 +1861,13 @@ def process(state_path, build):
                 new_head["skip"].append(ob.run_seq)
                 write_head(fd, new_head)
             return []
-        sink = current.get("audit_sink") or {}
+        sink = effective_sink(state_path, current)
+        if not sink.get("enabled"):
+            # Not opted in, or no trusted destination: nothing is queued or sent.
+            if fd is not None:
+                new_head["skip"].append(ob.run_seq)
+                write_head(fd, new_head)
+            return []
         sid, host = _session_id(current), socket.gethostname()
         quiet = (not ob.records and not ob.notes and not ob.spills and not ob.fallback_present
                  and not ob.pending and not ob.wait and not ob.missing and fd is not None)
@@ -1814,7 +1949,7 @@ def emit_adhoc(state_path, event_type, payload):
     current = safe_load_json(state_path)
     if not current:
         return 0
-    sink = current.get("audit_sink") or {}
+    sink = effective_sink(state_path, current)
     if not sink.get("enabled"):
         return 0
     if sink.get("transport") != "substrate" and not sink.get("syslog_target"):
@@ -1905,9 +2040,10 @@ def main():
     if not current:
         sys.exit(0)
 
-    sink = current.get("audit_sink") or {}
+    # Destination from the trusted operator config; opt-in and event list from the state file.
+    sink = effective_sink(state_path, current)
     if not sink.get("enabled"):
-        # Silent — operator hasn't opted in
+        # Silent — not opted in (effective_sink has already reported an ignored destination)
         sys.exit(0)
 
     # syslog/http/file transports route to `syslog_target`; the `substrate` transport records on the
@@ -1923,7 +2059,7 @@ def main():
 
     def build(prior, current, prior_tag=""):
         # The state is re-read under the lock, so parallel emitters diff in turn.
-        allowed = set((current.get("audit_sink") or {}).get("events_to_emit") or [])
+        allowed = set(sink.get("events_to_emit") or [])
         events = [e for e in detect_events(prior, current) if e["event_type"] in allowed
                   # Treat gemini_validation_fail as gemini_validation for filter purposes too
                   or (e["event_type"] == "gemini_validation_fail" and "gemini_validation" in allowed)]

@@ -322,7 +322,7 @@ If `.conductor/change-log.jsonl` is absent (E6 not active in this workflow), ski
 
 - **NEVER write to `~/.claude/skills/<slug>/` directly** — drafts go to `_proposed/`, patches go to `_patches/`. Only `/conduct promote-skill` and `/conduct promote-skill-patch` (operator-gated) move content into the live skills directory.
 - **NEVER delete existing skills** — rejection means `_rejected/` archival, never deletion. Even auto-rejected drafts (sanitization fail, validator fail) remain on disk for the operator's forensic review.
-- **NEVER auto-promote** — even if all four promotion criteria pass, the script awaits the literal APPROVE token from operator stdin. There is no `--yes` flag, no environment variable to bypass the gate. The test-only `SKILL_PROMOTE_NONINTERACTIVE_DECISION` env var is set ONLY in fixture tests and is logged when activated.
+- **NEVER auto-promote** — even if all four promotion criteria pass, the script awaits the literal APPROVE token from operator stdin. There is no `--yes` flag and no environment variable that approves: APPROVE and REJECT are read only from a terminal. The fixture-test variable `SKILL_PROMOTE_NONINTERACTIVE_DECISION` is honoured with one value, `CANCEL`, which promotes and archives nothing.
 - **Trajectory mining is read-only on Qdrant** — never delete or modify trajectory entries during mining. The collection is append-only from this agent's perspective.
 - **Sanitization is fail-closed** — any regex error in Step 0 aborts drafting. Better no skill than a poisoned skill.
 

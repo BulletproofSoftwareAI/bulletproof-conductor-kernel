@@ -6,6 +6,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 Known issue found after release (see README "Known issues in this release"): with `jsonpatch` installed, the first `spawned_workflow_ids` append fails and its `stream.state_mutate` audit event is lost, while `stream-spawn-workflow.sh` reports success.
 
+Fixed since (not yet in a tagged version): `lib/stream/stream-state-mutate.sh` creates the missing list before an append when `jsonpatch` is installed, so the state change and its audit event are written. `stream-spawn-workflow.sh` still ignores a failed mutate.
+
 Seventh patch from the 2026-11-04 release audit, after an independent re-verify of 0.2.7.
 `hooks/scripts/lib/audit_emitter.py`, `hooks/scripts/post-state-write.sh` (modulo its `SCHEMA_FILE`
 line), `tests/test-audit-emitter-retry.py`, `tests/test-audit-outbox-hook.py` and

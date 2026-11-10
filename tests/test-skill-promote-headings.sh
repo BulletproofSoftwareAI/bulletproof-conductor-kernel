@@ -22,9 +22,10 @@
 # scratch dir under one mktemp root, cwd set to that case dir, and
 # CONDUCTOR_STATE_PATH pointed at a non-existent file in it. The operator decision
 # is supplied as CANCEL through SKILL_PROMOTE_NONINTERACTIVE_DECISION /
-# SKILL_PATCH_NONINTERACTIVE_DECISION: any value other than APPROVE or REJECT hits
-# the `*)` branch, which logs "Operator did not approve" and exits 0 without
-# moving, applying or emitting anything. Nothing touches the real ~/.claude.
+# SKILL_PATCH_NONINTERACTIVE_DECISION: CANCEL is the only value those variables
+# accept, and it hits the `*)` branch, which logs "Operator did not approve" and
+# exits 0 without moving, applying or emitting anything. Cases 9-14 assert that
+# APPROVE and REJECT are refused without a terminal. Nothing touches the real ~/.claude.
 #
 # Validator outcome is asserted separately from the decision step:
 #   validator FAIL = exit 2 AND section_missing:<name> in the output
@@ -220,6 +221,67 @@ assert_validator_fail_only 7 "skill-promote-patch: numbered, no Guardrails -> ex
 # Same no-dot behaviour as case 4.
 setup_patch 8 numbered_nodot && run_patch "$tmp/case8"
 assert_validator_fail_only 8 "skill-promote-patch: '## 12 When To Use' (no dot) -> exit 2 section_missing:when_to_use" when_to_use
+
+# --- the approval gate cannot be answered from the environment ----------------------
+# An agent running these scripts through a shell tool has no terminal on stdin.
+# Before the fix it could set *_NONINTERACTIVE_DECISION=APPROVE and the draft was
+# promoted (or the patch applied) with "Operator APPROVED" in the log. Now only
+# CANCEL is accepted from the variable; APPROVE and REJECT need a terminal.
+# assert_refused <n> <label> <promote|patch>: exit 1, the refusal is logged, nothing moved.
+assert_refused() {
+  local n="$1" label="$2" kind="$3" dir="$tmp/case$1" why=""
+  [ "$RC" -eq 1 ] || why+="exit=$RC (want 1); "
+  # Here-strings, not `printf | grep -q`: under `pipefail` a grep that exits on its
+  # first match can kill printf with SIGPIPE and turn a match into a failure.
+  grep -q 'refusing to decide' <<<"$OUT" || why+="refusal not logged; "
+  if grep -Eq 'Operator (APPROVED|REJECTED)' <<<"$OUT"; then why+="a decision was recorded; "; fi
+  if [ "$kind" = promote ]; then
+    [ -f "$dir/home/.claude/skills/_proposed/fx-skill/SKILL.md" ] || why+="draft no longer in _proposed; "
+    [ ! -e "$dir/home/.claude/skills/fx-skill" ] || why+="skill was promoted; "
+    [ ! -e "$dir/home/.claude/skills/_rejected" ] || [ -z "$(ls -A "$dir/home/.claude/skills/_rejected" 2>/dev/null)" ] || why+="draft was archived; "
+  else
+    [ -f "$dir/home/.claude/skills/_patches/fx-skill-1.patch" ] || why+="patch no longer in _patches; "
+    cmp -s "$dir/home/.claude/skills/fx-skill/SKILL.md" "$dir/fixture/baseline.md" || why+="target SKILL.md was modified; "
+  fi
+  record "$n" "$([ -z "$why" ] && echo 0 || echo 1)" "$label" "$why"
+}
+
+run_promote_with() {  # run_promote_with <dir> <decision-or-empty>
+  local dir="$1"
+  OUT="$(cd "$dir" && HOME="$dir/home" CONDUCTOR_STATE_PATH="$dir/conductor-state.json" \
+    SKILL_PROMOTE_NONINTERACTIVE_DECISION="$2" \
+    bash "$PROMOTE" fx-skill </dev/null 2>&1)"
+  RC=$?
+}
+
+run_patch_with() {
+  local dir="$1"
+  OUT="$(cd "$dir" && HOME="$dir/home" CONDUCTOR_STATE_PATH="$dir/conductor-state.json" \
+    SKILL_PATCH_NONINTERACTIVE_DECISION="$2" \
+    bash "$PATCHER" "$dir/home/.claude/skills/_patches/fx-skill-1.patch" </dev/null 2>&1)"
+  RC=$?
+}
+
+setup_promote 9 numbered && run_promote_with "$tmp/case9" APPROVE
+assert_refused 9 "skill-promote: APPROVE from the environment, no terminal -> refused, nothing promoted" promote
+
+setup_promote 10 numbered && run_promote_with "$tmp/case10" REJECT
+assert_refused 10 "skill-promote: REJECT from the environment, no terminal -> refused, nothing archived" promote
+
+setup_promote 11 numbered && run_promote_with "$tmp/case11" ""
+assert_refused 11 "skill-promote: no terminal and no variable -> refused" promote
+
+setup_patch 12 numbered && run_patch_with "$tmp/case12" APPROVE
+assert_refused 12 "skill-promote-patch: APPROVE from the environment, no terminal -> refused, nothing applied" patch
+
+setup_patch 13 numbered && run_patch_with "$tmp/case13" REJECT
+assert_refused 13 "skill-promote-patch: REJECT from the environment, no terminal -> refused, nothing archived" patch
+
+# APPROVE piped on stdin is not a terminal either.
+setup_promote 14 numbered
+OUT="$(cd "$tmp/case14" && printf 'APPROVE\n' | HOME="$tmp/case14/home" CONDUCTOR_STATE_PATH="$tmp/case14/conductor-state.json" \
+  bash "$PROMOTE" fx-skill 2>&1)"; RC=$?
+assert_refused 14 "skill-promote: APPROVE piped on stdin -> refused, nothing promoted" promote
 
 # --- summary ----------------------------------------------------------------------
 echo
