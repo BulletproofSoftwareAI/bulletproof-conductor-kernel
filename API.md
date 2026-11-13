@@ -483,7 +483,9 @@ INPUT:
   subscriptions     : array of {source, kind, authentication (REQUIRED per RC-4), schedule?, event_schema_ref?, filter?}
   schema_extension  : JSON Schema for domain_extensions in stream-state.schema.json
   budget            : REQUIRED budget per RC-7 / F-09 (see below)
-  n8n_url           : URI (default http://localhost:5679)
+  n8n_url           : URI, optional. The destination is the operator's N8N_URL environment
+                      variable (default http://localhost:5679); a value here that differs
+                      from it is refused with KER-SI-002.
   workflow_template : optional n8n workflow JSON template
 
 BUDGET REQUIREMENT (RC-7 — stream-mode amplifies denial-of-wallet):
