@@ -12,6 +12,8 @@
 #   - n8n_create_workflow 401/403 surfaces KER-SI-004 (RC-9), no retry
 #   - inline credential fields (n8n_api_token, api_key, password) stripped
 #     and audit warning emitted (RC-9 / §5.0 step 4)
+#   - the n8n base URL comes from the environment (N8N_URL), never from the
+#     config: a config n8n_url that differs is refused with KER-SI-002
 #
 # Usage:
 #   stream-init.sh --config <path-to-init-json> [--dry-run]
@@ -26,7 +28,7 @@
 #     "per_event": { "max_input_tokens": ..., "max_output_tokens": ..., "max_cost_usd": ... },
 #     "per_stream_hour": { "max_total_cost_usd": ..., "max_total_dispatches": ... }
 #   },
-#   "n8n_url": "http://localhost:5679",
+#   "n8n_url": "http://localhost:5679",   (optional; must equal N8N_URL)
 #   "workflow_template": { ... optional ... },
 #   "stream_name": "...",
 #   "audit_session_id": "uuid"
@@ -81,6 +83,11 @@ ENVIRONMENT:
   KERNEL_AUDIT_TOKEN     Required by governance write boundary (RC-5). The kernel
                          does NOT log or persist this token. If missing, audit
                          writes will fail with AUDIT-001 unsigned_row.
+  N8N_URL                Base URL of the operator's n8n (default
+                         http://localhost:5679). The ONLY source of the n8n
+                         destination: the init config is untrusted input, so a
+                         config n8n_url that differs from this value is refused
+                         (KER-SI-002), with or without --dry-run.
   N8N_API_KEY            POC ONLY. If set and n8n-mcp tool dispatch is not
                          available in this execution context, the script will
                          use direct HTTP to the n8n REST API. Production
@@ -179,7 +186,18 @@ domain = cfg.get("domain")
 subs = cfg.get("subscriptions")
 budget = cfg.get("budget")
 workflow_template = cfg.get("workflow_template")
-n8n_url = cfg.get("n8n_url", "http://localhost:5679")
+# The n8n destination comes from the operator's environment, as in the other
+# stream scripts. The config is untrusted input (see the credential stripping
+# above): if it could choose the URL, it would choose the host that receives
+# N8N_API_KEY on the direct-HTTP path. A config n8n_url is accepted only when it
+# equals the environment's value.
+n8n_url = os.environ.get("N8N_URL") or "http://localhost:5679"
+if "n8n_url" in cfg and cfg["n8n_url"] != n8n_url:
+    print(json.dumps({"ok": False, "error_code": "KER-SI-002",
+                      "message": "n8n_url in the config does not match the operator's N8N_URL "
+                                 f"({n8n_url}); the n8n destination is taken from the environment only. "
+                                 "Remove n8n_url from the config or set N8N_URL."}))
+    sys.exit(1)
 
 if not domain or not isinstance(domain, str):
     print(json.dumps({"ok": False, "error_code": "KER-SI-002",

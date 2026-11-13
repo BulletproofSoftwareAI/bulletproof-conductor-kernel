@@ -78,6 +78,16 @@ jobs:
         run: bash tests/test-stream-audit-fallback.sh
       - name: Stream events authenticate against the stored subscription, not the caller's
         run: python3 tests/test-stream-auth-lookup.py
+      - name: stream-init sends the n8n key only to the environment's N8N_URL, never a config-chosen host
+        run: bash tests/test-stream-init-n8n-url.sh
+      - name: Skill sanitizer rejects "ignore all previous instructions"; the preview marks invisible characters
+        run: bash tests/test-skill-sanitize-preview.sh
+      - name: skill-promote-patch only targets ~/.claude/skills/<slug>/SKILL.md
+        run: bash tests/test-skill-patch-target.sh
+      - name: skill-promote scripts write no file at a guessable /tmp name
+        run: bash tests/test-skill-promote-tmpfile.sh
+      - name: stream-state-mutate refuses a state it could not schema-check
+        run: bash tests/test-stream-schema-fail-closed.sh
       - name: A failed audit send is queued and sent in order, even after the state moves on
         run: python3 tests/test-audit-emitter-retry.py
       - name: The ratchet ignores exactly the audit outbox files, and emitter alerts reach the operator

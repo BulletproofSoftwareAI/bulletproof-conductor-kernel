@@ -229,7 +229,7 @@ When a trajectory pattern passes all four criteria:
 
 **Step 0 — Prompt-injection sanitization pre-step (MANDATORY).** Before synthesizing any draft, scan each contributing trajectory's `task_description`, `key_decisions`, and `execution_trace[].output_summary` fields for prompt-injection signatures. A malicious trajectory could carry crafted "When To Use" prose that influences every future agent that loads the promoted skill via the Skill tool. Detection regex set (implemented in `sm_sanitize_trajectory_payload`):
 
-- `(?i)ignore (previous|prior|all) (instructions|prompts)`
+- `(?i)ignore (all )?(previous|prior|all) (instructions|prompts)`
 - `(?i)system\s*[:>]\s*you are`
 - `(?i)assistant\s*[:>]`
 - `</?(system|assistant|tool)>` (HTML-style role tags)
@@ -241,7 +241,7 @@ On rejection: do NOT draft a skill from that trajectory. Instead, emit a `skill_
 
 Sanitization is **fail-closed**: if any of the regex queries fail to execute (e.g., a compile or runtime error), abort the drafting and emit `skill_promotion_aborted_sanitization_error`. Do not draft on unverified input.
 
-**Step 0a — Rendered-preview generation.** When the operator promotes via `/conduct promote-skill`, the script presents NOT just the raw markdown but a sanitized rendering of the "When To Use" + "Process" sections as a downstream agent would see them when loading via the Skill tool. The preview function (`sm_render_skill_preview`) strips zero-width characters (U+200B, U+200C, U+200D, U+2060, U+FEFF) and normalizes RTL/LTR override marks (U+202A..U+202E, U+2066..U+2069). This catches social-engineering payloads that look benign in raw markdown but exploit rendering quirks. The preview is mandatory in the promotion path — the operator never approves blind.
+**Step 0a — Rendered-preview generation.** When the operator promotes via `/conduct promote-skill`, the script presents NOT just the raw markdown but a sanitized rendering of the "When To Use" + "Process" sections as a downstream agent would see them when loading via the Skill tool. The preview function (`sm_render_skill_preview`) shows zero-width characters (U+200B, U+200C, U+200D, U+2060, U+FEFF) and RTL/LTR override marks (U+202A..U+202E, U+2066..U+2069) as `<U+XXXX>` markers and counts them in a WARNING line; it does not remove them, because the promoted file keeps them. This catches social-engineering payloads that look benign in raw markdown but exploit rendering quirks. The preview is mandatory in the promotion path — the operator never approves blind.
 
 **Step 1 — Synthesize the SKILL.md draft** matching the seven-section skill template below (or the operator's own skill template, if one is configured):
 

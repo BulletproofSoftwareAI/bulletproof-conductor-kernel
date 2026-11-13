@@ -66,7 +66,7 @@ This is deterministic — the same stream_id always maps to the same point_id, s
 
 Operators running the scripts in production should `pip install jsonpatch` to enable the full patch surface, or restrict callers to the supported subset.
 
-After mutation, the resulting state is **schema-validated** against `schemas/stream-state.schema.json` via the `jsonschema` library if available. Validation failure returns `KER-SS-002` and the upsert is NOT performed (current state is preserved).
+After mutation, the resulting state is **schema-validated** against `schemas/stream-state.schema.json` via the `jsonschema` library. Validation failure returns `KER-SS-002` and the upsert is NOT performed (current state is preserved). The check fails closed: if `jsonschema` is not installed or the schema file cannot be loaded, the mutation is refused with `KER-SS-002` as well.
 
 ## Audit emissions
 
@@ -87,7 +87,7 @@ For Phase 3, callers that mutate the same stream concurrently must serialize ext
 
 - `curl` (always)
 - `python3` >= 3.9 (always)
-- `jsonschema` Python module (optional, recommended)
+- `jsonschema` Python module (required by `stream-state-mutate.sh`: without it every mutation is refused)
 - `jsonpatch` Python module (optional, expands mutation surface)
 
 Install in operator environment:
@@ -103,4 +103,4 @@ pip3 install jsonschema jsonpatch
 | Qdrant unreachable on first ensure_collection | `KER-SI-001` | Verify `QDRANT_URL` (default `http://localhost:6333`). Confirm Qdrant is running and reachable at that URL. |
 | state_get on non-existent stream | `KER-SS-001` | Stream was never initialized via `stream-init.sh`, or stream_id is incorrect. |
 | state_mutate fails schema validation | `KER-SS-002` | Inspect the produced state document; the mutation produced something that violates `stream-state.schema.json`. The previous state is preserved. |
-| state_mutate succeeds but produces invalid downstream | (advisory only) | Without `jsonschema` installed, validation is best-effort. Install `jsonschema` to catch these. |
+| state_mutate refuses every mutation with "schema check could not run" | `KER-SS-002` | `jsonschema` is not installed for the `python3` on `PATH`, or `schemas/stream-state.schema.json` is unreadable. Install `jsonschema`; nothing is stored until the check can run. |

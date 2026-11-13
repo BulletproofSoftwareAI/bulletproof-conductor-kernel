@@ -18,7 +18,7 @@ export AUDIT_DB_OVERRIDE=<path-to-governance-audit.db>   # optional; default res
 
 Required tools:
 - `bash`, `python3` (>=3.9), `curl`, `sqlite3`
-- Optional: `pip3 install jsonschema jsonpatch` (expands schema validation surface)
+- `pip3 install jsonschema` (required by `stream-state-mutate.sh`, which refuses a mutation it cannot schema-check); optional: `jsonpatch`
 
 ## Test Step 1 — stream-init (dry-run + live)
 

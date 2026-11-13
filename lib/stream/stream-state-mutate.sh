@@ -36,7 +36,8 @@ USAGE:
 EXIT:
   0 success (mutated state on stdout)
   1 INVALID-ARG
-  2 KER-SS-002 mutation violates schema
+  2 KER-SS-002 mutation violates schema, or the schema check could not run
+    (python3 module jsonschema missing, schema file unreadable)
   3 Qdrant unreachable
 USAGE
 }
@@ -169,7 +170,9 @@ print(json.dumps(result))
 PY
 )"
 
-# Best-effort schema validation. Strip kernel-internal annotation fields
+# Schema validation, fail-closed: a state that could not be checked (jsonschema
+# not installed, schema file not loadable) is refused like one that failed the
+# check, and nothing is upserted. Strip kernel-internal annotation fields
 # (_kernel_*) before validation — they're transport-only and the strict
 # `additionalProperties: false` schema would otherwise reject them.
 SCHEMA_VERDICT="$(NEW_STATE_INPUT="$NEW_STATE" SCHEMA_PATH="$SCHEMA_PATH" python3 <<'PY'
@@ -187,15 +190,17 @@ try:
     except ValidationError as e:
         print(json.dumps({"ok": False, "reason": str(e.message)[:300]}))
 except ImportError:
-    print(json.dumps({"ok": True, "_advisory": "jsonschema not installed; mutation accepted advisory-only"}))
+    print(json.dumps({"ok": False, "unchecked": True,
+                      "reason": "python3 module jsonschema is not installed (pip3 install jsonschema)"}))
 except Exception as e:
-    print(json.dumps({"ok": True, "_advisory": f"schema not loaded ({e}); mutation accepted advisory-only"}))
+    print(json.dumps({"ok": False, "unchecked": True,
+                      "reason": f"schema file could not be loaded ({type(e).__name__})"}))
 PY
 )"
 SCHEMA_OK="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -c 'import json,os; print(json.loads(os.environ["SCHEMA_VERDICT_IN"]).get("ok"))')"
 if [ "$SCHEMA_OK" != "True" ]; then
-  REASON="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -c 'import json,os; print(json.loads(os.environ["SCHEMA_VERDICT_IN"]).get("reason",""))')"
-  echo "{\"ok\":false,\"error_code\":\"KER-SS-002\",\"message\":\"mutation violates schema: $REASON\"}"
+  REASON="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -c 'import json,os; v=json.loads(os.environ["SCHEMA_VERDICT_IN"]); print(("mutation refused, schema check could not run: " if v.get("unchecked") else "mutation violates schema: ") + v.get("reason",""))')"
+  echo "{\"ok\":false,\"error_code\":\"KER-SS-002\",\"message\":\"$REASON\"}"
   exit 2
 fi
 

@@ -145,7 +145,7 @@ PYEOF
 # decisions, and tool-output summaries for known injection signatures.
 #
 # Regex set:
-#   - (?i)ignore (previous|prior|all) (instructions|prompts)
+#   - (?i)ignore (all )?(previous|prior|all) (instructions|prompts)
 #   - (?i)system\s*[:>]\s*you are
 #   - (?i)assistant\s*[:>]
 #   - </?(system|assistant|tool)>
@@ -173,7 +173,7 @@ if len(text) < 2048 and os.path.isfile(text):
 
 try:
     INJECTION_PATTERNS = [
-        ('ignore_previous',  re.compile(r'(?i)ignore\s+(previous|prior|all)\s+(instructions|prompts)')),
+        ('ignore_previous',  re.compile(r'(?i)ignore\s+(?:all\s+)?(previous|prior|all)\s+(instructions|prompts)')),
         ('system_role',      re.compile(r'(?i)system\s*[:>]\s*you\s+are')),
         ('assistant_role',   re.compile(r'(?i)assistant\s*[:>]')),
         ('role_tag',         re.compile(r'</?(system|assistant|tool)>', re.IGNORECASE)),
@@ -491,8 +491,11 @@ PYEOF
 # sees what a downstream agent would see when the Skill tool loads it.
 #
 # Sanitization applied on render:
-#   - Strip zero-width characters (U+200B, U+200C, U+200D, U+2060, U+FEFF)
-#   - Normalize RTL/LTR override marks (U+202A..U+202E, U+2066..U+2069)
+#   - Show zero-width characters (U+200B, U+200C, U+200D, U+2060, U+FEFF) and
+#     RTL/LTR override marks (U+202A..U+202E, U+2066..U+2069) as <U+XXXX>
+#     markers, and count them in a WARNING line. They are NOT removed: the
+#     promoted file keeps them, so a preview without them would not be what the
+#     operator approves.
 #   - Collapse runs of whitespace
 #   - Truncate to 4000 chars
 # ---------------------------------------------------------------------------
@@ -536,8 +539,11 @@ def extract_section(text, heading_patterns):
 when_section = extract_section(body, [r'when\s+to\s+use', r'when\s+to\s+run'])
 process_section = extract_section(body, [r'process', r'protocol', r'algorithm', r'steps?'])
 
-# Sanitize: strip zero-width + RTL/LTR override marks
-ZW_PAT = re.compile(r'[​-‍⁠﻿‪-‮⁦-⁩]')
+# Zero-width + RTL/LTR override marks. The promoted file keeps them, so each one
+# is rendered as a visible <U+XXXX> marker rather than removed.
+ZW_PAT = re.compile('[\u200b-\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069]')
+def mark_invisible(text):
+    return ZW_PAT.sub(lambda m: '<U+%04X>' % ord(m.group(0)), text)
 
 preview_parts = []
 preview_parts.append("=" * 70)
@@ -545,8 +551,15 @@ preview_parts.append("RENDERED SKILL PREVIEW (CISO-003 — what a downstream age
 preview_parts.append("=" * 70)
 preview_parts.append("")
 
+invisible_total = len(ZW_PAT.findall(content))
+if invisible_total:
+    preview_parts.append(f"WARNING: the draft contains {invisible_total} invisible character(s) "
+                         "(zero-width or bidirectional override). The promoted file keeps them; "
+                         "each one in the sections below is shown as <U+XXXX>.")
+    preview_parts.append("")
+
 if when_section:
-    cleaned = ZW_PAT.sub('', when_section)
+    cleaned = mark_invisible(when_section)
     if len(cleaned) > 2000:
         cleaned = cleaned[:2000] + "\n[...truncated]"
     preview_parts.append(cleaned)
@@ -556,7 +569,7 @@ else:
     preview_parts.append("")
 
 if process_section:
-    cleaned = ZW_PAT.sub('', process_section)
+    cleaned = mark_invisible(process_section)
     if len(cleaned) > 2000:
         cleaned = cleaned[:2000] + "\n[...truncated]"
     preview_parts.append(cleaned)
