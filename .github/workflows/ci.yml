@@ -62,6 +62,8 @@ jobs:
         run: tests/test-agy-print.sh
       - name: Skill-promote numbered headings
         run: tests/test-skill-promote-headings.sh
+      - name: Skill-promote prompt through a same-user pseudo-terminal (known limit, asserted as it is; W4-8 replaces the prompt)
+        run: python3 tests/test-skill-promote-pty-known-limit.py
       - name: Audit emitter substrate trust
         run: tests/test-audit-substrate-trust.sh
       - name: Audit emitter parity (F2; dev roots SKIP here without a checkout)
