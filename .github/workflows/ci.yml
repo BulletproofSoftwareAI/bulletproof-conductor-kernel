@@ -86,6 +86,8 @@ jobs:
         run: bash tests/test-skill-patch-target.sh
       - name: skill-promote scripts write no file at a guessable /tmp name
         run: bash tests/test-skill-promote-tmpfile.sh
+      - name: stream-state-mutate refuses a state it could not schema-check
+        run: bash tests/test-stream-schema-fail-closed.sh
       - name: A failed audit send is queued and sent in order, even after the state moves on
         run: python3 tests/test-audit-emitter-retry.py
       - name: The ratchet ignores exactly the audit outbox files, and emitter alerts reach the operator

@@ -55,7 +55,7 @@ dependencies an operator provides, and only some workflows need them:
 | `sqlite3` | `verify-audit-emission.sh`, `stream-health.sh` metrics (stream-mode audit writes use Python's `sqlite3` module) | Optional (health reports zero metrics without it) |
 | `curl` | Stream-mode n8n and Qdrant calls | Only for stream mode |
 | `uuidgen` | Stream-mode event ids | Optional (falls back to Python) |
-| Python package `jsonschema` | Full schema validation in the PostToolUse hook | Optional (falls back to a `jq` required-field check) |
+| Python package `jsonschema` | Full schema validation in the PostToolUse hook; the stream-state check in `stream-state-mutate.sh` | Optional for the hook (falls back to a `jq` required-field check); required for stream-state mutations (refused without it) |
 | Python package `mcp` | `scripts/code-mode-audit-mcp.py` | Only if used (its audit tool currently always fails closed) |
 | `governance-plugin >= 0.1.0` | Audit database for the stream-mode scripts | Optional |
 | `agy` (Antigravity CLI) | `gemini-validator`, `research`, `pentest-coordinator` agents, via `scripts/agy-print.sh` | Only if used |
