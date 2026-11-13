@@ -224,13 +224,13 @@ fi
 # ---------------------------------------------------------------------------
 log "Step 4: CISO-003 sanitization on post-patch text"
 POST_CONTENT=$(cat "$TMP_DIR/SKILL.md.patched")
-if ! sm_sanitize_trajectory_payload "$POST_CONTENT" 2>/tmp/.skill-patch-sanit.$$; then
-    SANIT_REASON=$(cat /tmp/.skill-patch-sanit.$$ 2>/dev/null || echo "unknown")
-    rm -f /tmp/.skill-patch-sanit.$$
+if ! sm_sanitize_trajectory_payload "$POST_CONTENT" 2>"$TMP_DIR/sanit.err"; then
+    SANIT_REASON=$(cat "$TMP_DIR/sanit.err" 2>/dev/null || echo "unknown")
+    rm -f "$TMP_DIR/sanit.err"
     log "POST-PATCH SANITIZATION FAILED: $SANIT_REASON"
     exit 2
 fi
-rm -f /tmp/.skill-patch-sanit.$$
+rm -f "$TMP_DIR/sanit.err"
 log "Sanitization passed."
 
 # ---------------------------------------------------------------------------

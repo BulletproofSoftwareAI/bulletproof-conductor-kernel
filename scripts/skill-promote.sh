@@ -219,14 +219,15 @@ echo ""
 # ---------------------------------------------------------------------------
 log "Step 4: prompt-injection sanitization on draft text"
 DRAFT_TEXT=$(cat "$DRAFT_MD")
-if ! sm_sanitize_trajectory_payload "$DRAFT_TEXT" 2>/tmp/.skill-promote-sanit.$$; then
-    SANIT_REASON=$(cat /tmp/.skill-promote-sanit.$$ 2>/dev/null || echo "unknown")
-    rm -f /tmp/.skill-promote-sanit.$$
+SANIT_ERR=$(mktemp) || die "could not create a temporary file" 4
+if ! sm_sanitize_trajectory_payload "$DRAFT_TEXT" 2>"$SANIT_ERR"; then
+    SANIT_REASON=$(cat "$SANIT_ERR" 2>/dev/null || echo "unknown")
+    rm -f "$SANIT_ERR"
     log "DRAFT FAILED SANITIZATION: $SANIT_REASON"
     log "Draft will NOT be promoted. Move to _rejected/ manually if appropriate."
     exit 2
 fi
-rm -f /tmp/.skill-promote-sanit.$$
+rm -f "$SANIT_ERR"
 log "Sanitization passed."
 
 # ---------------------------------------------------------------------------
