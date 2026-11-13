@@ -106,16 +106,25 @@ candidates = [
     os.path.join(skills_dir, os.path.basename(os.path.dirname(raw_path)), 'SKILL.md'),
     os.path.join(skills_dir, raw_path.lstrip('/')),
 ]
+# The header is written by whoever drafted the patch. A candidate is a target
+# only if it resolves (symlinks and .. included) to <skills_dir>/<slug>/SKILL.md;
+# otherwise a patch could name any SKILL.md the operator can write.
+skills_real = os.path.realpath(skills_dir)
+def confined(path):
+    parts = os.path.relpath(os.path.realpath(path), skills_real).split(os.sep)
+    return len(parts) == 2 and parts[0] not in ('.', '..') and parts[1] == 'SKILL.md'
+
 for c in candidates:
-    if os.path.isfile(c):
+    if os.path.isfile(c) and confined(c):
         print(c)
         sys.exit(0)
 
-# Last resort: print the raw path even if missing; caller will surface the err
-print(raw_path)
-sys.exit(0)
+# Never fall back to the header's own path.
+print(f"skill-promote-patch: patch header names {raw_path!r}; no existing "
+      f"{skills_dir}/<slug>/SKILL.md matches it", file=sys.stderr)
+sys.exit(2)
 PYEOF
-) || die "could not parse target SKILL.md path from patch header" 1
+) || die "could not derive a target ~/.claude/skills/<slug>/SKILL.md from the patch header" 1
 
 if [[ ! -f "$TARGET_SKILL_PATH" ]]; then
     die "target skill file does not exist: $TARGET_SKILL_PATH" 1
