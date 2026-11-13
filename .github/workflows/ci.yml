@@ -4,11 +4,12 @@ on:
   pull_request: { branches: [main] }
 permissions:
   contents: read
-# Where the jobs run: every job is self-hosted when the repository variable BP_RUNNER_LINUX is
-# set (value: the runner label, bp-gha-linux-arm64) and GitHub-hosted when it is not. Delete the
-# variable to go back. The self-hosted runner is linux/arm64, has no sudo, and ships jq and
-# shellcheck, so the steps below must work on both: no unconditional sudo, no x64-only download,
-# and no pip install into the system Python.
+# Where the jobs run: self-hosted when the repository variables BP_RUNNER_LINUX (value: the runner
+# label, bp-gha-linux-arm64) and BP_RUNNER_LINUX_SUDO (bp-gha-linux-arm64-sudo) are set, and
+# GitHub-hosted when they are not. Delete the variables to go back. The self-hosted runner is
+# linux/arm64 and ships jq and shellcheck; its default profile has no sudo. The two test jobs use
+# the sudo profile because sqlite3 and python3-jsonschema are not in the runner image (both are
+# preinstalled on ubuntu-latest), so they are installed below when missing.
 jobs:
   shellcheck:
     runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
@@ -22,11 +23,14 @@ jobs:
 
   gate-contract:
     name: Gate contract (behavioural suite + manifest consistency)
-    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install jq
         run: command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y jq; }
+      - name: Install python3-jsonschema when missing
+        # post-state-write.sh validates the state against the schema only when jsonschema imports.
+        run: python3 -c 'import jsonschema' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-jsonschema; }
       - name: Gate enforcement behavioural suite
         run: tests/test-gate-contract.sh
       - name: Gate contract consistency check
@@ -41,11 +45,17 @@ jobs:
 
   kernel-tests:
     name: Kernel unit tests (version sync, agy-print, audit emitter, skill-promote)
-    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
+    runs-on: ${{ vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install jq
         run: command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y jq; }
+      - name: Install sqlite3 and python3-jsonschema when missing
+        # test-stream-audit-fallback.sh needs the sqlite3 command; test-hook-injection.sh skips its
+        # post-state-write case when jsonschema does not import.
+        run: |
+          command -v sqlite3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y sqlite3; }
+          python3 -c 'import jsonschema' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-jsonschema; }
       - name: Manifest versions agree
         run: tests/test-version-sync.sh
       - name: agy-print helper
