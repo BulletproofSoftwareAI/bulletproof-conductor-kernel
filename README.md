@@ -124,7 +124,7 @@ Then confirm with `/plugin list`. See [`docs/INSTALL.md`](docs/INSTALL.md) for p
 
 ## Status
 
-**v0.2.9** — a patch release on v0.2.8 with security fixes (see the CHANGELOG). It changes behaviour: an audit sink configured only in `conductor-state.json` stops sending until its destination is moved to `~/.config/conductor-kernel/audit-substrate.json`, and leaving a phase from a sub-step (`3.5 -> 4`) is now gated. v0.2.0 added the gate-contract enforcement work, declared agent tool allow-lists, a fail-closed Gemini validator path, and the audit-emitter substrate-trust fix. See [`CHANGELOG.md`](CHANGELOG.md), including its **Known issues** section, before upgrading. Stream-mode primitives remain experimental.
+**v0.2.10** — a patch release on v0.2.9 with security fixes (see the CHANGELOG). It changes behaviour: `stream-init.sh` refuses an init config whose `n8n_url` differs from the `N8N_URL` environment variable, `stream-state-mutate.sh` refuses every mutation when the Python module `jsonschema` is not installed, and `skill-promote-patch.sh` only applies a patch to an existing `~/.claude/skills/<slug>/SKILL.md`. v0.2.0 added the gate-contract enforcement work, declared agent tool allow-lists, a fail-closed Gemini validator path, and the audit-emitter substrate-trust fix. See [`CHANGELOG.md`](CHANGELOG.md), including its **Known issues** section, before upgrading. Stream-mode primitives remain experimental.
 
 See [`API.md §11 Versioning Rules`](API.md) for how semver applies to each part of the surface.
 
