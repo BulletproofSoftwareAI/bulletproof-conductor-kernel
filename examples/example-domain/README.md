@@ -50,7 +50,7 @@ From a fresh Claude Code workspace, with this repository cloned locally:
 
 # 3. Verify both are loaded
 /plugin list
-# Expected: conductor-kernel @ 0.2.9, example-domain @ 0.1.0
+# Expected: conductor-kernel @ 0.2.10, example-domain @ 0.1.0
 ```
 
 ---

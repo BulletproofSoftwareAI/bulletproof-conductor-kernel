@@ -2,6 +2,69 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## 0.2.10 — 2026-11-14
+
+Security fixes for the five conductor-kernel rows of the 2026-11-13 Low-findings triage (rows 34,
+36, 39, 40, 42), a test that records the skill-promotion pseudo-terminal limit, and the CI move to
+the self-hosted runner. Three pull requests: #3, #4, #5.
+
+### Behaviour changes — read before upgrading
+
+- **An init config that names its own n8n host is refused (row 34).** `lib/stream/stream-init.sh`
+  takes the n8n URL from the `N8N_URL` environment variable (default `http://localhost:5679`). A
+  config `n8n_url` that differs is refused with `KER-SI-002`, with or without `--dry-run`. A setup
+  that named its n8n host only in the config must set `N8N_URL` instead.
+- **Stream state is not mutated without a schema check (row 42).** `lib/stream/stream-state-mutate.sh`
+  refuses every mutation (`KER-SS-002`, exit 2) when the Python module `jsonschema` is not installed
+  or `schemas/stream-state.schema.json` cannot be loaded. Until now such a mutation was stored
+  unchecked. Install `jsonschema` for the `python3` on `PATH`.
+- **A skill patch only applies to an installed skill (row 39).** `scripts/skill-promote-patch.sh`
+  refuses (exit 1) a patch whose header does not map to an existing
+  `~/.claude/skills/<slug>/SKILL.md`. Patches that targeted a `SKILL.md` elsewhere (an absolute
+  path, a path relative to the current directory, a nested path such as
+  `_proposed/<slug>/SKILL.md`, a skill directory that is a symlink out of the skills directory) no
+  longer apply.
+- **The skill sanitizer rejects more, and its preview hides less (row 36).** Text containing "ignore
+  all previous/prior instructions/prompts" is now rejected. The preview no longer removes zero-width
+  and bidirectional-override characters; it prints each as `<U+XXXX>` and counts them in a WARNING
+  line.
+
+### Security
+
+- **Low-findings fixes, 2026-11-13 triage rows 34, 36, 39, 40, 42 (#4).** Row 34: `stream-init.sh`
+  sent the n8n API key to a URL taken from the init config. Row 36: the deny pattern missed "ignore
+  all previous instructions", and the preview removed invisible characters that the promoted file
+  keeps. Row 39: `skill-promote-patch.sh` took its target from the patch header without confining
+  it. Row 40: `skill-promote.sh` and `skill-promote-patch.sh` wrote to the predictable
+  `/tmp/.skill-promote-sanit.$$` and `/tmp/.skill-patch-sanit.$$`; they now use `mktemp` and the
+  script's own `mktemp -d` directory (no behaviour change). Row 42: `stream-state-mutate.sh`
+  accepted a state it could not schema-check. Row 40's other half (`memory-note.sh`,
+  `memory-helpers.sh`) is in conductor-dev, not this repository.
+
+### Known limitations
+
+- `lib/stream/stream-spawn-workflow.sh` still ignores a failed mutate and prints `{"ok":true}`
+  (README "Known issues in this release").
+- The skill-promote terminal check is not a boundary against a pseudo-terminal; #5 adds the test
+  that records it (below).
+
+### Changed
+
+- CI: each Linux job in `ci.yml`, and the `gate` job in `codeql.yml`, runs on the self-hosted runner
+  when the repository variable `BP_RUNNER_LINUX` is set and on GitHub-hosted `ubuntu-latest` when it
+  is not; CodeQL `analyze` stays GitHub-hosted (#3). No behaviour change.
+
+### Tests
+
+- New: `tests/test-skill-promote-pty-known-limit.py` (8) drives the `skill-promote.sh` approval
+  prompt through a same-user pseudo-terminal and asserts the behaviour as it is: `APPROVE` and
+  `REJECT` written that way are accepted, a pipe is refused (#5). No behaviour change;
+  `scripts/skill-promote.sh` is untouched, and `scripts/skill-promote-patch.sh` is not driven through
+  a pseudo-terminal.
+- New with #4: `tests/test-stream-init-n8n-url.sh` (21), `tests/test-skill-sanitize-preview.sh`
+  (18), `tests/test-skill-patch-target.sh` (8), `tests/test-skill-promote-tmpfile.sh` (12),
+  `tests/test-stream-schema-fail-closed.sh` (6). All run in the `kernel-tests` CI job.
+
 ## 0.2.9 — 2026-11-10
 
 Security fixes from the 2026-11-10 review, and the `jsonpatch` first-append fix that 0.2.8 listed as
