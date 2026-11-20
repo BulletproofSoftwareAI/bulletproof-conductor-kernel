@@ -111,6 +111,29 @@ For the threat model, coordinated disclosure policy, data-flow boundaries, and h
 
 ---
 
+## Place in the Bulletproof suite
+
+conductor-kernel is one of the six Claude Code plugins in release one of the Bulletproof suite
+([`bulletproofsoftware`](https://github.com/BulletproofSoftwareAI/bulletproofsoftware)), which
+is in progress: nothing from that release is published yet. In that repository, at the time of
+writing:
+
+- `components.lock` pins conductor-kernel at tag `conductor-kernel--v0.2.10`, commit
+  `17dcc0bf16285188593f3335bdeb4ec9091073e0`, for the `workspace` image. This repository's
+  default branch is at that same commit.
+- `build/components/conductor-kernel.files` lists the paths of this repository that go into
+  that image: the plugin as Claude Code loads it, without `tests/`, `media/`, `docs/media/` and
+  `.github/`.
+- `build/seed_marketplace.py` puts the six plugins in the image's own `bulletproof`
+  marketplace with conductor-kernel first, because
+  [conductor-dev](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev) declares
+  it as a dependency. In the workspace container, `bp-claude-plugins` installs them from that
+  marketplace with no network.
+
+The installation steps below are for using the kernel on its own, outside the suite.
+
+---
+
 ## Installation
 
 ```
