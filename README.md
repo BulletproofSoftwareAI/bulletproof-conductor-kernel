@@ -4,11 +4,11 @@
 
 ![bulletproof-conductor-kernel — overview](docs/media/infographic.png)
 
-*The infographic predates v0.2.2 and is wrong in three places: audit writes are not HMAC-token-protected, the agents' tool lists are broad rather than minimal (two can dispatch other agents), and the audit DB is not at `governance-plugin/state/audit.db`. See [`SECURITY.md`](SECURITY.md) and [`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md).*
+*The infographic, deck and video describe 0.2.10 as shipped in Bulletproof suite v1.0.0 (2026-11-28). See [`SECURITY.md`](SECURITY.md) and [`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md) for the security model.*
 
 `conductor-kernel` is a Claude Code plugin that exports orchestration contracts, validators, security agents, and supporting skills that downstream **domain plugins** depend on to run tier-classified, gate-enforced, audit-logged multi-agent workflows.
 
-> **Media & docs:** a system-overview [slide deck](media/), [explainer video](media/), and [briefing document](media/system-overview.md) accompany this repo (generated with NotebookLM; raster text may contain minor spelling artifacts). The deck and video were generated from an earlier version of these docs and overstate several security controls; where they differ, [`SECURITY.md`](SECURITY.md) is authoritative. Full docs live in [`docs/`](docs/).
+> **Media & docs:** a system-overview [slide deck](media/), [explainer video](media/), and [briefing document](media/system-overview.md) accompany this repo (generated with NotebookLM; raster text may contain minor spelling artifacts). They describe 0.2.10 as shipped in Bulletproof suite v1.0.0 (2026-11-28); where they differ, [`SECURITY.md`](SECURITY.md) is authoritative. Full docs live in [`docs/`](docs/).
 
 The kernel does **not** expose any slash command of its own. Domain plugins consume the kernel via the qualified-name agent dispatch contract (`conductor-kernel:<agent>`) and the kernel-defined primitives documented in [`API.md`](API.md).
 
