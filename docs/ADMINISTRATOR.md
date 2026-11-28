@@ -85,8 +85,7 @@ warning.
 
 `governance-plugin` is an **optional** dependency of the kernel. Its source is at
 [`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin),
-which may not be publicly reachable to every reader — that does not block using
-the kernel.
+a public repository. Leaving it out does not block using the kernel.
 
 - **Location**: resolved by `scripts/lib/paths.sh` (`kernel_audit_db_path`; mirrored
   in `scripts/code-mode-audit-mcp.py` and used by the `critic` agent), in this order.

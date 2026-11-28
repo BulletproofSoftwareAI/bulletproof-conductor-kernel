@@ -44,8 +44,7 @@ Stream-mode scripts (`lib/stream/`) append their audit events to a local JSONL f
 (`<kernel root>/.audit-fallback.jsonl`) when no governance-plugin audit DB is reachable. Workflow-mode emission by the
 `post-state-write.sh` hook is opt-in (`audit_sink`, default OFF, see
 `skills/state-management/SKILL.md`) and has **no** automatic file fallback.
-If you want the full audit trail, its source (not guaranteed publicly reachable to
-every reader) is at
+If you want the full audit trail, its source (a public repository) is at
 [`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin).
 
 For a deeper walkthrough, read [`examples/example-domain/README.md`](examples/example-domain/README.md) — total reading time 10 minutes, total integration time ~30 minutes for a new contributor. That walkthrough uses the bundled example domain plugin — there is nothing further to install.
