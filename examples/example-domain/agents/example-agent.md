@@ -2,7 +2,7 @@
 name: example-agent
 description: Reference example agent showing the minimum-viable structure for a domain-plugin agent that integrates with conductor-kernel.
 model: sonnet
-tools: [Read, Write, Edit, Grep, mcp__claude-memory__memory_recall, mcp__claude-memory__memory_store]
+tools: [Read, Write, Edit, Grep, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall, mcp__claude-memory__memory_store, mcp__bulletproof-memory__memory_store]
 color: blue
 ---
 

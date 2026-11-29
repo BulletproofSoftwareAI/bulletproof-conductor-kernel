@@ -125,6 +125,6 @@ Consumers should **not** add their own sanitization step on the way out. If a re
 
 SBR is **not** a rule book. If your decision needs a deterministic rule ("dual approval above $5M TIV"), query `process-knowledge`, not SBR.
 
-SBR is **not** session memory. If you need to recall what the operator said two turns ago, use `mcp__claude-memory__memory_recall` against the default `long_term` collection.
+SBR is **not** session memory. If you need to recall what the operator said two turns ago, use `memory_recall` (`mcp__claude-memory__memory_recall` or `mcp__bulletproof-memory__memory_recall`, depending on how the memory server is registered) against the default `long_term` collection.
 
 SBR is **not** an authority. A retrieved example proves the pattern worked for a prior spec. It does not prove it is correct for your current spec. Always read the retrieved `spec_summary` critically and adapt.

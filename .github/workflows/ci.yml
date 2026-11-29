@@ -100,5 +100,7 @@ jobs:
         run: bash tests/test-skill-publish-output.sh
       - name: Code-mode dispatch renders no task, state or schema value as program text
         run: python3 tests/test-code-mode-dispatch.py
+      - name: Memory tools are granted under both registration names (claude-memory, bulletproof-memory)
+        run: python3 tests/test-memory-tool-prefixes.py
       - name: Governance audit DB is found where governance-plugin writes it
         run: bash tests/test-audit-db-path.sh

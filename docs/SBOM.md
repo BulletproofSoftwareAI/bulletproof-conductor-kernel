@@ -59,7 +59,7 @@ dependencies an operator provides, and only some workflows need them:
 | Python package `mcp` | `scripts/code-mode-audit-mcp.py` | Only if used (its audit tool currently always fails closed) |
 | `governance-plugin >= 0.1.0` | Audit database for the stream-mode scripts | Optional |
 | `agy` (Antigravity CLI) | `gemini-validator`, `research`, `pentest-coordinator` agents, via `scripts/agy-print.sh` | Only if used |
-| An external memory MCP server (`memory_recall` / `memory_store` tools) | Agents that declare `mcp__claude-memory__*` tools | Only if used |
+| An external memory MCP server (`memory_recall` / `memory_store` tools) | Agents that declare `mcp__claude-memory__*` / `mcp__bulletproof-memory__*` tools | Only if used |
 | Qdrant | Stream-mode state | Only for stream mode |
 | `n8n` + `n8n-mcp` | Stream-mode subscriptions | Only if used |
 | `gitleaks` / `trufflehog` | `secrets-lifecycle` agent | Only if used |

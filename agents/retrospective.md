@@ -8,7 +8,7 @@ description: >
   memories. Distinct from conductor-outcome-collector (which tracks metrics) —
   this agent captures the narrative of what happened and why.
 model: sonnet
-tools: ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "Skill", "mcp__claude-memory__memory_recall", "mcp__claude-memory__memory_store"]
+tools: ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "Skill", "mcp__claude-memory__memory_recall", "mcp__bulletproof-memory__memory_recall", "mcp__claude-memory__memory_store", "mcp__bulletproof-memory__memory_store"]
 ---
 
 ## When to invoke
@@ -247,7 +247,7 @@ Sanitization is **fail-closed**: if any of the regex queries fail to execute (e.
 
 - **Frontmatter (YAML)** — include the agentskills.io fields from E5 when available: `name`, `description`, `version: 0.1.0`, `metadata.category`, `metadata.tags[]`, `metadata.agentskills_compatible: true`, `metadata.platforms[]`. If E5 is not yet live, use the minimal `name` + `description` shape (still valid for E1).
 - **When To Use** — triggers extracted from the contributing trajectories' `task_description` fields, deduplicated and rephrased for an agent-reader audience.
-- **Context** — `knows`, `assumes`, `loads from`: populated from the tool surface (e.g., if all contributing trajectories used `mcp__claude-memory__memory_recall`, list it in `loads from`).
+- **Context** — `knows`, `assumes`, `loads from`: populated from the tool surface (e.g., if all contributing trajectories used `mcp__claude-memory__memory_recall` or `mcp__bulletproof-memory__memory_recall`, list it in `loads from`).
 - **Process** — atomic steps mirroring the trajectory's `execution_trace[].action` field, normalized to imperative voice.
 - **Output Format** — derived from the trajectories' `outcome.metrics` keys + any `output_summary` patterns.
 - **Guardrails** — gate enforcement and jurisdiction checks per the operator's standing instructions. Include `data-classification-gate: true` if any contributing trajectory touched third-party data.
