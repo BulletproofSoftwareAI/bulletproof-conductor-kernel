@@ -110,6 +110,30 @@ For the threat model, coordinated disclosure policy, data-flow boundaries, and h
 
 ---
 
+## Place in the Bulletproof suite
+
+[bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
+the Bulletproof tools as one Docker Compose stack.
+[Bulletproof suite v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
+released 2026-11-28, records:
+
+- **Pinned release.** `components.lock` pins this repo at tag `conductor-kernel--v0.2.10`, commit
+  `17dcc0bf16285188593f3335bdeb4ec9091073e0`, for the `workspace` image.
+- **What goes into the image.** `build/components/conductor-kernel.files` lists the paths copied in:
+  the plugin as Claude Code loads it, with its README, `API.md`, changelog, `SECURITY.md`,
+  licence files, `sbom.cdx.json` and the documents in `docs/`. `tests/`, `media/`,
+  `docs/media/` and `.github/` are left out.
+- **How it is installed there.** `build/seed_marketplace.py` puts the six suite plugins in the
+  image's own `bulletproof` marketplace with conductor-kernel first, because
+  [conductor-dev](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev) declares
+  it as a dependency. In the workspace container, `bp-claude-plugins` installs them from that
+  marketplace in that order, with no network. The managed settings allow no other marketplace
+  (`strictKnownMarketplaces`).
+
+The installation steps below are for using the kernel on its own, outside the suite.
+
+---
+
 ## Installation
 
 ```
