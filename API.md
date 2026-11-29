@@ -1111,7 +1111,8 @@ store(content, payload) :
 
 UNDERLYING:
   an external memory MCP server's tools: memory_recall, memory_store
-  (not shipped with the kernel; the agents name them mcp__claude-memory__*)
+  (not shipped with the kernel; the agents name them mcp__claude-memory__* and
+  mcp__bulletproof-memory__*, so either server registration name works)
   Collection and embedding model: whatever that server uses
 
 GUARANTEES:

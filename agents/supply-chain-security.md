@@ -8,7 +8,7 @@ description: >
   Distinct from conductor-compliance (regulatory attestation) and conductor-ciso
   (design-level threat modeling).
 model: sonnet
-tools: ["Read", "Bash", "Write", "Grep", "Glob", "mcp__claude-memory__memory_recall"]
+tools: ["Read", "Bash", "Write", "Grep", "Glob", "mcp__claude-memory__memory_recall", "mcp__bulletproof-memory__memory_recall"]
 ---
 
 ## When to invoke

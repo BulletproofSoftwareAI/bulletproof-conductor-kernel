@@ -134,7 +134,7 @@ A: This example has no destructive actions, so no human gate fires. The kernel s
 A: This example's `kernel.audit_emit` step is a prose contract; no kernel code records it. The kernel code that writes audit events is the stream-mode scripts (into governance-plugin's `audit.db` at the path `scripts/lib/paths.sh` resolves, else the local JSONL fallback file) and the opt-in workflow-mode `audit_sink` emitter (see `skills/state-management/SKILL.md`).
 
 **Q: How do I add memory operations?**
-A: Declare the external memory server's `mcp__claude-memory__memory_recall` / `mcp__claude-memory__memory_store` tools in your agent's `tools:` list and call them directly. The kernel does not wrap them and does not inject or enforce a `domain` (the `API.md §6` memory contract is specified, not implemented), so scope your memories yourself.
+A: Declare the external memory server's `memory_recall` / `memory_store` tools in your agent's `tools:` list under both registration names (`mcp__claude-memory__*` and `mcp__bulletproof-memory__*`, as `agents/example-agent.md` does) and call them directly. The kernel does not wrap them and does not inject or enforce a `domain` (the `API.md §6` memory contract is specified, not implemented), so scope your memories yourself.
 
 **Q: How do I add stream-mode?**
 A: See `API.md §5` and `lib/stream/`. Stream-mode is out of scope for this example; its scripts are experimental.

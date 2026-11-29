@@ -206,8 +206,11 @@ kernel.memory_store(content, payload) -> memory_id
 ```
 
 There is no kernel wrapper. Agents that use memory declare the external memory MCP
-server's tools (`mcp__claude-memory__memory_recall`, `mcp__claude-memory__memory_store`)
-in their `tools:` list and call them directly. The domain isolation in `API.md §6`
+server's tools in their `tools:` list and call them directly. Each tool is listed under
+both registration names, `mcp__claude-memory__memory_recall` / `mcp__claude-memory__memory_store`
+and `mcp__bulletproof-memory__memory_recall` / `mcp__bulletproof-memory__memory_store`, so the
+server works whether you registered it as `claude-memory` or as `bulletproof-memory` (the name
+the bulletproof-memory docs use). Listing a tool whose server is not registered grants nothing. The domain isolation in `API.md §6`
 (a mandatory `filters.domain`, `KER-MR-003`/`KER-MR-005`, auto-injected
 `domain`/`stored_by`) is **not implemented**: scope memories yourself.
 

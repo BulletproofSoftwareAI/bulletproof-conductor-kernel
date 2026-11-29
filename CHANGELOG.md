@@ -2,6 +2,19 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Fixed
+
+- **Memory tools work under either server registration name.** The agents that use memory
+  (`retrospective`, `prediction-engine`, `pentest-coordinator`, `secrets-lifecycle`,
+  `supply-chain-security`) and the example agent and command listed only
+  `mcp__claude-memory__*` tools. The bulletproof-memory server's docs register it as
+  `bulletproof-memory`, which names its tools `mcp__bulletproof-memory__*`, so those agents could
+  not call it. Each memory tool is now listed under both prefixes; `claude-memory` registrations
+  keep working. `tests/test-memory-tool-prefixes.py` (in CI) fails when a memory grant lacks its
+  twin.
+
 ## 0.2.10 — 2026-11-14
 
 Security fixes for the five conductor-kernel rows of the 2026-11-13 Low-findings triage (rows 34,

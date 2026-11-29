@@ -25,14 +25,14 @@ agents. The table below is copied from the frontmatter (`grep '^tools:' agents/*
 | `checkpoint` | haiku | Read, Write, Edit, Bash |
 | `event-router` | haiku | Read, Write, Edit, Bash |
 | `outcome-collector` | haiku | Read, Grep, Glob, Write |
-| `retrospective` | sonnet | Read, Write, Edit, Grep, Glob, Bash, Skill, mcp__claude-memory__memory_recall, mcp__claude-memory__memory_store |
-| `prediction-engine` | haiku | Read, Bash, mcp__claude-memory__memory_recall |
+| `retrospective` | sonnet | Read, Write, Edit, Grep, Glob, Bash, Skill, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall, mcp__claude-memory__memory_store, mcp__bulletproof-memory__memory_store |
+| `prediction-engine` | haiku | Read, Bash, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall |
 | `research` | opus[1m] | Read, Bash, WebFetch, WebSearch, Write, Edit |
 | `ciso` | opus[1m] | Read, Bash, Grep, Glob, Write |
 | `llm-security` | sonnet | Read, Grep, Glob, Write, Edit, Bash |
-| `pentest-coordinator` | opus[1m] | Read, Bash, Write, Edit, mcp__claude-memory__memory_recall |
-| `secrets-lifecycle` | sonnet | Read, Bash, Write, Edit, Grep, Glob, mcp__claude-memory__memory_recall |
-| `supply-chain-security` | sonnet | Read, Bash, Write, Grep, Glob, mcp__claude-memory__memory_recall |
+| `pentest-coordinator` | opus[1m] | Read, Bash, Write, Edit, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall |
+| `secrets-lifecycle` | sonnet | Read, Bash, Write, Edit, Grep, Glob, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall |
+| `supply-chain-security` | sonnet | Read, Bash, Write, Grep, Glob, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall |
 | `compliance` | opus[1m] | Read, Grep, Glob, Write, Bash |
 | `compliance-overview` | sonnet | Read, Grep, Glob, Write, Bash |
 | `recovery-engine` | sonnet | Read, Write, Edit, Bash, Task |
@@ -43,8 +43,11 @@ Every agent except `outcome-collector` has `Bash`, and agent frontmatter offers 
 per-command Bash restriction, so treat each of them as able to run arbitrary
 commands with your permissions. The narrower lists in
 [`../API.md §13.5`](../API.md) are the original design target, not what ships. The
-`mcp__claude-memory__*` tools belong to an optional external memory MCP server that
-the kernel does not ship.
+`mcp__claude-memory__*` and `mcp__bulletproof-memory__*` tools belong to an optional
+external memory MCP server that the kernel does not ship. Each memory tool is listed
+under both prefixes, so the agents can use the server whether you registered it as
+`claude-memory` or as `bulletproof-memory` (the name the
+[bulletproof-memory](https://github.com/BulletproofSoftwareAI/bulletproof-memory) docs use).
 
 ---
 
@@ -171,7 +174,7 @@ A missing or failing optional hook (`CONDUCTOR_DOC_SYNC_HOOK`, `CONDUCTOR_NOTIFY
 | Stream-mode audit (`audit.db` / JSONL fallback) | **None** — local files. | Operator verifies file modes post-deploy; the kernel sets none. |
 | Workflow-mode `audit_sink` | **Yes, when enabled** with a network transport (`syslog-udp` default, `syslog-tcp`, `syslog-tls`, `http`/`https`). | Off by default. Prefer `syslog-tls` or `https` with `auth.hmac_secret_env`; UDP/TCP syslog is cleartext. |
 | `gemini-validator`, `research`, `pentest-coordinator` (via `agy`) | **Yes** — content goes to Google's Gemini service. | No classification check exists. Do not dispatch these agents on content you may not send to Google. |
-| Memory (`mcp__claude-memory__*` tools) | Depends on the external memory server's configuration. | Operator-controlled. |
+| Memory (`mcp__claude-memory__*` / `mcp__bulletproof-memory__*` tools) | Depends on the external memory server's configuration. | Operator-controlled. |
 | Stream-mode state (Qdrant) | Per `QDRANT_URL` (default `http://localhost:6333`). | Operator-controlled. |
 | Stream-mode n8n calls | Per the operator's own n8n instance (`N8N_URL`, default `http://localhost:5679`). | Operator-controlled; kernel introduces no hosted n8n. |
 

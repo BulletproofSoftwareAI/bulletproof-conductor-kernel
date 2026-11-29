@@ -1,7 +1,7 @@
 ---
 description: Reference example slash command — dispatches example-agent and delegates validation to conductor-kernel:critic.
 argument-hint: "<verb> [<args>]"
-allowed-tools: [Bash, Read, Write, Edit, mcp__claude-memory__memory_recall]
+allowed-tools: [Bash, Read, Write, Edit, mcp__claude-memory__memory_recall, mcp__bulletproof-memory__memory_recall]
 ---
 
 # /example — reference slash command

@@ -7,7 +7,7 @@ description: >
   artifacts. Routed when a finding involves credentials, API keys, tokens, or secret
   material in code, config, or runtime.
 model: sonnet
-tools: ["Read", "Bash", "Write", "Edit", "Grep", "Glob", "mcp__claude-memory__memory_recall"]
+tools: ["Read", "Bash", "Write", "Edit", "Grep", "Glob", "mcp__claude-memory__memory_recall", "mcp__bulletproof-memory__memory_recall"]
 ---
 
 ## When to invoke
