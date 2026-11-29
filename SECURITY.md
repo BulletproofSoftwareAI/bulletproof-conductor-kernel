@@ -70,7 +70,7 @@ Do **not** open a public GitHub issue or pull request for a vulnerability. Use t
 
 | Version    | Support status                | Until           |
 |------------|-------------------------------|-----------------|
-| 0.2.x      | Active (current: 0.2.10)      | 0.3.0 release   |
+| 0.2.x      | Active (current: 0.2.11)      | 0.3.0 release   |
 | < 0.2.0    | Not supported                 | n/a             |
 
 This table is updated on every release. The current 0.2.x line receives security fixes as patch releases. Earlier versions are unsupported.
