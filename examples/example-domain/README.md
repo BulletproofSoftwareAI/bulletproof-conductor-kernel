@@ -41,9 +41,9 @@ For all of the above, see the full kernel surface in `API.md`.
 From a fresh Claude Code workspace, with this repository cloned locally:
 
 ```bash
-# 1. Add the marketplace and install the kernel (one-time)
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
-/plugin install conductor-kernel@conductor-kernel
+# 1. Add the bulletproof marketplace and install the kernel (one-time)
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+/plugin install conductor-kernel@bulletproof
 
 # 2. Install this example (path to your local clone of this repo)
 /plugin install <path-to-this-repo>/examples/example-domain

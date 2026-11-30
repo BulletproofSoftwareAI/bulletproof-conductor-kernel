@@ -30,14 +30,27 @@ Most multi-agent Claude Code setups end up reinventing the same five things:
 
 ## Quick start (30 seconds)
 
-```bash
-# 1. Add the marketplace and install the kernel
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
-/plugin install conductor-kernel@conductor-kernel
+Install from the **bulletproof** marketplace, the same one [conductor-dev](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev) uses:
 
-# 2. Confirm it's loaded
-/plugin list
+```bash
+# 1. Add the bulletproof marketplace (once)
+claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+
+# 2a. Most users: install conductor-dev; it pulls in the kernel as a dependency
+claude plugin install conductor-dev@bulletproof
+
+# 2b. Kernel only (to build your own domain plugin on it)
+claude plugin install conductor-kernel@bulletproof
+
+# 3. Confirm it's loaded
+claude plugin list
 ```
+
+Inside a Claude Code session the same steps are `/plugin marketplace add …` and `/plugin install …`.
+Use only this route. This repository also carries its own single-plugin marketplace
+(`conductor-kernel@conductor-kernel`), but a kernel installed from it is a second, separate copy
+next to the one conductor-dev pulls from `bulletproof`. If you installed it that way earlier, remove it
+with `claude plugin uninstall conductor-kernel@conductor-kernel`.
 
 `governance-plugin` is an **optional** dependency (see below); everything else works without it.
 Stream-mode scripts (`lib/stream/`) append their audit events to a local JSONL file
@@ -136,12 +149,14 @@ The installation steps below are for using the kernel on its own, outside the su
 
 ## Installation
 
-```
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
-/plugin install conductor-kernel@conductor-kernel
+```bash
+claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+claude plugin install conductor-kernel@bulletproof      # kernel only
+# or: claude plugin install conductor-dev@bulletproof   # conductor-dev, with the kernel as a dependency
 ```
 
-Then confirm with `/plugin list`. See [`docs/INSTALL.md`](docs/INSTALL.md) for prerequisites, verification steps, and troubleshooting.
+Then confirm with `claude plugin list` (it shows `conductor-kernel@bulletproof`, enabled). Installing
+conductor-dev later from the same marketplace reuses this kernel; it does not add a second one. See [`docs/INSTALL.md`](docs/INSTALL.md) for prerequisites, verification steps, and troubleshooting.
 
 ---
 
