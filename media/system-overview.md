@@ -110,9 +110,9 @@ Documentation notes that accompanying visual and audio media assets (such as sli
 Installation consists of registering the plugin within Claude Code:
 
 1.  **Add Marketplace Source**:
-    `/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel`
+    `/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace`
 2.  **Install Plugin**:
-    `/plugin install conductor-kernel@conductor-kernel`
+    `/plugin install conductor-kernel@bulletproof` (or `/plugin install conductor-dev@bulletproof`, which pulls in the kernel)
 3.  **Verify Status**:
     `/plugin list` (Confirms `conductor-kernel 0.2.10 enabled`)
 

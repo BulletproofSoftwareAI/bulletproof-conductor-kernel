@@ -1281,8 +1281,8 @@ CHECK: Resolve 'conductor-kernel:critic' via Task subagent_type.
   IF resolution fails:
     EMIT user-facing error:
       "❌ conductor-kernel not installed.
-       Install via: /plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
-                    /plugin install conductor-kernel@conductor-kernel
+       Install via: /plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+                    /plugin install conductor-kernel@bulletproof
        This plugin requires conductor-kernel >= 0.1.0."
     EXIT (do not proceed silently)
 ```
@@ -1565,8 +1565,8 @@ ls plugin.json agents skills schemas lib templates hooks
 Then, in Claude Code, install from the marketplace:
 
 ```
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
-/plugin install conductor-kernel@conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+/plugin install conductor-kernel@bulletproof
 /plugin list
 ```
 

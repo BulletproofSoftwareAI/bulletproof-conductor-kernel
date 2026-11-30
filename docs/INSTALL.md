@@ -25,17 +25,27 @@ The kernel bundles **no third-party packages** of its own — see
 
 ## Install
 
-```bash
-# 1. Add the marketplace
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
+Install from the **bulletproof** marketplace, the same one conductor-dev uses:
 
-# 2. Install the kernel from it
-/plugin install conductor-kernel@conductor-kernel
+```bash
+# 1. Add the bulletproof marketplace (once)
+claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+
+# 2. Install the kernel only ...
+claude plugin install conductor-kernel@bulletproof
+#    ... or conductor-dev, which pulls in the kernel as a dependency
+claude plugin install conductor-dev@bulletproof
 
 # 3. Confirm the plugin is loaded
-/plugin list
-# Expected line: conductor-kernel  0.2.11  enabled
+claude plugin list
+# Expected entry: conductor-kernel@bulletproof, Status: enabled
 ```
+
+Inside a Claude Code session the same steps are `/plugin marketplace add …` and `/plugin install …`.
+Installing conductor-dev after the kernel (or the other way round) from `bulletproof` leaves one
+kernel. Do not also install `conductor-kernel@conductor-kernel` from this repository's own
+single-plugin marketplace: that is a second, separate copy. If you have it, remove it with
+`claude plugin uninstall conductor-kernel@conductor-kernel`.
 
 `governance-plugin` is an **optional** dependency — install it separately only if
 you want the full audit trail and human-approval gates (see Prerequisites above).
@@ -148,7 +158,7 @@ their respective locations and are removed separately if desired.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| A domain command errors with "conductor-kernel not installed" | Kernel not registered in this session | Run `/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel` then `/plugin install conductor-kernel@conductor-kernel`, then re-run `/plugin list`. |
+| A domain command errors with "conductor-kernel not installed" | Kernel not registered in this session | Run `/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace` then `/plugin install conductor-kernel@bulletproof`, then re-run `/plugin list`. |
 | `verify-audit-emission.sh` exits 77 | No governance audit DB at the resolved path (governance-plugin not installed, or installed somewhere the resolver does not look) | If governance-plugin is not installed, this is expected and supported: stream-mode audit uses the local JSONL fallback. If it is installed, point `GOVERNANCE_AUDIT_DB` or `AUDIT_DB_OVERRIDE` at its `audit.db` (resolution order: [`ADMINISTRATOR.md`](ADMINISTRATOR.md)). |
 | `verify-audit-emission.sh` exits 1 | Audit DB present but wrong file mode or unreadable | `chmod 600` the resolved DB path, or check `$AUDIT_DB_OVERRIDE` / `$GOVERNANCE_AUDIT_DB` / `$GOVERNANCE_DATA_DIR`. |
 | `gemini-validator` returns `VERDICT: ERROR` | `agy` (Antigravity CLI) not on `PATH`, the kernel's `scripts/agy-print.sh` not found, or the Gemini call failed | Install `agy`, or set `CONDUCTOR_KERNEL_ROOT` to the installed kernel; or use `conductor-kernel:critic` for validation instead. |

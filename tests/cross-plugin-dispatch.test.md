@@ -33,8 +33,8 @@ with a single `/kdt-test` command. The script prints the resolved scaffold path.
 If the kernel is not yet installed:
 
 ```
-/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel
-/plugin install conductor-kernel@conductor-kernel
+/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace
+/plugin install conductor-kernel@bulletproof
 ```
 
 Then install the scaffolded test plugin at the path printed by Step 1:
@@ -65,7 +65,7 @@ Per the critic invariant in API.md §2.1, the response is a structured gap analy
 
 ## Failure modes
 
-- `conductor-kernel not installed` → install the kernel via `/plugin marketplace add BulletproofSoftwareAI/bulletproof-conductor-kernel` then `/plugin install conductor-kernel@conductor-kernel`; the runtime check in API.md §8.2 should surface this directly.
+- `conductor-kernel not installed` → install the kernel via `/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace` then `/plugin install conductor-kernel@bulletproof`; the runtime check in API.md §8.2 should surface this directly.
 - The dispatch reaches an agent other than the kernel's critic → another installed plugin may declare a conflicting name. Uninstall the conflicting plugin and retry. (The `KER-DA-006 namespace_collision` check in API.md §6 is specified, not implemented, so nothing reports this for you.)
 
 ## Pass criteria
