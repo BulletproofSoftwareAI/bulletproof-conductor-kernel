@@ -39,8 +39,9 @@ distance_to_compaction  = remaining_percentage - COMPACT_THRESHOLD
 The statusline payload's `context_window.context_window_size` reports the MODEL
 window (e.g. 1000000) even when `autoCompactWindow` is 500000, so dividing by it
 understates usage by half and every gate above fires too late. Resolve the
-effective window per `references/budget-thresholds.md` — prefer the
-`mcp__context-guard__context_budget` tool, which returns it directly.
+effective window per `references/budget-thresholds.md` — prefer context-guard's
+`context_budget` MCP tool (`mcp__plugin_context-guard_context-budget__context_budget`
+when context-guard is installed as a plugin), which returns it directly.
 
 `COMPACT_THRESHOLD` is learned, not fixed: context-guard averages the
 `remaining=` values of the last 10 entries in its `compaction.log` (falling back
