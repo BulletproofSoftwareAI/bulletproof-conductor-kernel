@@ -2,6 +2,20 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Fixed
+
+- **Skill mining finds the Qdrant key file under your home directory.**
+  `scripts/lib/skill-mining-helpers.sh` defaulted `QDRANT_ENV_FILE` to
+  `"${QDRANT_ENV_FILE:-~/.bulletproof-memory/.env}"`. Inside double quotes the `~` is never
+  expanded, so the resolver looked for a relative `./~/.bulletproof-memory/.env`, never found the
+  key, and every Qdrant trajectory query failed with `QDRANT_API_KEY not found in env or .env
+  files` unless the key was exported. The
+  default is now `${HOME}/.bulletproof-memory/.env`; `QDRANT_ENV_FILE` and an exported
+  `QDRANT_API_KEY` still win. This was the only quoted-tilde default in the kernel's scripts.
+  `tests/test-skill-mining-key-path.sh` (in CI) fails on the old default.
+
 ## 0.2.11 — 2026-11-29
 
 One fix: memory tools under both server registration names. One pull request: #11.

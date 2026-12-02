@@ -104,3 +104,5 @@ jobs:
         run: python3 tests/test-memory-tool-prefixes.py
       - name: Governance audit DB is found where governance-plugin writes it
         run: bash tests/test-audit-db-path.sh
+      - name: The skill-mining Qdrant key file default resolves under $HOME, not a literal ~/ path
+        run: bash tests/test-skill-mining-key-path.sh

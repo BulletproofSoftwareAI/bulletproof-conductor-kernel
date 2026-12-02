@@ -64,7 +64,7 @@ sm__resolve_qdrant_key() {
         return 0
     fi
     local f
-    for f in "${QDRANT_ENV_FILE:-~/.bulletproof-memory/.env}" "${HOME}/Code/claude-memory-mcp/.env"; do
+    for f in "${QDRANT_ENV_FILE:-${HOME}/.bulletproof-memory/.env}" "${HOME}/Code/claude-memory-mcp/.env"; do
         if [[ -f "$f" ]]; then
             local v
             v=$(grep -h '^QDRANT_API_KEY=' "$f" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"' || true)
