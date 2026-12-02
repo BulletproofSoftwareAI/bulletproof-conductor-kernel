@@ -106,3 +106,5 @@ jobs:
         run: bash tests/test-audit-db-path.sh
       - name: The skill-mining Qdrant key file default resolves under $HOME, not a literal ~/ path
         run: bash tests/test-skill-mining-key-path.sh
+      - name: The context-management skill names context-guard's tool and state as a plugin install exposes them
+        run: python3 tests/test-context-guard-refs.py

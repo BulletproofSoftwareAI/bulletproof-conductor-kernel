@@ -11,11 +11,17 @@ that field and every gate on this page fires at the wrong point.
 
 Resolve the real number at runtime, in this order:
 
-1. `mcp__context-guard__context_budget` — returns live usage, the effective
-   window, and the current escalation tier. Preferred.
-2. context-guard's `state/sessions/<session_id>/effective` file, under the
-   context-guard plugin directory (for a local install,
-   `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/local/context-guard/`)
+1. context-guard's `context_budget` MCP tool — returns live usage, the
+   effective window, and the current escalation tier. Preferred. Installed as a
+   plugin (the marketplace install), its server is `context-budget` in plugin
+   `context-guard`, so Claude Code names the tool
+   `mcp__plugin_context-guard_context-budget__context_budget`. Only a server
+   registered under the name `context-guard` exposes it as
+   `mcp__context-guard__context_budget` (a server registered by hand).
+2. context-guard's `sessions/<session_id>/effective` file in its state
+   directory, `${CONTEXT_GUARD_STATE_DIR:-${CLAUDE_CONFIG_DIR:-~/.claude}/context-guard/state}`
+   (context-guard 3.8 and later; through 3.7 the state lived in the plugin
+   directory's own `state/`, which a marketplace update left empty)
    → `.effective_window` and `.used_percentage` (context-guard rebases these
    onto the effective window; the `raw` file next to it does not).
 3. `autoCompactWindow` in `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`.
