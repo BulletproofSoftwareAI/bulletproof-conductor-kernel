@@ -7,9 +7,9 @@
   "metadata": {
     "component": {
       "type": "library",
-      "bom-ref": "pkg:generic/conductor-kernel@0.2.12",
+      "bom-ref": "pkg:generic/conductor-kernel@0.2.13",
       "name": "conductor-kernel",
-      "version": "0.2.12",
+      "version": "0.2.13",
       "description": "Domain-agnostic orchestration kernel for multi-agent workflows in Claude Code (a Claude Code plugin).",
       "licenses": [
         {
@@ -18,7 +18,7 @@
           }
         }
       ],
-      "purl": "pkg:generic/conductor-kernel@0.2.12",
+      "purl": "pkg:generic/conductor-kernel@0.2.13",
       "externalReferences": [
         {
           "type": "vcs",
@@ -32,14 +32,14 @@
     {
       "aggregate": "complete",
       "assemblies": [
-        "pkg:generic/conductor-kernel@0.2.12"
+        "pkg:generic/conductor-kernel@0.2.13"
       ],
       "comment": "Composition is COMPLETE \u2014 the kernel bundles NO third-party packages. It comprises Markdown agent/skill definitions, JSON Schema state contracts, Bash and Python (standard library) scripts, and JavaScript templates. Run-time tools the scripts call (bash, python3, jq, sqlite3, curl, uuidgen; the optional Python packages jsonschema and mcp; gitleaks, syft) are OPERATOR-PROVIDED environment dependencies, not bundled with the kernel (see docs/SBOM.md)."
     }
   ],
   "dependencies": [
     {
-      "ref": "pkg:generic/conductor-kernel@0.2.12",
+      "ref": "pkg:generic/conductor-kernel@0.2.13",
       "dependsOn": []
     }
   ],
@@ -55,11 +55,11 @@
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:component-version",
-      "value": "0.2.12"
+      "value": "0.2.13"
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:other-unique-identifier",
-      "value": "pkg:generic/conductor-kernel@0.2.12"
+      "value": "pkg:generic/conductor-kernel@0.2.13"
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:dependency-relationship",

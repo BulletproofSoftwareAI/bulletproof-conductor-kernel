@@ -1,7 +1,7 @@
 {
   "name": "conductor-kernel",
   "description": "Domain-agnostic orchestration kernel for multi-agent workflows. Ships 19 agents, 14 skills, a phase-gate hook, an opt-in audit emitter, experimental stream-mode scripts, and prose contracts for the workflow/shared primitives. No slash command — domain plugins (e.g. conductor-dev) export commands that consume this kernel.",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "author": { "name": "bulletproofsoftware-ai" },
   "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel",
   "license": "Apache-2.0"
