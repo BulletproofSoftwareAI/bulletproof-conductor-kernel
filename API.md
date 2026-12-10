@@ -203,7 +203,7 @@ All skills addressed as **`conductor-kernel:<name>`**. Per REQ-CDV-005, all 14 e
 | `conductor-kernel:predictive-scaling` | Workload anticipation, model routing, cost forecasting. |
 | `conductor-kernel:process-knowledge` | Business rules, decision trees, SOPs. |
 | `conductor-kernel:sbr` | Subclass Brain Registry — semantic recall of prior PASS prompt-spec pairs. |
-| `conductor-kernel:dashboard-integration` | Unified observation surface, SSE event types. |
+| `conductor-kernel:dashboard-integration` | Watching a run through `conductor-state.json`: read it directly, or in the BPS.ai Dashboard's "Current project" panel. |
 | `conductor-kernel:brd-tracking` | Requirement traceability lifecycle. (BRD-tracker schema is kernel-defined; the *location* is per-domain.) |
 | `conductor-kernel:workflow-reference` | Tier-appropriate workflow patterns. |
 | `conductor-kernel:agent-capabilities` | Agent routing and capability matrix. |
@@ -1746,7 +1746,7 @@ Phase 1 establishes the baseline; ongoing measurement is the responsibility of t
 - Python/Node SDK bindings (not in any released version)
 - HTTP-server mode (deferred indefinitely)
 - 3rd-domain reference implementation (deferred to Phase 5+)
-- Streamlit / dashboard widgets (consumed by `dashboard-integration` skill but not exported as part of kernel)
+- Dashboard UI. The kernel writes `conductor-state.json`; the BPS.ai Dashboard in the Bulletproof suite reads it (see the `dashboard-integration` skill)
 - LLM-routing economics (the `prediction-engine` agent provides advisory routing only)
 - Built-in PII redaction (a domain-side concern; the RC-6 redaction hook surface is specified but not implemented, and no default redactor ships)
 

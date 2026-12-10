@@ -2,6 +2,12 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Docs
+
+- The `dashboard-integration` skill now describes the shipped integration: the conductor writes `conductor-state.json`, any tool can read it, and the BPS.ai Dashboard in the Bulletproof suite shows it; the clone, `npm run dev`, `localhost:3001` and SSE event steps for a "conductor-dashboard" that was never published are gone, with `references/sse-events.md`.
+
 ## 0.2.12 — 2026-12-07
 
 ### Fixed
