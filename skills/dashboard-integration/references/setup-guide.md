@@ -1,67 +1,52 @@
-# Dashboard Setup Guide
+# Watching a Conductor Run
 
-## Prerequisites
+A conductor run writes its state to `conductor-state.json` in the project root. The kernel
+describes that file in `schemas/workflow-state.schema.json`. There are two ways to watch it.
 
-- Node.js 18+
-- The conductor plugin installed
-- A project with `conductor-state.json` (created by `/conduct new`)
+## Option 1: read the file
 
-## Installation
-
-The conductor dashboard is a separate Next.js project. It is NOT bundled with the plugin.
+You need nothing but the file. It is plain JSON, so any tool can read it. For example:
 
 ```bash
-git clone <conductor-dashboard-repo-url>
-cd conductor-dashboard
-npm install
+jq '{project_name, current_phase, current_step, verification_status}' conductor-state.json
 ```
 
-## Configuration
+Read the file again to see the latest state. Every field is optional, some fields come in
+more than one shape, and every value was written by an agent. Escape values before you
+display them.
 
-Set the project directory the dashboard should watch:
+## Option 2: the BPS.ai Dashboard
 
-```bash
-# Via environment variable
-export CONDUCTOR_PROJECT_DIR=/path/to/your/project
+The BPS.ai Dashboard is part of the Bulletproof suite,
+[bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware). Its
+"Current project" panel shows the run in the suite's workspace. It is not a separate app.
 
-# Or via .env.local
-echo "CONDUCTOR_PROJECT_DIR=/path/to/your/project" >> .env.local
-```
+1. **Install the suite.** Follow its
+   [install guide](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/blob/main/docs/install.md).
+   It ends at the suite's setup page.
+2. **Put the project in `/work`.** The dashboard reads runs one folder below the
+   workspace's `/work`. The suite's README, section
+   ["The terminal"](https://github.com/BulletproofSoftwareAI/bulletproofsoftware#the-terminal),
+   gives the command. From the folder that holds the project:
 
-## Running
+   ```
+   tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
+   ```
 
-```bash
-npm run dev
-# Dashboard available at http://localhost:3001
-```
+3. **Run the conductor in the suite's Terminal.** The conductor writes
+   `conductor-state.json` in the project folder. The panel shows the run once that file
+   exists.
 
-## How It Works
+The dashboard refreshes its copy every 10 seconds. It does not push updates to an open page,
+so reload the page to see new state.
 
-1. **File Watcher**: Uses chokidar to watch `conductor-state.json` in the configured project directory
-2. **Diff Engine**: Computes state diffs on each file change
-3. **SSE Endpoint**: `/api/events` streams state changes to connected browsers
-4. **UI Components**: React components render phase progress, task queue, verification gates, agent timeline
+## What the panel tells you
 
-## Type Contract
-
-The dashboard TypeScript types in `src/types/conductor.ts` must stay compatible with `conductor-state.schema.json` from the plugin. If the schema changes, regenerate types:
-
-```bash
-npm run generate-types
-```
-
-## Multi-Project Support
-
-To watch multiple projects, set comma-separated paths:
-
-```bash
-CONDUCTOR_PROJECT_DIRS=/path/project1,/path/project2
-```
-
-The dashboard will show a project selector.
-
-## Troubleshooting
-
-- **No updates appearing**: Verify `conductor-state.json` exists in the watched directory
-- **Type errors**: Regenerate types after schema changes
-- **SSE disconnects**: Check browser console for connection errors; SSE auto-reconnects
+- **"No project yet."** No project folder under `/work` holds a `conductor-state.json`.
+- **"Not read"** with a folder and a reason. The exporter skipped that state file. Reasons
+  include "larger than 2 MB", "not valid JSON", "not a JSON object", "not UTF-8" and
+  "more than one hard link".
+- **A list of problems under the run.** A field the panel reads did not match the kernel
+  schema, so the panel left it out. Fix the field in `conductor-state.json`.
+- **"Stale"** with the time of the last good copy. The dashboard has not refreshed the panel
+  for more than 30 seconds. The panel shows a fix line.
