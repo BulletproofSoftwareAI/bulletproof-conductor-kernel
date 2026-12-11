@@ -106,6 +106,14 @@
       "behaviour": "Write Section 3.6 from the BRD's own objectives, users and constraints, marked as derived in an unattended run with its source sections and needing human sign-off; the conductor's intent step then records it derived: true."
     },
     {
+      "id": "research-stakeholder-review",
+      "file": "agents/research.md",
+      "anchor": "Review with stakeholders for accuracy",
+      "asks": "A stakeholder review of the BRD's accuracy.",
+      "unattended": "default",
+      "behaviour": "No review meeting is held; the BRD's derived and assumed content is listed in the agent's Assumptions and carried to the final sign-off."
+    },
+    {
       "id": "research-notify-completion",
       "file": "agents/research.md",
       "anchor": "Notify user of completion and next steps",
@@ -130,6 +138,14 @@
       "risk": "operator_only_command",
       "reason": "UNATTENDED-OPERATOR-COMMAND: skill promotion needs the operator's APPROVE at a terminal.",
       "behaviour": "The retrospective only drafts; nothing is promoted unattended (the promotion scripts exit 1 without a terminal)."
+    },
+    {
+      "id": "retrospective-ku-ki-consumption",
+      "file": "agents/retrospective.md",
+      "anchor": "is a separate operator decision",
+      "asks": "Nothing at run time: notes that wiring the KU/KI file into agents is a future design decision.",
+      "unattended": "not_an_ask",
+      "behaviour": "A scope note in a spec; no run waits on it."
     },
     {
       "id": "spec-alignment-ambiguous",
@@ -196,12 +212,28 @@
       "behaviour": "Move the task to failed_tasks with the error, continue independent work and report it. If no work remains that does not depend on it, the run ends and the final report names the error."
     },
     {
+      "id": "recovery-data-error",
+      "file": "lib/recovery-playbook.yaml",
+      "anchor": "Data errors require operator decision",
+      "asks": "A decision on a bad-input or malformed-data error.",
+      "unattended": "default",
+      "behaviour": "Do not retry (it would loop): move the task to failed_tasks with the error, continue independent work and report it."
+    },
+    {
       "id": "unavailable-agent-notice",
       "file": "skills/agent-capabilities/references/routing-rules.md",
       "anchor": "2. Notify user with specific message",
       "asks": "Nothing to answer: a notice that an external agent is unavailable (the tier rule then decides continue or block).",
       "unattended": "not_an_ask",
       "behaviour": "The notice goes into the run's output and final report; the tier-conditional continue-or-block rule applies unchanged, and the skipped gate is never a pass."
+    },
+    {
+      "id": "capabilities-escalated-findings",
+      "file": "skills/agent-capabilities/references/capabilities.yaml",
+      "anchor": "Escalated findings (1/3 + CRITICAL) require user decision",
+      "asks": "A decision on a CRITICAL finding raised by one of three reviewers.",
+      "unattended": "default",
+      "behaviour": "Never dismissed: treated as MUST FIX; if unfixed within the limits the gate stays unsatisfied and the finding is listed for sign-off."
     },
     {
       "id": "context-handoff-no-ask",
@@ -242,6 +274,14 @@
       "asks": "A decision on the third attempt.",
       "unattended": "default",
       "behaviour": "Move the task to failed_tasks with full context, continue independent work and report it."
+    },
+    {
+      "id": "retry-user-intervention-policy",
+      "file": "skills/retry-policy/references/retry-policy.yaml",
+      "anchor": "Escalation requiring user decision",
+      "asks": "A decision in the user_intervention escalation path.",
+      "unattended": "default",
+      "behaviour": "Same as retry-user-intervention: take the dead-letter path (failed_tasks) and continue; security issues and critical failures still halt."
     },
     {
       "id": "retry-major-failed-tasks",

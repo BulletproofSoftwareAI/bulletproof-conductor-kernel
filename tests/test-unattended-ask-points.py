@@ -70,6 +70,12 @@ DETECTOR = re.compile(r"""AskUserQuestion
 |\b(request|seek|get)\s+clarification\b
 |\buntil\s+clarified\b
 |\bclarify\s+with\b
+|\b(confirm|check|clarify|verify|agree|discuss|review|validate)\s+(\w+\s+){0,3}with\s+(the\s+)?(user|operator|stakeholder|human|client|customer)s?\b
+|\bask\s+(\w+\s+)?questions\b
+|\b(do|would)\s+you\s+(want|like|prefer)\b
+|\b(user|operator|stakeholder)('s)?\s+(approval|sign-?off|go-?ahead|decision|answer|response|choice)\b
+|\bwait(s|ing)?\s+(for|on)\s+(the\s+)?(user|human|stakeholder|answer|response|reply|approval)\b
+|\bpresent\s+(\w+\s+){0,3}to\s+(the\s+)?(user|operator)\b
 """, re.I | re.X)
 
 failures = []
