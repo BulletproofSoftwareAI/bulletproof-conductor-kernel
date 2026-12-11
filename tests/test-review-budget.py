@@ -141,6 +141,28 @@ rc, out, _ = rb(["report", "--state", state])
 check(rc == 0 and "| MEDIUM-1 | MEDIUM | design | 2 | post_architect | open |" in out,
       "report lists the open item for the final report", out)
 
+# 1a. A later review that reaches a carried-forward gate is still read. A new security-critical
+#     finding there stops the run; it is never dropped.
+ff_low = findings_file(d, [{"id": "LOW-2", "severity": "LOW", "title": "naming"}], "low.json")
+rc, out, _ = rb(["round", "--state", state, "--phase", "2", "--gate", "post_architect",
+                 "--reviewer", "conductor-kernel:critic", "--findings", ff_low])
+s = state_of(state)["review_budget"]
+check(rc == 11 and [i["id"] for i in s["open_items"]] == ["MEDIUM-1", "LOW-2"] and len(s["cap_hits"]) == 2
+      and s["stopped"] is None,
+      "a new finding after the cap is carried forward as an open item, with a cap hit",
+      f"rc={rc} {json.dumps(s['open_items'])}")
+ff_crit = findings_file(d, [{"id": "CRIT-SQLI", "severity": "CRITICAL", "category": "injection",
+                             "title": "SQL built from request input"}], "crit.json")
+rc, out, _ = rb(["round", "--state", state, "--phase", "2", "--gate", "post_architect",
+                 "--reviewer", "conductor-kernel:ciso", "--findings", ff_crit])
+s = state_of(state)["review_budget"]
+check(rc == 20 and out.startswith("REVIEW-BUDGET: STOP") and s["stopped"]
+      and s["stopped"]["finding_ids"] == ["CRIT-SQLI"]
+      and any(i["id"] == "CRIT-SQLI" and i["status"] == "blocks_run" for i in s["open_items"])
+      and s["cap_hits"][-1]["action"] == "stop",
+      "a security-critical finding after the cap stops the run and is recorded",
+      f"rc={rc} out={out} {json.dumps(s['stopped'])}")
+
 # 1b. Approval passes; the implementation phase allows three rounds.
 d, state = project()
 empty = findings_file(d, [], "empty.json")

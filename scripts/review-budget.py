@@ -22,7 +22,9 @@ Subcommands
                                               go into the final report; the phase continues
             REVIEW-BUDGET: STOP          20   cap reached with a security-critical finding (or the
                                               run was already stopped): the run stops, reason given
-          A gate that has reached its cap never returns REVISE again.
+          A gate that has reached its cap never returns REVISE again. A later review of a
+          carried-forward gate still has its findings read: new ones become open items (another
+          cap hit), and a new security-critical one stops the run.
 
   run     Run one external validation under its wall-clock budget.
             review-budget.py run --state conductor-state.json --phase 2 --gate post_architect \\
@@ -398,26 +400,42 @@ def cmd_round(a):
                     "history": []}
             rb["gates"][key] = gate
         gate["max_rounds"] = cap = rounds_cap(cfg, a.phase)
-        if gate.get("status") in ("carried_forward", "stopped"):
+        if gate.get("status") == "stopped":
             gate["over_cap_attempts"] = int(gate.get("over_cap_attempts") or 0) + 1
             save_state(a.state, state)
-            decision = "CARRY_FORWARD" if gate["status"] == "carried_forward" else "STOP"
-            print(f"REVIEW-BUDGET: {decision}")
-            print(f"REASON: gate {key} already reached its cap of {cap} review rounds; no further "
-                  f"review round runs for it (attempt recorded as over_cap_attempts)")
-            return EXIT[decision]
+            print("REVIEW-BUDGET: STOP")
+            print(f"REASON: gate {key} already stopped the run at its cap of {cap} review rounds")
+            return EXIT["STOP"]
 
-        round_no = int(gate.get("rounds_used") or 0) + 1
+        # A gate that was carried forward gets no more review rounds, but a review that still
+        # reaches it (a later work item under the same gate id, say) has its findings read and
+        # recorded like a round at the cap: a new security-critical finding still stops the run,
+        # and nothing a reviewer reports is dropped.
+        over_cap = gate.get("status") == "carried_forward"
+        if over_cap:
+            gate["over_cap_attempts"] = int(gate.get("over_cap_attempts") or 0) + 1
+            round_no = int(gate.get("rounds_used") or 0) + gate["over_cap_attempts"]
+        else:
+            round_no = int(gate.get("rounds_used") or 0) + 1
+            gate["rounds_used"] = round_no
         findings = load_findings(a.findings, a.gate, round_no)
-        gate["rounds_used"] = round_no
-        gate.setdefault("history", []).append({"round": round_no, "at": now(), "reviewer": a.reviewer,
-                                                "blocking": len(findings),
-                                                "ids": [f["id"] for f in findings]})
+        if over_cap:
+            # The same unresolved finding reported again is already an open item.
+            known = {i.get("id") for i in rb["open_items"]
+                     if i.get("phase") == a.phase and i.get("gate") == a.gate}
+            findings = [f for f in findings if f["id"] not in known]
+        gate.setdefault("history", []).append(dict(
+            {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
+             "ids": [f["id"] for f in findings]}, **({"over_cap": True} if over_cap else {})))
 
-        if not findings:
+        if over_cap and not findings:
+            decision = "CARRY_FORWARD"
+            reason = (f"gate {key} already reached its cap of {cap} review rounds; no new blocking "
+                      f"finding (its earlier findings stay open items)")
+        elif not findings:
             gate["status"] = "passed"
             decision, reason = "PASS", f"round {round_no} of {cap}: no blocking finding"
-        elif round_no < cap:
+        elif round_no < cap and not over_cap:
             gate["status"] = "open"
             decision = "REVISE"
             reason = (f"round {round_no} of {cap}: {len(findings)} blocking finding(s); fix them "
@@ -442,9 +460,11 @@ def cmd_round(a):
                 reason = (f"review cap of {cap} rounds reached at gate {key}; {len(findings)} "
                           f"blocking finding(s) carried forward as open items for the final report")
                 decision = "CARRY_FORWARD"
+            if over_cap:
+                reason = f"after the cap (review attempt {gate['over_cap_attempts']} past it): {reason}"
             rb["cap_hits"].append({"at": now(), "kind": "review_rounds", "phase": a.phase,
                                    "gate": a.gate, "reviewer": a.reviewer, "limit": cap,
-                                   "used": round_no, "action": action,
+                                   "used": int(gate.get("rounds_used") or 0), "action": action,
                                    "finding_ids": [f["id"] for f in findings], "reason": reason})
         save_state(a.state, state)
     finally:
