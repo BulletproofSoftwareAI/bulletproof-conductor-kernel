@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "description": "Every point in conductor-kernel's prompts, skills and playbooks where the conductor or an agent would ask, confirm with, escalate to or wait for a person, and what happens instead in an unattended run. tests/test-unattended-ask-points.py fails when a new ask point is not listed here. Explained in docs/UNATTENDED.md. A domain plugin (for example conductor-dev, data/unattended-ask-points.json) classifies its own prompts, including its copy of the canonical dispatcher block.",
+  "behaviours": {
+    "default": "The run continues with the documented default. The conductor appends {ask_point, behaviour, decision, at, phase} to its state's run_mode.decisions, and the final report lists it for sign-off.",
+    "hard_stop": "Only for a risky action. The action is not taken; the conductor records run_mode.stopped {ask_point, reason, at}, commits the state, writes the final report and stops.",
+    "not_an_ask": "The detector matched text that waits on nobody (an event name, a counter, a rule that forbids asking, a notice sent without waiting)."
+  },
+  "points": [
+    {
+      "id": "validator-crash-retries",
+      "file": "agents/completeness-validator.md",
+      "anchor": "max 2 retries, then escalate to user",
+      "asks": "A decision after the completeness validator crashes twice.",
+      "unattended": "default",
+      "behaviour": "Record completeness validation as not run (never a pass), continue independent work and report it; the gate that needs it stays unsatisfied."
+    },
+    {
+      "id": "critic-hard-limit-violation",
+      "file": "agents/critic.md",
+      "anchor": "If ANY hard limit or prohibited behavior violation is found",
+      "asks": "A person after the critic finds a hard-limit or prohibited-behaviour violation.",
+      "unattended": "hard_stop",
+      "risk": "hard_limit",
+      "reason": "UNATTENDED-HARD-LIMIT-VIOLATION: the critic found a hard-limit or prohibited-behaviour violation.",
+      "behaviour": "The gate goes BLOCKING and the workflow halts with the evidence; nothing further runs until a person resumes it."
+    },
+    {
+      "id": "gemini-fail-escalate",
+      "file": "agents/gemini-validator.md",
+      "anchor": "| FAIL | Block — re-dispatch agent or escalate to user |",
+      "asks": "A decision after a Gemini FAIL verdict.",
+      "unattended": "default",
+      "behaviour": "Re-dispatch within the attempt limits; after that, mark the step failed with all findings, continue independent work and report it. The verdict is never recorded as a pass."
+    },
+    {
+      "id": "gemini-error-major",
+      "file": "agents/gemini-validator.md",
+      "anchor": "| ERROR (MAJOR/CRITICAL) | BLOCK — escalate to operator.",
+      "asks": "A decision when Gemini validation errors at MAJOR/CRITICAL.",
+      "unattended": "default",
+      "behaviour": "The step stays blocked and is recorded as ERROR (never a pass); the run continues with independent work and the final report names the unvalidated step."
+    },
+    {
+      "id": "recovery-escalated-event",
+      "file": "agents/recovery-engine.md",
+      "anchor": "`recovery.escalated` — escalated to operator",
+      "asks": "Nothing: the name of an audit event.",
+      "unattended": "not_an_ask",
+      "behaviour": "An event name; it waits on nobody."
+    },
+    {
+      "id": "recovery-escalations-counter",
+      "file": "agents/recovery-engine.md",
+      "anchor": "`recovery.total_escalations` — count of escalations to operator",
+      "asks": "Nothing: a state counter.",
+      "unattended": "not_an_ask",
+      "behaviour": "A counter; it waits on nobody."
+    },
+    {
+      "id": "research-unattended-rule",
+      "file": "agents/research.md",
+      "anchor": "nobody can answer a question, so do not ask one",
+      "asks": "Nothing: the rule that replaces asking in an unattended run.",
+      "unattended": "not_an_ask",
+      "behaviour": "Restates the unattended behaviour of the research agent; it waits on nobody."
+    },
+    {
+      "id": "research-scope-clarify",
+      "file": "agents/research.md",
+      "anchor": "proactively clarify the research scope before proceeding",
+      "asks": "Clarification of an ambiguous research request, and a choice between research angles.",
+      "unattended": "default",
+      "behaviour": "Set the scope from the description and PRD, state the chosen scope at the top of the output, and list the assumptions."
+    },
+    {
+      "id": "research-company-profile",
+      "file": "agents/research.md",
+      "anchor": "Ask the user if they have a company profile or context to provide:",
+      "asks": "A company profile or context before writing product documents.",
+      "unattended": "default",
+      "behaviour": "Skip the question; use the General profile plus the context in the description and PRD."
+    },
+    {
+      "id": "research-company-profile-missing",
+      "file": "agents/research.md",
+      "anchor": "Prompt the user to establish context:",
+      "asks": "Company context when no profile exists.",
+      "unattended": "default",
+      "behaviour": "Skip the prompt; use the General profile and list the assumptions."
+    },
+    {
+      "id": "research-context-loading",
+      "file": "agents/research.md",
+      "anchor": "Ask user for company profile or context",
+      "asks": "Company profile or context (workflow diagram).",
+      "unattended": "default",
+      "behaviour": "Same as research-company-profile: proceed with the General profile."
+    },
+    {
+      "id": "research-brd-intent",
+      "file": "agents/research.md",
+      "anchor": "If the stakeholder has not provided explicit intent, the research agent MUST ask before finalizing the BRD.",
+      "asks": "The stakeholder's intent (Section 3.6) before the BRD is finalised.",
+      "unattended": "default",
+      "behaviour": "Write Section 3.6 from the BRD's own objectives, users and constraints, marked as derived in an unattended run with its source sections and needing human sign-off; the conductor's intent step then records it derived: true."
+    },
+    {
+      "id": "research-notify-completion",
+      "file": "agents/research.md",
+      "anchor": "Notify user of completion and next steps",
+      "asks": "Nothing: a completion notice.",
+      "unattended": "not_an_ask",
+      "behaviour": "A notice sent without waiting for an answer; in an unattended run it becomes part of the agent's output."
+    },
+    {
+      "id": "research-notify-brd-saved",
+      "file": "agents/research.md",
+      "anchor": "save it to the project root or `docs/` directory and notify the user",
+      "asks": "Nothing: tells the user where the BRD was saved.",
+      "unattended": "not_an_ask",
+      "behaviour": "A notice sent without waiting for an answer; in an unattended run it becomes part of the agent's output."
+    },
+    {
+      "id": "retrospective-promotion-control",
+      "file": "agents/retrospective.md",
+      "anchor": "keeping the operator firmly in control",
+      "asks": "The operator's APPROVE before a drafted skill is promoted.",
+      "unattended": "hard_stop",
+      "risk": "operator_only_command",
+      "reason": "UNATTENDED-OPERATOR-COMMAND: skill promotion needs the operator's APPROVE at a terminal.",
+      "behaviour": "The retrospective only drafts; nothing is promoted unattended (the promotion scripts exit 1 without a terminal)."
+    },
+    {
+      "id": "spec-alignment-ambiguous",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "AMBIGUOUS",
+      "asks": "Answers to the spec-alignment reviewer's AMBIGUOUS items.",
+      "unattended": "default",
+      "behaviour": "Re-dispatch the architect once with the ambiguous items, resolving each from the BRD or else by the most conservative reading inside the PRD's scope; record the resolutions in spec_alignment.issues and run_mode.decisions."
+    },
+    {
+      "id": "readback-questions",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "If the implementer lists questions → escalate to operator.",
+      "asks": "Answers to the implementer's readback questions.",
+      "unattended": "default",
+      "behaviour": "Answer each from the BRD, architecture and specs; where they are silent, give the most conservative answer inside the PRD's scope and record it."
+    },
+    {
+      "id": "gemini-verdict-escalate",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "escalate to operator (attempt 2+)",
+      "asks": "A decision after a second Gemini FAIL.",
+      "unattended": "default",
+      "behaviour": "Mark the step failed with all findings, continue independent work and report it; never recorded as a pass."
+    },
+    {
+      "id": "gemini-error-pause",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "STANDARD: pause for the operator",
+      "asks": "A decision when Gemini validation errors (STANDARD pauses, MAJOR/CRITICAL blocks).",
+      "unattended": "default",
+      "behaviour": "Do not pause. Record ERROR (never a pass). STANDARD continues with the error in the final report; at MAJOR/CRITICAL the step stays blocked and is reported like a failed gate."
+    },
+    {
+      "id": "remediation-attempt-3",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "Attempt 3+: ESCALATE to operator with full finding history",
+      "asks": "A decision after a third failed remediation attempt.",
+      "unattended": "default",
+      "behaviour": "Mark the step failed with the full finding history, continue independent work and report it; the gate stays unsatisfied."
+    },
+    {
+      "id": "remediation-loops-exhausted",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "After 2 loops with unresolved findings, escalate to operator with:",
+      "asks": "A decision after two remediation loops leave findings open.",
+      "unattended": "default",
+      "behaviour": "Mark the step failed with the unresolved findings, continue independent work and report it; the gate stays unsatisfied."
+    },
+    {
+      "id": "max-retries",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**MAX 2 RETRIES** — Then escalate to operator.",
+      "asks": "A decision after two retries.",
+      "unattended": "default",
+      "behaviour": "Move the task to failed_tasks with its history (the retry policy's dead-letter path), continue independent work and report it."
+    },
+    {
+      "id": "recovery-unclassifiable",
+      "file": "lib/recovery-playbook.yaml",
+      "anchor": "Unclassifiable error; escalating to operator.",
+      "asks": "A decision on an error the recovery engine cannot classify.",
+      "unattended": "default",
+      "behaviour": "Move the task to failed_tasks with the error, continue independent work and report it. If no work remains that does not depend on it, the run ends and the final report names the error."
+    },
+    {
+      "id": "unavailable-agent-notice",
+      "file": "skills/agent-capabilities/references/routing-rules.md",
+      "anchor": "2. Notify user with specific message",
+      "asks": "Nothing to answer: a notice that an external agent is unavailable (the tier rule then decides continue or block).",
+      "unattended": "not_an_ask",
+      "behaviour": "The notice goes into the run's output and final report; the tier-conditional continue-or-block rule applies unchanged, and the skipped gate is never a pass."
+    },
+    {
+      "id": "context-handoff-no-ask",
+      "file": "skills/context-management/SKILL.md",
+      "anchor": "do NOT ask the user to restart",
+      "asks": "Nothing: the rule forbids asking.",
+      "unattended": "not_an_ask",
+      "behaviour": "Already unattended-safe: hand off and continue."
+    },
+    {
+      "id": "context-critical-no-ask",
+      "file": "skills/context-management/references/budget-thresholds.md",
+      "anchor": "Do not halt or ask the operator to start a new session at CRITICAL.",
+      "asks": "Nothing: the rule forbids asking.",
+      "unattended": "not_an_ask",
+      "behaviour": "Already unattended-safe: hand off and continue."
+    },
+    {
+      "id": "recovery-exhausted-event",
+      "file": "skills/event-automation/references/event-taxonomy.yaml",
+      "anchor": "Recovery exhausted, escalated to operator",
+      "asks": "Nothing: the description of an audit event.",
+      "unattended": "not_an_ask",
+      "behaviour": "An event description; it waits on nobody."
+    },
+    {
+      "id": "retry-user-intervention",
+      "file": "skills/retry-policy/SKILL.md",
+      "anchor": "**User Intervention**: Notify user with context, wait for decision (retry/skip/abort)",
+      "asks": "Retry, skip or abort for a task that needs user intervention.",
+      "unattended": "default",
+      "behaviour": "Do not wait: take the Dead Letter Queue path (move the task to failed_tasks and continue). A security issue or critical failure still halts (escalation paths 4 and 5)."
+    },
+    {
+      "id": "retry-attempt-3",
+      "file": "skills/retry-policy/references/retry-policy.yaml",
+      "anchor": "attempt_3: \"Escalate to user with full context\"",
+      "asks": "A decision on the third attempt.",
+      "unattended": "default",
+      "behaviour": "Move the task to failed_tasks with full context, continue independent work and report it."
+    },
+    {
+      "id": "retry-major-failed-tasks",
+      "file": "skills/retry-policy/references/retry-policy.yaml",
+      "anchor": "failed tasks MUST be resolved or escalated to user",
+      "asks": "Resolution of failed tasks before a MAJOR workflow can complete.",
+      "unattended": "default",
+      "behaviour": "Failed tasks stay in failed_tasks and are listed in the final report; a MAJOR workflow with unresolved failed tasks does not report success."
+    },
+    {
+      "id": "self-healing-escalate",
+      "file": "skills/self-healing/references/recovery-playbook.yaml",
+      "anchor": "Escalate to operator with full context",
+      "asks": "A decision after self-healing is exhausted.",
+      "unattended": "default",
+      "behaviour": "Move the task to failed_tasks with full context, continue independent work and report it."
+    }
+  ]
+}
