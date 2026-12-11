@@ -2,6 +2,32 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Added
+
+- **Review rounds are capped and every external validation is time-boxed.** On a measured
+  PRD-to-delivery run, review loops had no cap and one Gemini validation held the run for 595 s
+  although Gemini had answered in about 45 s. `scripts/review-budget.py` is the bound: `round`
+  records one review round of one gate and answers PASS, REVISE, CARRY_FORWARD (cap reached: the
+  blocking findings become open items for the final report and the phase continues) or STOP (cap
+  reached with a security-critical finding, or the run was already stopped); `run` runs a
+  validator in its own process group under a wall-clock budget and records a timeout; `report`
+  prints the open items. Defaults live in the new `review_budget` section of
+  `lib/budget-defaults.yaml` (2 rounds per gate, 3 in phases 3-4, 300 s per validation) and are
+  overridden by `CONDUCTOR_REVIEW_MAX_ROUNDS`, `CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>` and
+  `CONDUCTOR_VALIDATION_BUDGET_SECONDS`. Every cap hit is written to
+  `conductor-state.json` `review_budget.cap_hits` and emitted by `audit_emitter.py` as
+  `review_cap_hit` (warning) or `review_cap_stop` (error). `tests/test-review-budget.py`.
+
+### Changed
+
+- `scripts/agy-print.sh` takes its outer kill and agy print timeout from the validation budget
+  (300 s and 290 s by default; were 570 s and 9 min) and enforces the budget with its own watchdog
+  when neither `timeout` nor `gtimeout` exists (a stock macOS had no outer limit at all). Timeouts
+  end with a `BUDGET:` line. The `gemini-validator` agent runs it through
+  `review-budget.py run`.
+
 ## 0.2.13 — 2026-12-10
 
 ### Docs

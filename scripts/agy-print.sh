@@ -12,8 +12,13 @@
 #
 # Environment (all optional):
 #   AGY_BIN             path to the agy binary (default: PATH lookup, then ~/.local/bin/agy)
-#   AGY_PRINT_TIMEOUT   agy --print-timeout value (default 9m)
-#   AGY_OUTER_TIMEOUT   hard kill after N seconds (default 570, inside the Bash tool's 600 s cap)
+#   CONDUCTOR_VALIDATION_BUDGET_SECONDS  wall-clock budget of one validation
+#                       (default 300; the review_budget section of
+#                       lib/budget-defaults.yaml documents why). agy is killed
+#                       at the budget, and its own print timeout is set 10 s
+#                       earlier so it can end cleanly first.
+#   AGY_PRINT_TIMEOUT   agy --print-timeout value (default: budget - 10 s)
+#   AGY_OUTER_TIMEOUT   hard kill after N seconds (default: the budget)
 #   AGY_MAX_PROMPT_BYTES  refuse prompts larger than this (default 524288; macOS ARG_MAX is 1 MiB)
 #
 # Why this file exists: the gemini-validator agent resolved the
@@ -71,8 +76,27 @@ if [ ! -f "$AGY" ] || [ ! -x "$AGY" ]; then
     exit 3
 fi
 
-PRINT_TIMEOUT="${AGY_PRINT_TIMEOUT:-9m}"
-OUTER_TIMEOUT="${AGY_OUTER_TIMEOUT:-570}"
+BUDGET="${CONDUCTOR_VALIDATION_BUDGET_SECONDS:-300}"
+case "$BUDGET" in
+    ''|*[!0-9]*) emit_error "CONDUCTOR_VALIDATION_BUDGET_SECONDS must be a whole number of seconds, got '$BUDGET'"; exit 2 ;;
+esac
+BUDGET=$((10#$BUDGET))
+if [ "$BUDGET" -lt 1 ] || [ "$BUDGET" -gt 3600 ]; then
+    emit_error "CONDUCTOR_VALIDATION_BUDGET_SECONDS must be from 1 to 3600, got $BUDGET"
+    exit 2
+fi
+if [ "$BUDGET" -gt 20 ]; then DEFAULT_PRINT="$((BUDGET - 10))s"; else DEFAULT_PRINT="${BUDGET}s"; fi
+PRINT_TIMEOUT="${AGY_PRINT_TIMEOUT:-$DEFAULT_PRINT}"
+OUTER_TIMEOUT="${AGY_OUTER_TIMEOUT:-$BUDGET}"
+case "$OUTER_TIMEOUT" in
+    ''|*[!0-9]*) emit_error "AGY_OUTER_TIMEOUT must be a whole number of seconds, got '$OUTER_TIMEOUT'"; exit 2 ;;
+esac
+
+# The budget line agy-print.sh and gemini-review.sh print on a timeout;
+# scripts/review-budget.py records a validation that prints it as a cap hit.
+budget_line() {
+    printf 'BUDGET: validation exceeded its wall-clock budget of %s s\n' "$OUTER_TIMEOUT"
+}
 
 TIMEOUT_CMD=()
 if command -v timeout >/dev/null 2>&1; then
@@ -80,6 +104,8 @@ if command -v timeout >/dev/null 2>&1; then
 elif command -v gtimeout >/dev/null 2>&1; then
     TIMEOUT_CMD=(gtimeout "$OUTER_TIMEOUT")
 fi
+# Neither exists on a stock macOS. Then a watchdog loop in this shell enforces
+# the same limit (below), so the budget never depends on coreutils.
 
 WORK="$(mktemp -d -t agy-print.XXXXXX)" || { emit_error "mktemp failed"; exit 3; }
 trap 'rm -rf "$WORK"' EXIT
@@ -100,15 +126,41 @@ PROMPT="$NO_TOOLS_PREAMBLE
 
 $(cat "$PROMPT_FILE")"
 
-env -u GEMINI_API_KEY -u GOOGLE_API_KEY \
-    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} \
-    "$AGY" \
-        --print-timeout "$PRINT_TIMEOUT" \
-        --log-file "$LOG" \
-        --output-format text \
-        -p "$PROMPT" \
-    >"$OUT" 2>"$ERR"
-RC=$?
+AGY_CMD=(env -u GEMINI_API_KEY -u GOOGLE_API_KEY
+    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"}
+    "$AGY"
+        --print-timeout "$PRINT_TIMEOUT"
+        --log-file "$LOG"
+        --output-format text
+        -p "$PROMPT")
+
+if [ "${#TIMEOUT_CMD[@]}" -gt 0 ]; then
+    "${AGY_CMD[@]}" </dev/null >"$OUT" 2>"$ERR"
+    RC=$?
+else
+    # A simple command in the background is exec'd directly (env then execs
+    # agy), so AGY_PID is agy itself and the kill reaches it.
+    "${AGY_CMD[@]}" </dev/null >"$OUT" 2>"$ERR" &
+    AGY_PID=$!
+    STARTED=$SECONDS
+    KILLED=0
+    while kill -0 "$AGY_PID" 2>/dev/null; do
+        if [ $((SECONDS - STARTED)) -ge "$OUTER_TIMEOUT" ]; then
+            KILLED=1
+            command -v pkill >/dev/null 2>&1 && pkill -TERM -P "$AGY_PID" 2>/dev/null
+            kill -TERM "$AGY_PID" 2>/dev/null
+            sleep 2
+            kill -KILL "$AGY_PID" 2>/dev/null
+            break
+        fi
+        sleep 1
+    done
+    wait "$AGY_PID" 2>/dev/null
+    RC=$?
+    # Killed by the watchdog: report it the way timeout(1) does, whatever exit
+    # status the killed process managed to return.
+    [ "$KILLED" -eq 1 ] && RC=124
+fi
 
 # agy's own lines, matched as WHOLE lines only. Shapes come from agy 1.3.0
 # (captured 2026-10-06 from a live `--print-timeout 1s` run and from the
@@ -146,6 +198,7 @@ reason_from_logs() {
 
 if [ "$RC" -eq 124 ] || [ "$RC" -eq 137 ]; then
     emit_error "killed after ${OUTER_TIMEOUT}s outer timeout (exit $RC)"
+    budget_line
     exit 3
 fi
 if [ "$RC" -ne 0 ]; then
@@ -159,6 +212,7 @@ fi
 # "Error: " is NOT treated as a failure.
 if grep -qE "$AGY_TIMEOUT_RE" "$ERR" 2>/dev/null || grep -qE "$AGY_LOG_TIMEOUT_RE" "$LOG" 2>/dev/null; then
     emit_error "agy print timeout (--print-timeout $PRINT_TIMEOUT) with the turn still in progress; partial output discarded: $(grep -hE "$AGY_TIMEOUT_RE" "$ERR" 2>/dev/null | tail -1 | cut -c1-200)"
+    budget_line
     exit 3
 fi
 if [ -z "$CLEAN_TRIMMED" ]; then
