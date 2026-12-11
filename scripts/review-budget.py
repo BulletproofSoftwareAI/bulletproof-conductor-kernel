@@ -264,7 +264,7 @@ def save_state(state_path, state):
     try:
         mode = os.stat(state_path).st_mode & 0o777
     except OSError:
-        mode = 0o644
+        mode = 0o600
     fd, tmp = tempfile.mkstemp(prefix=".conductor-state.", suffix=".tmp", dir=d)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

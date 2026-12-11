@@ -162,7 +162,7 @@ pidfile = os.path.join(d, "grandchild.pid")
 hang = os.path.join(d, "hang.sh")
 with open(hang, "w") as f:
     f.write("#!/bin/sh\nsleep 300 &\necho $! > \"$1\"\necho 'partial'\nsleep 300\n")
-os.chmod(hang, 0o755)
+os.chmod(hang, 0o700)
 t0 = time.monotonic()
 rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "post_architect",
                    "--label", "gemini-validator", "--budget", "2", "--", hang, pidfile], timeout=60)
@@ -203,7 +203,7 @@ selfrep = os.path.join(d, "selfrep.sh")
 with open(selfrep, "w") as f:
     f.write("#!/bin/sh\nprintf 'VERDICT: ERROR\\nSUMMARY: killed\\n"
             "BUDGET: validation exceeded its wall-clock budget of 5 s\\n'\nexit 3\n")
-os.chmod(selfrep, 0o755)
+os.chmod(selfrep, 0o700)
 rc, out, _ = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--", selfrep])
 s = state_of(state)["review_budget"]
 check(rc == 3 and len(s["cap_hits"]) == 1 and s["cap_hits"][0]["kind"] == "validation_time",
@@ -222,7 +222,7 @@ pidfile = os.path.join(d, "leftover.pid")
 leftover = os.path.join(d, "leftover.sh")
 with open(leftover, "w") as f:
     f.write("#!/bin/sh\nsleep 300 &\necho $! > \"$1\"\necho 'VERDICT: PASS'\nexit 0\n")
-os.chmod(leftover, 0o755)
+os.chmod(leftover, 0o700)
 t0 = time.monotonic()
 rc, out, _ = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
                  "--budget", "60", "--", leftover, pidfile])
