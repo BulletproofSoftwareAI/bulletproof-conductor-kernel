@@ -163,6 +163,27 @@ check(rc == 20 and out.startswith("REVIEW-BUDGET: STOP") and s["stopped"]
       "a security-critical finding after the cap stops the run and is recorded",
       f"rc={rc} out={out} {json.dumps(s['stopped'])}")
 
+# 1a'. Reviewer ids repeat ("HIGH-1"). A new security-critical finding that reuses the id of an
+#      open item at a carried-forward gate is still a new finding and stops the run.
+d, state = project()
+one = clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS="1")
+ff_perf = findings_file(d, [{"id": "HIGH-1", "severity": "HIGH", "category": "performance",
+                             "title": "N+1 query"}], "perf.json")
+rc, _, _ = rb(["round", "--state", state, "--phase", "3", "--gate", "post_implementation",
+               "--reviewer", "conductor-kernel:critic", "--findings", ff_perf], env=one)
+ff_same_id = findings_file(d, [{"id": "HIGH-1", "severity": "CRITICAL", "category": "injection",
+                                "security": True, "title": "SQL built from request input"}], "sqli.json")
+rc2, out2, _ = rb(["round", "--state", state, "--phase", "3", "--gate", "post_implementation",
+                   "--reviewer", "conductor-kernel:ciso", "--findings", ff_same_id], env=one)
+s = state_of(state)["review_budget"]
+check(rc == 11 and rc2 == 20 and s["stopped"] and s["stopped"]["finding_ids"] == ["HIGH-1"]
+      and [(i["id"], i["severity"]) for i in s["open_items"]] == [("HIGH-1", "HIGH"), ("HIGH-1", "CRITICAL")],
+      "a critical finding reusing an open item's id after the cap stops the run and is recorded",
+      f"rc={rc} rc2={rc2} out={out2} {json.dumps(s['open_items'])}")
+rc3, out3, _ = rb(["round", "--state", state, "--phase", "3", "--gate", "other",
+                   "--reviewer", "conductor-kernel:critic", "--findings", ff_perf], env=one)
+check(rc3 == 20, "after a stop every gate answers STOP", f"rc={rc3} {out3}")
+
 # 1b. Approval passes; the implementation phase allows three rounds.
 d, state = project()
 empty = findings_file(d, [], "empty.json")
@@ -233,6 +254,14 @@ check(rc == 124 and elapsed < 1 + 3 + 3, f"CONDUCTOR_VALIDATION_BUDGET_SECONDS=1
 s = state_of(state)["review_budget"]
 check("REVIEW-BUDGET: STOP" in out and s["stopped"] and "MAJOR" in s["stopped"]["reason"],
       "MAJOR tier: a validation timeout stops the run with the reason", out + json.dumps(s["stopped"]))
+
+# 2b'. Tier CRITICAL (the kernel state schema allows it) stops on a validation timeout too.
+d, state = project(tier="CRITICAL")
+rc, out, _ = rb(["run", "--state", state, "--phase", "3", "--gate", "g", "--label", "gemini-validator",
+                 "--budget", "1", "--", "sleep", "300"])
+s = state_of(state)["review_budget"]
+check(rc == 124 and "REVIEW-BUDGET: STOP" in out and s["stopped"],
+      "CRITICAL tier: a validation timeout stops the run", out + json.dumps(s["stopped"]))
 
 # 2c. A validator that reports its own budget timeout is recorded the same way.
 d, state = project()

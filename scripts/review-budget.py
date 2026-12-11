@@ -36,8 +36,9 @@ Subcommands
           too. A timeout prints a VERDICT: ERROR block, records a cap hit, and exits 124. The
           command's own report of a budget timeout (a line "BUDGET: validation exceeded its
           wall-clock budget of N s", printed by agy-print.sh and gemini-review.sh) is recorded the
-          same way. Tier MAJOR stops the run on a validation timeout (an independent validation
-          must not disappear silently at the highest tier); lower tiers carry it forward.
+          same way. Tiers MAJOR and CRITICAL stop the run on a validation timeout (an independent
+          validation must not disappear silently at the highest tiers); lower tiers carry it
+          forward.
           That report is believed only together with a non-zero exit: a validator that exits 0
           gave a verdict, whatever its output says. If the runner itself gets SIGTERM, SIGINT or
           SIGHUP, it kills the validator's group, records the cap hit and exits 124 as well. Keep
@@ -103,8 +104,8 @@ ROUNDS_RANGE = (1, 20)
 BUDGET_RANGE = (1, 3600)
 KILL_GRACE_SECONDS = 3
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
-TIERS = ("TRIVIAL", "MINOR", "STANDARD", "MAJOR")
-STOP_TIERS_ON_VALIDATION_TIMEOUT = ("MAJOR",)
+TIERS = ("TRIVIAL", "MINOR", "STANDARD", "MAJOR", "CRITICAL")
+STOP_TIERS_ON_VALIDATION_TIMEOUT = ("MAJOR", "CRITICAL")
 PHASE_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$")
 BUDGET_LINE_RE = re.compile(r"^BUDGET: validation exceeded its wall-clock budget of [0-9]+ s$", re.M)
@@ -420,10 +421,14 @@ def cmd_round(a):
             gate["rounds_used"] = round_no
         findings = load_findings(a.findings, a.gate, round_no)
         if over_cap:
-            # The same unresolved finding reported again is already an open item.
-            known = {i.get("id") for i in rb["open_items"]
+            # The same unresolved finding reported again is already an open item. Ids come from
+            # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
+            # category, and a security-critical finding is never set aside as a re-report.
+            known = {(i.get("id"), i.get("severity"), i.get("category")) for i in rb["open_items"]
                      if i.get("phase") == a.phase and i.get("gate") == a.gate}
-            findings = [f for f in findings if f["id"] not in known]
+            findings = [f for f in findings
+                        if is_security_critical(f, cfg, a.reviewer)
+                        or (f["id"], f["severity"], f["category"]) not in known]
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
              "ids": [f["id"] for f in findings]}, **({"over_cap": True} if over_cap else {})))
