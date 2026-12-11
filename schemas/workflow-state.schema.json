@@ -329,6 +329,139 @@
       "type": ["object", "null"],
       "description": "Builder readback verification result. Null until builder reads back."
     },
+    "review_budget": {
+      "type": "object",
+      "description": "Review budget (conductor-kernel scripts/review-budget.py, the only writer). Round caps per review gate and wall-clock budgets per external validation: gates[] counts rounds per '<phase>:<gate>', open_items[] are blocking findings left when a cap was reached (carried into the final report), cap_hits[] is the audit record of every cap hit, stopped is set when a security-critical finding (or a MAJOR-tier validation timeout) stopped the run.",
+      "properties": {
+        "config": {
+          "type": "object",
+          "description": "Effective caps at the last write (from lib/budget-defaults.yaml and CONDUCTOR_REVIEW_* / CONDUCTOR_VALIDATION_BUDGET_SECONDS)."
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "phase",
+              "gate",
+              "rounds_used",
+              "status"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "string"
+              },
+              "rounds_used": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_rounds": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "status": {
+                "enum": [
+                  "open",
+                  "passed",
+                  "carried_forward",
+                  "stopped"
+                ]
+              },
+              "history": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "over_cap_attempts": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "open_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "severity",
+              "phase",
+              "gate",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "severity": {
+                "enum": [
+                  "CRITICAL",
+                  "HIGH",
+                  "MEDIUM",
+                  "LOW",
+                  "INFO"
+                ]
+              },
+              "phase": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "open",
+                  "blocks_run"
+                ]
+              }
+            }
+          }
+        },
+        "cap_hits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "at",
+              "kind",
+              "phase",
+              "gate",
+              "limit",
+              "action"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "review_rounds",
+                  "validation_time"
+                ]
+              },
+              "action": {
+                "enum": [
+                  "carry_forward",
+                  "stop"
+                ]
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "stopped": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
     "remediation_loops": {
       "oneOf": [
         { "type": "integer", "minimum": 0 },

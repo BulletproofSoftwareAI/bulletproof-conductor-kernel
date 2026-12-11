@@ -83,7 +83,7 @@ AGENT'S SELF-REPORTED OUTPUT:
 
 ### Step 2: Dispatch to Gemini
 
-Gemini is reached through the `agy` (Antigravity) CLI in print mode, ALWAYS via the kernel helper `scripts/agy-print.sh`. Do not call `agy` yourself and do not resolve it with `command -v agy`: in a shell where `agy` is an alias, so `command -v agy` returns the alias text (`alias agy='…'`), executing that fails, and the validation comes back empty (root cause of the 2026-10-05 empty-output failures). The helper runs under bash, resolves the real binary with `type -P`, passes `--print-timeout 9m --output-format text` and never `--dangerously-skip-permissions` (the prompt carries agent output, so agy's tools are never auto-approved; it leads the prompt with "Do not use any tools… Answer only from the text below", so put every piece of evidence — diffs, file excerpts, command output — INTO the prompt file, because Gemini cannot open files itself), strips only leading/trailing lines that agy itself prints (`[agy] …` and `root agent idle; waiting up to … for N background task(s)`; body lines are never touched), treats agy's print timeout (exit 0 with partial output) as ERROR, removes the Gemini/Google API-key variables from agy's environment (subscription only, never a metered key) and never returns an empty result: on any failure or timeout it prints a `VERDICT: ERROR` block and exits non-zero.
+Gemini is reached through the `agy` (Antigravity) CLI in print mode, ALWAYS via the kernel helper `scripts/agy-print.sh`. Do not call `agy` yourself and do not resolve it with `command -v agy`: in a shell where `agy` is an alias, so `command -v agy` returns the alias text (`alias agy='…'`), executing that fails, and the validation comes back empty (root cause of the 2026-10-05 empty-output failures). The helper runs under bash, resolves the real binary with `type -P`, passes `--print-timeout <budget - 10 s> --output-format text`, kills agy at the wall-clock budget (`CONDUCTOR_VALIDATION_BUDGET_SECONDS`, default 300 s), and never `--dangerously-skip-permissions` (the prompt carries agent output, so agy's tools are never auto-approved; it leads the prompt with "Do not use any tools… Answer only from the text below", so put every piece of evidence — diffs, file excerpts, command output — INTO the prompt file, because Gemini cannot open files itself), strips only leading/trailing lines that agy itself prints (`[agy] …` and `root agent idle; waiting up to … for N background task(s)`; body lines are never touched), treats agy's print timeout (exit 0 with partial output) as ERROR, removes the Gemini/Google API-key variables from agy's environment (subscription only, never a metered key) and never returns an empty result: on any failure or timeout it prints a `VERDICT: ERROR` block and exits non-zero.
 
 **2a. Create the prompt file** (Bash):
 
@@ -133,12 +133,21 @@ ISSUES:
 SUMMARY: [2-3 sentence assessment]
 ```
 
-**2c. Run the helper** (Bash). Set the Bash tool's `timeout` parameter to `600000`: an agy validation that reads files takes 100 s or more, and the Bash tool's default 2-minute limit would cut it off.
+**2c. Run the helper under the validation budget** (Bash, in the foreground, exactly as below: no `&`, no `wait`, no wrapper script of your own). Set the Bash tool's `timeout` parameter to `600000`. One validation is bounded by its wall-clock budget (`CONDUCTOR_VALIDATION_BUDGET_SECONDS`, default 300 s; see the kernel's `lib/budget-defaults.yaml`), and `scripts/review-budget.py run` ends it there, records the cap hit in `conductor-state.json`, and passes the helper's output through. Measured 2026-12-11: Gemini answered in 40-50 s, but a hand-made wrapper that ended in a bare `wait` held the Bash call for 595 s, so do not improvise one.
 
 ```bash
 PF="<path from 2a>"
+PROJECT_ROOT="<project_root from the input>"
+AGENT_SHORT="<agent_name from the input, the part after the last colon>"
 KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-if [ -f "$KERNEL/scripts/agy-print.sh" ]; then
+STATE="$PROJECT_ROOT/conductor-state.json"
+PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
+case "$PHASE" in ''|*[!0-9.]*) PHASE=0 ;; esac
+if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
+  python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
+    --gate "gemini-$AGENT_SHORT" --label gemini-validator -- bash "$KERNEL/scripts/agy-print.sh" "$PF"
+  echo "AGY_EXIT=$?"
+elif [ -f "$KERNEL/scripts/agy-print.sh" ]; then
   bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 else
   printf 'VERDICT: ERROR\nSUMMARY: agy-print.sh not found under %s\n' "$KERNEL"; echo "AGY_EXIT=3"
@@ -150,6 +159,7 @@ The helper's stdout is `VALIDATION_RESULT` (the raw Gemini response). Rules:
 
 - `AGY_EXIT=0`: stdout is Gemini's answer. Parse it in the next step.
 - `AGY_EXIT` 2 or 3: stdout is a `VERDICT: ERROR` block with the reason. Report `VERDICT: ERROR` with that reason. Never substitute your own judgement for Gemini's and never report PASS when Gemini did not answer.
+- `AGY_EXIT=124`, or any `BUDGET:` line: the validation hit its wall-clock budget. Report `VERDICT: ERROR` with the `SUMMARY:` reason, and copy the `REVIEW-BUDGET: CARRY_FORWARD` or `REVIEW-BUDGET: STOP` line into your report: the cap hit is already recorded, and the conductor acts on that line.
 - An empty tool result is itself an ERROR (the helper never prints nothing), never a PASS.
 
 ### Step 3: Parse Gemini Response
@@ -231,7 +241,7 @@ CURRENT FILE STATE:
 
 ### Step T2: Dispatch Targeted Gemini Validation
 
-Gemini is reached through the `agy` (Antigravity) CLI in print mode, ALWAYS via the kernel helper `scripts/agy-print.sh`. Do not call `agy` yourself and do not resolve it with `command -v agy`: in a shell where `agy` is an alias, so `command -v agy` returns the alias text (`alias agy='…'`), executing that fails, and the validation comes back empty (root cause of the 2026-10-05 empty-output failures). The helper runs under bash, resolves the real binary with `type -P`, passes `--print-timeout 9m --output-format text` and never `--dangerously-skip-permissions` (the prompt carries agent output, so agy's tools are never auto-approved; it leads the prompt with "Do not use any tools… Answer only from the text below", so put every piece of evidence — diffs, file excerpts, command output — INTO the prompt file, because Gemini cannot open files itself), strips only leading/trailing lines that agy itself prints (`[agy] …` and `root agent idle; waiting up to … for N background task(s)`; body lines are never touched), treats agy's print timeout (exit 0 with partial output) as ERROR, removes the Gemini/Google API-key variables from agy's environment (subscription only, never a metered key) and never returns an empty result: on any failure or timeout it prints a `VERDICT: ERROR` block and exits non-zero.
+Gemini is reached through the `agy` (Antigravity) CLI in print mode, ALWAYS via the kernel helper `scripts/agy-print.sh`. Do not call `agy` yourself and do not resolve it with `command -v agy`: in a shell where `agy` is an alias, so `command -v agy` returns the alias text (`alias agy='…'`), executing that fails, and the validation comes back empty (root cause of the 2026-10-05 empty-output failures). The helper runs under bash, resolves the real binary with `type -P`, passes `--print-timeout <budget - 10 s> --output-format text`, kills agy at the wall-clock budget (`CONDUCTOR_VALIDATION_BUDGET_SECONDS`, default 300 s), and never `--dangerously-skip-permissions` (the prompt carries agent output, so agy's tools are never auto-approved; it leads the prompt with "Do not use any tools… Answer only from the text below", so put every piece of evidence — diffs, file excerpts, command output — INTO the prompt file, because Gemini cannot open files itself), strips only leading/trailing lines that agy itself prints (`[agy] …` and `root agent idle; waiting up to … for N background task(s)`; body lines are never touched), treats agy's print timeout (exit 0 with partial output) as ERROR, removes the Gemini/Google API-key variables from agy's environment (subscription only, never a metered key) and never returns an empty result: on any failure or timeout it prints a `VERDICT: ERROR` block and exits non-zero.
 
 **T2a. Create the prompt file** (Bash):
 
@@ -260,12 +270,21 @@ VERDICT: [PASS if all resolved | FAIL if any unresolved or regressed]
 SUMMARY: [2-3 sentence assessment]
 ```
 
-**T2c. Run the helper** (Bash). Set the Bash tool's `timeout` parameter to `600000`: an agy validation that reads files takes 100 s or more, and the Bash tool's default 2-minute limit would cut it off.
+**T2c. Run the helper under the validation budget** (Bash, in the foreground, exactly as below: no `&`, no `wait`, no wrapper script of your own). Set the Bash tool's `timeout` parameter to `600000`. One validation is bounded by its wall-clock budget (`CONDUCTOR_VALIDATION_BUDGET_SECONDS`, default 300 s; see the kernel's `lib/budget-defaults.yaml`), and `scripts/review-budget.py run` ends it there, records the cap hit in `conductor-state.json`, and passes the helper's output through. Measured 2026-12-11: Gemini answered in 40-50 s, but a hand-made wrapper that ended in a bare `wait` held the Bash call for 595 s, so do not improvise one.
 
 ```bash
 PF="<path from T2a>"
+PROJECT_ROOT="<project_root from the input>"
+AGENT_SHORT="<agent_name from the input, the part after the last colon>"
 KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-if [ -f "$KERNEL/scripts/agy-print.sh" ]; then
+STATE="$PROJECT_ROOT/conductor-state.json"
+PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
+case "$PHASE" in ''|*[!0-9.]*) PHASE=0 ;; esac
+if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
+  python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
+    --gate "gemini-$AGENT_SHORT" --label gemini-validator -- bash "$KERNEL/scripts/agy-print.sh" "$PF"
+  echo "AGY_EXIT=$?"
+elif [ -f "$KERNEL/scripts/agy-print.sh" ]; then
   bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 else
   printf 'VERDICT: ERROR\nSUMMARY: agy-print.sh not found under %s\n' "$KERNEL"; echo "AGY_EXIT=3"
@@ -277,6 +296,7 @@ The helper's stdout is `TARGETED_RESULT` (the raw Gemini response). Rules:
 
 - `AGY_EXIT=0`: stdout is Gemini's answer. Parse it in the next step.
 - `AGY_EXIT` 2 or 3: stdout is a `VERDICT: ERROR` block with the reason. Report `VERDICT: ERROR` with that reason. Never substitute your own judgement for Gemini's and never report PASS when Gemini did not answer.
+- `AGY_EXIT=124`, or any `BUDGET:` line: the validation hit its wall-clock budget. Report `VERDICT: ERROR` with the `SUMMARY:` reason, and copy the `REVIEW-BUDGET: CARRY_FORWARD` or `REVIEW-BUDGET: STOP` line into your report: the cap hit is already recorded, and the conductor acts on that line.
 - An empty tool result is itself an ERROR (the helper never prints nothing), never a PASS.
 
 ### Step T3: Parse Targeted Response
@@ -339,6 +359,8 @@ Extract:
 | FAIL | Block — re-dispatch agent or escalate to user |
 | ERROR (TRIVIAL/MINOR) | Log error, proceed (Gemini unavailability is non-blocking at low tier) |
 | ERROR (STANDARD) | PAUSE — alert operator; require explicit `--gemini-unavailable-override` flag to proceed |
+| ERROR from the wall-clock budget (`REVIEW-BUDGET: CARRY_FORWARD`, TRIVIAL/MINOR/STANDARD) | Proceed. The timeout is already an open item in `review_budget.open_items` and goes into the final report; do not pause and do not re-run the validation in a loop |
+| ERROR from the wall-clock budget (`REVIEW-BUDGET: STOP`, MAJOR) | Stop the run with the `review_budget.stopped.reason`; the independent validation must not disappear silently at this tier |
 | ERROR (MAJOR/CRITICAL) | BLOCK — escalate to operator. An attacker who can DoS Gemini API (rate-limit exhaustion, network block) would otherwise silently remove the independent validation gate for high-tier workflows. Operator must explicitly resume after assessing Gemini availability. |
 
 The conductor decides the action — this agent only provides the verdict and evidence. The tier-aware ERROR behavior closes the adversarial review A-01 fail-open finding.

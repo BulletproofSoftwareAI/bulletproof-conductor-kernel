@@ -87,7 +87,7 @@ conductor-kernel/
 │   └── agent-interop/SKILL.md
 ├── lib/
 │   ├── dispatcher-core.md                # canonical orchestration prose (§9); the §4/§6 primitives live here as prose
-│   ├── budget-defaults.yaml              # specified per-dispatch budget defaults (read by no code)
+│   ├── budget-defaults.yaml              # per-dispatch budget defaults (read by no code); review_budget section read by scripts/review-budget.py
 │   ├── recovery-playbook.yaml            # minimal default recovery strategy table
 │   └── stream/                           # kernel.stream.* implementation scripts (§5) + STATE-PERSISTENCE.md
 ├── schemas/
@@ -104,6 +104,7 @@ conductor-kernel/
 │   ├── verify-agent-tools.sh             # exit-gate test (§13.5 / RC-12)
 │   ├── ci-dispatcher-diff.sh             # drift detector for §9 duplication (RC-16 hash gate); not run by CI
 │   ├── agy-print.sh                      # the only path to Gemini (agy CLI)
+│   ├── review-budget.py                  # review-round caps, validation wall-clock budget, open items
 │   ├── lib/paths.sh                      # shared path resolution (audit DB, fallback, state dir)
 │   └── …                                 # maintainer instruments, code-mode and skill-promotion tooling
 ├── hooks/
