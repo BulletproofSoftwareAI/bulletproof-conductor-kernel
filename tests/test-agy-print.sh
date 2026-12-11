@@ -161,10 +161,10 @@ if [ "$RC" -eq 2 ] && printf '%s' "$OUT" | grep -q 'CONDUCTOR_VALIDATION_BUDGET_
 #     helper needs, without timeout and gtimeout.
 NOTO="$T/no-timeout-bin"
 mkdir -p "$NOTO"
-for tool in env bash sh wc tr mktemp rm cat awk grep tail cut sleep chmod mkdir head sed pkill ps; do
+for tool in env bash sh wc tr mktemp rm cat awk grep tail cut sleep chmod mkdir head sed ps; do
     p="$(command -v "$tool" 2>/dev/null)" && ln -sf "$p" "$NOTO/$tool"
 done
-make_fake hang3 'sleep 30'
+make_fake hang3 'sleep 30 & echo "$!" >"'"$T"'/hang3-child.pid"; sleep 30'
 START=$SECONDS
 OUT="$(env -u AGY_OUTER_TIMEOUT -u AGY_PRINT_TIMEOUT PATH="$NOTO" CONDUCTOR_VALIDATION_BUDGET_SECONDS=2 AGY_BIN="$T/hang3" "$(command -v bash)" "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
 TOOK=$((SECONDS - START))
@@ -172,6 +172,15 @@ if [ ! -e "$NOTO/timeout" ] && [ ! -e "$NOTO/gtimeout" ] && [ "$RC" -eq 3 ] && [
     ok "no timeout binary: the watchdog ends a hung agy at the budget (${TOOK}s)"
 else
     bad "watchdog without timeout(1)" "rc=$RC took=${TOOK}s out=$OUT"
+fi
+# ... and, with no pkill on PATH either, its background child as well.
+sleep 1
+CHILD="$(cat "$T/hang3-child.pid" 2>/dev/null)"
+if [ ! -e "$NOTO/pkill" ] && [ -n "$CHILD" ] && ! kill -0 "$CHILD" 2>/dev/null; then
+    ok "no timeout binary, no pkill: the watchdog kills the hung agy's child too"
+else
+    bad "watchdog child kill" "child=$CHILD still alive or pkill on PATH"
+    [ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
 fi
 make_fake quick 'printf "VERDICT: PASS\n"'
 OUT="$(env -u AGY_OUTER_TIMEOUT PATH="$NOTO" AGY_BIN="$T/quick" "$(command -v bash)" "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
