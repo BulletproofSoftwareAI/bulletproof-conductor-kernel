@@ -360,7 +360,7 @@ Extract:
 | ERROR (TRIVIAL/MINOR) | Log error, proceed (Gemini unavailability is non-blocking at low tier) |
 | ERROR (STANDARD) | PAUSE — alert operator; require explicit `--gemini-unavailable-override` flag to proceed |
 | ERROR from the wall-clock budget (`REVIEW-BUDGET: CARRY_FORWARD`, TRIVIAL/MINOR/STANDARD) | Proceed. The timeout is already an open item in `review_budget.open_items` and goes into the final report; do not pause and do not re-run the validation in a loop |
-| ERROR from the wall-clock budget (`REVIEW-BUDGET: STOP`, MAJOR) | Stop the run with the `review_budget.stopped.reason`; the independent validation must not disappear silently at this tier |
+| ERROR from the wall-clock budget (`REVIEW-BUDGET: STOP`, MAJOR/CRITICAL) | Stop the run with the `review_budget.stopped.reason`; the independent validation must not disappear silently at this tier |
 | ERROR (MAJOR/CRITICAL) | BLOCK — escalate to operator. An attacker who can DoS Gemini API (rate-limit exhaustion, network block) would otherwise silently remove the independent validation gate for high-tier workflows. Operator must explicitly resume after assessing Gemini availability. |
 
 The conductor decides the action — this agent only provides the verdict and evidence. The tier-aware ERROR behavior closes the adversarial review A-01 fail-open finding.
