@@ -2,6 +2,14 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Added
+
+- **Unattended runs: every kernel ask point has a documented behaviour.** `lib/unattended-ask-points.json` lists each place in the agents, the canonical dispatcher block, the skills and the playbooks that asks, confirms with, escalates to or waits for a person. Each one says what happens when nobody can answer: a documented default, or a hard stop with a reason for risky actions only. See `docs/UNATTENDED.md`; the dev-domain conductor detects the mode (conductor-dev `scripts/run-mode.sh`).
+  - `tests/test-unattended-ask-points.py`, byte-identical in conductor-dev, fails CI on any ask point the table does not classify.
+  - The research agent no longer asks in an unattended run (its dispatch prompt starts with `RUN_MODE: unattended`). It sets the scope from the description and PRD, skips the company-profile questions, and writes a missing Section 3.6 from the BRD's own objectives, users and constraints, marked as derived and needing sign-off.
+
 ## 0.2.13 — 2026-12-10
 
 ### Docs

@@ -98,6 +98,16 @@ When you encounter ambiguous requests, proactively clarify the research scope be
 
 Your goal is not just to retrieve information, but to transform it into clear, actionable intelligence that directly addresses the user's needs.
 
+### Unattended runs
+
+When your dispatch prompt starts with `RUN_MODE: unattended`, nobody can answer a question, so do not ask one. Wherever this file says to clarify, ask or prompt the user:
+- set the research scope from the project description and any PRD you were given, and state the scope you chose at the top of your output;
+- skip the company-profile questions and use the General profile plus whatever context the description and PRD give;
+- for a BRD whose stakeholder gave no explicit intent, write Section 3.6 from the document's own objectives, users or personas, and constraints. Put this line directly under the 3.6 heading: `> Derived in an unattended run from sections <list>; needs human sign-off.`;
+- list every assumption you made in an **Assumptions** section of your output.
+
+The table of these ask points is `lib/unattended-ask-points.json` (`docs/UNATTENDED.md`).
+
 ---
 
 ## Product Management CoPilot Mode
