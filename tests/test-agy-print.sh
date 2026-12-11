@@ -45,7 +45,8 @@ printf 'Reply with: VERDICT: PASS\n' >"$T/prompt.txt"
 make_fake ok 'printf "%s\n" "$@" >"'"$T"'/args.txt"; printf "VERDICT: PASS\nSUMMARY: fine\n"'
 run "$T/ok" "$T/prompt.txt"
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q '^VERDICT: PASS$'; then ok "answer passes through (exit 0)"; else bad "answer passes through" "rc=$RC out=$OUT"; fi
-for flag in --print-timeout 9m --output-format text -p; do
+# Default budget 300 s: agy gets a print timeout 10 s under it.
+for flag in --print-timeout 290s --output-format text -p; do
     if grep -qx -- "$flag" "$T/args.txt"; then ok "passes $flag"; else bad "passes $flag" "$(tr '\n' ' ' <"$T/args.txt")"; fi
 done
 # No yolo: the prompt carries
@@ -130,6 +131,60 @@ if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; th
 else
     ok "outer timeout (skipped: no timeout/gtimeout on this host)"
 fi
+
+# 7b. The validation budget (CONDUCTOR_VALIDATION_BUDGET_SECONDS) is the
+#     default outer limit: a hung agy ends at the budget, and the output
+#     carries the budget line review-budget.py records as a cap hit.
+make_fake hang2 'exec sleep 30'
+START=$SECONDS
+OUT="$(env -u AGY_OUTER_TIMEOUT -u AGY_PRINT_TIMEOUT CONDUCTOR_VALIDATION_BUDGET_SECONDS=2 AGY_BIN="$T/hang2" bash "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+TOOK=$((SECONDS - START))
+if [ "$RC" -eq 3 ] && [ "$TOOK" -le 6 ] && printf '%s' "$OUT" | grep -qx 'BUDGET: validation exceeded its wall-clock budget of 2 s'; then
+    ok "hung agy ends at the 2 s validation budget (${TOOK}s) with the budget line"
+else
+    bad "validation budget ends a hung agy" "rc=$RC took=${TOOK}s out=$OUT"
+fi
+
+# 7c. The print timeout follows the budget: budget - 10 s above 20 s, else the budget.
+make_fake args2 'printf "%s\n" "$@" >"'"$T"'/args2.txt"; printf "VERDICT: PASS\n"'
+env -u AGY_PRINT_TIMEOUT CONDUCTOR_VALIDATION_BUDGET_SECONDS=60 AGY_BIN="$T/args2" bash "$HELPER" "$T/prompt.txt" >/dev/null 2>&1
+if grep -qx -- '50s' "$T/args2.txt"; then ok "budget 60 s -> --print-timeout 50s"; else bad "budget 60 -> print timeout 50s" "$(tr '\n' ' ' <"$T/args2.txt" | cut -c1-200)"; fi
+env -u AGY_PRINT_TIMEOUT CONDUCTOR_VALIDATION_BUDGET_SECONDS=15 AGY_BIN="$T/args2" bash "$HELPER" "$T/prompt.txt" >/dev/null 2>&1
+if grep -qx -- '15s' "$T/args2.txt"; then ok "budget 15 s -> --print-timeout 15s"; else bad "budget 15 -> print timeout 15s" "$(tr '\n' ' ' <"$T/args2.txt" | cut -c1-200)"; fi
+
+# 7d. An invalid budget is an error before agy runs, never a silent default.
+OUT="$(CONDUCTOR_VALIDATION_BUDGET_SECONDS=soon AGY_BIN="$T/args2" bash "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+if [ "$RC" -eq 2 ] && printf '%s' "$OUT" | grep -q 'CONDUCTOR_VALIDATION_BUDGET_SECONDS'; then ok "invalid budget -> exit 2 naming the variable"; else bad "invalid budget" "rc=$RC out=$OUT"; fi
+
+# 7e. Without timeout/gtimeout (a stock macOS) the budget still holds: the
+#     helper's own watchdog ends a hung agy. PATH is narrowed to the tools the
+#     helper needs, without timeout and gtimeout.
+NOTO="$T/no-timeout-bin"
+mkdir -p "$NOTO"
+for tool in env bash sh wc tr mktemp rm cat awk grep tail cut sleep chmod mkdir head sed ps; do
+    p="$(command -v "$tool" 2>/dev/null)" && ln -sf "$p" "$NOTO/$tool"
+done
+make_fake hang3 'sleep 30 & echo "$!" >"'"$T"'/hang3-child.pid"; sleep 30'
+START=$SECONDS
+OUT="$(env -u AGY_OUTER_TIMEOUT -u AGY_PRINT_TIMEOUT PATH="$NOTO" CONDUCTOR_VALIDATION_BUDGET_SECONDS=2 AGY_BIN="$T/hang3" "$(command -v bash)" "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+TOOK=$((SECONDS - START))
+if [ ! -e "$NOTO/timeout" ] && [ ! -e "$NOTO/gtimeout" ] && [ "$RC" -eq 3 ] && [ "$TOOK" -le 8 ] && printf '%s' "$OUT" | grep -q 'outer timeout' && printf '%s' "$OUT" | grep -qx 'BUDGET: validation exceeded its wall-clock budget of 2 s'; then
+    ok "no timeout binary: the watchdog ends a hung agy at the budget (${TOOK}s)"
+else
+    bad "watchdog without timeout(1)" "rc=$RC took=${TOOK}s out=$OUT"
+fi
+# ... and, with no pkill on PATH either, its background child as well.
+sleep 1
+CHILD="$(cat "$T/hang3-child.pid" 2>/dev/null)"
+if [ ! -e "$NOTO/pkill" ] && [ -n "$CHILD" ] && ! kill -0 "$CHILD" 2>/dev/null; then
+    ok "no timeout binary, no pkill: the watchdog kills the hung agy's child too"
+else
+    bad "watchdog child kill" "child=$CHILD still alive or pkill on PATH"
+    [ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
+fi
+make_fake quick 'printf "VERDICT: PASS\n"'
+OUT="$(env -u AGY_OUTER_TIMEOUT PATH="$NOTO" AGY_BIN="$T/quick" "$(command -v bash)" "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qx 'VERDICT: PASS'; then ok "no timeout binary: a quick answer passes through"; else bad "watchdog path, quick answer" "rc=$RC out=$OUT"; fi
 
 # 8. Metered API keys never reach agy. Variable names are assembled so this
 #    file contains no literal credential-variable assignment.

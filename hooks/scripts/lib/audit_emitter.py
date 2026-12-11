@@ -37,6 +37,7 @@ The trusted file's "audit_sink" and the state file's use the same key names
             "nhi_terminate",
             "handoff",
             "gemini_validation",
+            "review_cap_hit",
             "prohibited_behavior",
             "recovery_attempt",
             "recovery_success",
@@ -95,6 +96,8 @@ SEVERITY_BY_EVENT = {
     "kill_switch":          "critical",
     "escalation":           "error",
     "gate_block":           "error",
+    "review_cap_stop":      "error",
+    "review_cap_hit":       "warning",
     "recovery_exhausted":   "error",
     "cost_threshold":       "warning",
     "gate_cold_start":      "warning",
@@ -240,6 +243,28 @@ def detect_events(prior, current):
                         "completion_pct": v.get("completion_pct"),
                         "issues_count": len(v.get("issues") or [])},
         })
+
+    # Review budget cap hits (scripts/review-budget.py): a review gate ran out of
+    # rounds or an external validation ran out of time. Each one either carried
+    # open findings forward or stopped the run; both are recorded.
+    prior_hits = safe_get(prior, "review_budget", "cap_hits") or []
+    curr_hits = safe_get(current, "review_budget", "cap_hits") or []
+    if isinstance(prior_hits, list) and isinstance(curr_hits, list):
+        for h in list_diff(prior_hits, curr_hits):
+            if not isinstance(h, dict):
+                continue
+            events.append({
+                "event_type": "review_cap_stop" if h.get("action") == "stop" else "review_cap_hit",
+                "payload": {"project": project,
+                            "kind": h.get("kind"),
+                            "phase": h.get("phase"),
+                            "gate": h.get("gate"),
+                            "limit": h.get("limit"),
+                            "used": h.get("used"),
+                            "action": h.get("action"),
+                            "finding_ids": h.get("finding_ids"),
+                            "reason": h.get("reason")},
+            })
 
     # Failed tasks (any new failed task is an escalation event)
     new_failures = list_diff(prior.get("failed_tasks"), current.get("failed_tasks"))
@@ -2062,7 +2087,11 @@ def main():
         allowed = set(sink.get("events_to_emit") or [])
         events = [e for e in detect_events(prior, current) if e["event_type"] in allowed
                   # Treat gemini_validation_fail as gemini_validation for filter purposes too
-                  or (e["event_type"] == "gemini_validation_fail" and "gemini_validation" in allowed)]
+                  or (e["event_type"] == "gemini_validation_fail" and "gemini_validation" in allowed)
+                  # A review cap stop is one kind of review cap hit; an operator who audits
+                  # gate decisions also gets the cap hits that decided a gate.
+                  or (e["event_type"] in ("review_cap_hit", "review_cap_stop")
+                      and allowed & {"review_cap_hit", "gate_decision"})]
         sid, host = _session_id(current), socket.gethostname()
         # The snapshot's tag (the counter or held-state id it was taken at) is part
         # of the basis: a state that recurs byte for byte later still gets new
