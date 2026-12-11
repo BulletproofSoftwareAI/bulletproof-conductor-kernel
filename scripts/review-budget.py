@@ -36,6 +36,11 @@ Subcommands
           wall-clock budget of N s", printed by agy-print.sh and gemini-review.sh) is recorded the
           same way. Tier MAJOR stops the run on a validation timeout (an independent validation
           must not disappear silently at the highest tier); lower tiers carry it forward.
+          That report is believed only together with a non-zero exit: a validator that exits 0
+          gave a verdict, whatever its output says. If the runner itself gets SIGTERM, SIGINT or
+          SIGHUP, it kills the validator's group, records the cap hit and exits 124 as well. Keep
+          the budget below any limit the caller puts on the runner (Claude Code's Bash tool stops
+          a foreground command after at most 600 s; the 300 s default fits inside it).
 
   report  Print the open items, cap hits and stop reason for the final report.
             review-budget.py report --state conductor-state.json [--format md|json]
@@ -107,6 +112,18 @@ EXIT = {"PASS": 0, "REVISE": 10, "CARRY_FORWARD": 11, "STOP": 20}
 
 class UsageError(Exception):
     pass
+
+
+class Interrupted(Exception):
+    """The runner itself was told to stop (SIGTERM, SIGINT or SIGHUP) while a validation ran."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _raise_interrupted(signum, _frame):
+    raise Interrupted(signum)
 
 
 def now():
@@ -393,8 +410,9 @@ def cmd_round(a):
         round_no = int(gate.get("rounds_used") or 0) + 1
         findings = load_findings(a.findings, a.gate, round_no)
         gate["rounds_used"] = round_no
-        gate["history"].append({"round": round_no, "at": now(), "reviewer": a.reviewer,
-                                "blocking": len(findings), "ids": [f["id"] for f in findings]})
+        gate.setdefault("history", []).append({"round": round_no, "at": now(), "reviewer": a.reviewer,
+                                                "blocking": len(findings),
+                                                "ids": [f["id"] for f in findings]})
 
         if not findings:
             gate["status"] = "passed"
@@ -483,8 +501,25 @@ def _signal_all(pgid, pids, sig):
             pass
 
 
+def _stop_group(proc):
+    """SIGTERM, then SIGKILL after a grace, to proc's process group and every descendant."""
+    pids = _descendants(proc.pid)
+    _signal_all(proc.pid, [proc.pid] + pids, signal.SIGTERM)
+    try:
+        proc.wait(timeout=KILL_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    _signal_all(proc.pid, [proc.pid] + pids + _descendants(proc.pid), signal.SIGKILL)
+    proc.wait()
+
+
 def run_with_budget(cmd, budget, env):
-    """Run cmd for at most `budget` seconds. Returns (rc, timed_out, elapsed, stdout, stderr)."""
+    """Run cmd for at most `budget` seconds.
+
+    Returns (rc, timed_out, elapsed, stdout, stderr, interrupted_by). If the runner itself gets
+    SIGTERM, SIGINT or SIGHUP (its caller gave up first), the validator's group is killed the same
+    way and interrupted_by is the signal number, so the caller can still record the cap hit.
+    """
     with tempfile.TemporaryDirectory(prefix="review-budget-run.") as work:
         out_p, err_p = os.path.join(work, "stdout"), os.path.join(work, "stderr")
         with open(out_p, "wb") as out, open(err_p, "wb") as err:
@@ -495,19 +530,25 @@ def run_with_budget(cmd, budget, env):
             except OSError as e:
                 raise UsageError(f"cannot start validator {cmd[0]!r}: {e}")
         timed_out = False
+        interrupted_by = None
+        watched = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        previous = {s: signal.signal(s, _raise_interrupted) for s in watched}
         try:
-            rc = proc.wait(timeout=budget)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            pids = _descendants(proc.pid)
-            _signal_all(proc.pid, [proc.pid] + pids, signal.SIGTERM)
             try:
-                proc.wait(timeout=KILL_GRACE_SECONDS)
+                rc = proc.wait(timeout=budget)
             except subprocess.TimeoutExpired:
-                pass
-            _signal_all(proc.pid, [proc.pid] + pids + _descendants(proc.pid), signal.SIGKILL)
-            proc.wait()
-            rc = 124
+                timed_out = True
+            except Interrupted as e:
+                timed_out, interrupted_by = True, e.signum
+            if timed_out:
+                # A second signal during the cleanup must not leave the group running.
+                for s in watched:
+                    signal.signal(s, signal.SIG_IGN)
+                _stop_group(proc)
+                rc = 124
+        finally:
+            for s, h in previous.items():
+                signal.signal(s, h)
         elapsed = time.monotonic() - start
         # A child the validator left behind (same process group) must not outlive it.
         _signal_all(proc.pid, [], signal.SIGTERM)
@@ -516,7 +557,7 @@ def run_with_budget(cmd, budget, env):
             stdout = f.read().decode("utf-8", "replace")
         with open(err_p, "rb") as f:
             stderr = f.read().decode("utf-8", "replace")
-    return rc, timed_out, elapsed, stdout, stderr
+    return rc, timed_out, elapsed, stdout, stderr, interrupted_by
 
 
 def cmd_run(a):
@@ -534,14 +575,23 @@ def cmd_run(a):
     # The helpers (agy-print.sh, gemini-review.sh) read the same variable, so their own timeouts
     # line up with this one.
     env["CONDUCTOR_VALIDATION_BUDGET_SECONDS"] = str(budget)
-    rc, timed_out, elapsed, stdout, stderr = run_with_budget(cmd, budget, env)
+    rc, timed_out, elapsed, stdout, stderr, interrupted_by = run_with_budget(cmd, budget, env)
     sys.stdout.write(stdout)
     if stdout and not stdout.endswith("\n"):
         sys.stdout.write("\n")
     sys.stderr.write(stderr)
-    self_reported = bool(BUDGET_LINE_RE.search(stdout))
+    # A helper that hit its own (inner) timeout exits non-zero and says so on a BUDGET: line.
+    # The line is only believed together with a failing exit: a validator that exits 0 has
+    # given a verdict, and text in its output (which can echo model output) must not be able
+    # to turn that verdict into a timeout.
+    self_reported = rc != 0 and bool(BUDGET_LINE_RE.search(stdout))
     if not (timed_out or self_reported):
         return rc
+    return record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by)
+
+
+def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None):
+    """Record one validation timeout as an open item and a cap hit; return 124."""
 
     fd = _lock(a.state)
     try:
@@ -549,10 +599,18 @@ def cmd_run(a):
         rb = budget_block(state, cfg)
         tier = (a.tier or state.get("tier") or "").upper()
         stop = tier in STOP_TIERS_ON_VALIDATION_TIMEOUT
-        how = "killed at" if timed_out else "reported by the validator at"
-        reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} exceeded its "
-                  f"wall-clock budget of {budget} s ({how} {elapsed:.0f} s); no independent verdict")
-        item = {"id": f"VALIDATION-TIMEOUT-{a.label}-{a.phase}-{a.gate}"[:120], "severity": "MEDIUM",
+        if interrupted_by is not None:
+            reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} was stopped by "
+                      f"signal {interrupted_by} to the runner after {elapsed:.0f} s, before its "
+                      f"wall-clock budget of {budget} s; no independent verdict")
+        else:
+            how = "killed at" if timed_out else "reported by the validator at"
+            reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} exceeded its "
+                      f"wall-clock budget of {budget} s ({how} {elapsed:.0f} s); "
+                      f"no independent verdict")
+        seq = 1 + sum(1 for h in rb["cap_hits"] if h.get("kind") == "validation_time")
+        item = {"id": f"VALIDATION-TIMEOUT-{a.label}-{a.phase}-{a.gate}"[:112] + f"-{seq}",
+                "severity": "MEDIUM",
                 "category": "validation", "title": reason, "source": a.label, "security": False,
                 "phase": a.phase, "gate": a.gate, "recorded_at": now(),
                 "status": "blocks_run" if stop else "open"}
@@ -560,7 +618,9 @@ def cmd_run(a):
         rb["cap_hits"].append({"at": now(), "kind": "validation_time", "phase": a.phase,
                                "gate": a.gate, "reviewer": a.label, "limit": budget,
                                "used": round(elapsed, 1), "action": "stop" if stop else "carry_forward",
-                               "finding_ids": [item["id"]], "reason": reason})
+                               "finding_ids": [item["id"]], "reason": reason,
+                               **({"interrupted_by_signal": interrupted_by}
+                                  if interrupted_by is not None else {})})
         if stop and not rb["stopped"]:
             rb["stopped"] = {"at": now(), "phase": a.phase, "gate": a.gate,
                              "reason": f"{reason}; tier {tier} requires an independent validation",
@@ -575,7 +635,8 @@ def cmd_run(a):
         print(f"SUMMARY: {reason}")
         print(f"BUDGET: validation exceeded its wall-clock budget of {budget} s")
     print(f"REVIEW-BUDGET: {'STOP' if stop else 'CARRY_FORWARD'}")
-    return 124 if timed_out else (rc if rc else 3)
+    sys.stdout.flush()
+    return 124
 
 
 # ---------------------------------------------------------------- report / config

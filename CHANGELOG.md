@@ -12,7 +12,9 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   records one review round of one gate and answers PASS, REVISE, CARRY_FORWARD (cap reached: the
   blocking findings become open items for the final report and the phase continues) or STOP (cap
   reached with a security-critical finding, or the run was already stopped); `run` runs a
-  validator in its own process group under a wall-clock budget and records a timeout; `report`
+  validator in its own process group under a wall-clock budget and records a timeout (also when
+  the runner itself is signalled; a helper's own `BUDGET:` line counts only with a non-zero
+  exit, so text in an answer cannot fake a timeout); `report`
   prints the open items. Defaults live in the new `review_budget` section of
   `lib/budget-defaults.yaml` (2 rounds per gate, 3 in phases 3-4, 300 s per validation) and are
   overridden by `CONDUCTOR_REVIEW_MAX_ROUNDS`, `CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>` and
