@@ -102,6 +102,10 @@ jobs:
         run: python3 tests/test-code-mode-dispatch.py
       - name: Memory tools are granted under both registration names (claude-memory, bulletproof-memory)
         run: python3 tests/test-memory-tool-prefixes.py
+      - name: Every memory tool reference names a tool in the pinned bulletproof-memory manifest
+        run: python3 tests/test-memory-mcp-manifest.py
+      - name: The audit-event v1 schema is the one events/v1 embeds (pinned bulletproof-event-router copy)
+        run: python3 tests/test-events-v1-audit-event.py
       - name: Governance audit DB is found where governance-plugin writes it
         run: bash tests/test-audit-db-path.sh
       - name: The skill-mining Qdrant key file default resolves under $HOME, not a literal ~/ path

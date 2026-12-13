@@ -1,0 +1,9 @@
+{
+  "file": "events-v1.schema.json",
+  "sha256": "8ddd2cb337d53ee2822d6734723ed58522f52d021e3b8287a09523bda4142134",
+  "source": {
+    "repo": "BulletproofSoftwareAI/bulletproof-event-router",
+    "path": "contracts/events-v1.schema.json",
+    "commit": "b3bd0419c27ffb6fdd54a89863fae31870ce2181"
+  }
+}
