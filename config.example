@@ -37,6 +37,14 @@
 # export CONDUCTOR_DOC_SYNC_HOOK="$HOME/bin/publish-doc"     # compliance-overview
 # export CONDUCTOR_NOTIFY_HOOK="$HOME/bin/notify-me"         # retrospective
 
+# --- Review budget (scripts/review-budget.py; defaults in lib/budget-defaults.yaml) ---
+# Review rounds per review gate, every phase (default 2; 3 in phases 3, 3.5, 4):
+# export CONDUCTOR_REVIEW_MAX_ROUNDS=2
+# One phase only ("." becomes "_"):
+# export CONDUCTOR_REVIEW_MAX_ROUNDS_P3=3
+# Wall-clock budget of one external (agy/Gemini) validation, seconds (default 300):
+# export CONDUCTOR_VALIDATION_BUDGET_SECONDS=300
+
 # --- Maintainer instruments only (cross-repo consistency checks) ---------------
 # Override a root declared in scripts/copies-manifest.json:
 # export CONDUCTOR_DEV_ROOT="$HOME/src/conductor-dev"

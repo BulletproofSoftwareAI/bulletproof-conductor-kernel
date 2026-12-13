@@ -60,6 +60,8 @@ jobs:
         run: tests/test-version-sync.sh
       - name: agy-print helper
         run: tests/test-agy-print.sh
+      - name: Review rounds are capped and external validations are time-boxed
+        run: python3 tests/test-review-budget.py
       - name: Skill-promote numbered headings
         run: tests/test-skill-promote-headings.sh
       - name: Skill-promote prompt through a same-user pseudo-terminal (known limit, asserted as it is; W4-8 replaces the prompt)

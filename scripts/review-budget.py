@@ -1,0 +1,1240 @@
+#!/usr/bin/env python3
+"""review-budget.py - round caps for review loops and wall-clock budgets for external validations.
+
+A conductor review loop is: an agent produces a deliverable, a reviewer (critic, CISO, QA review,
+Gemini validator ...) reviews it, the agent fixes the blocking findings, the reviewer reviews
+again. Nothing used to bound that loop, and nothing bounded how long one external validation
+could take. This script is the bound. The conductor calls it; it decides, records the decision in
+conductor-state.json, and the decision is the same every time for the same inputs.
+
+Subcommands
+
+  round   Record one review round of one gate and say what happens next.
+            review-budget.py round --state conductor-state.json --phase 2 --gate post_architect \\
+                --reviewer conductor-kernel:critic --findings blocking.json
+          The findings file is a JSON list (or {"findings": [...], "resolved": [...]}) of the
+          BLOCKING findings of this round: objects with any of id, severity, category, title,
+          source, security. An empty list means the reviewer found nothing blocking.
+          Severity: the key is matched case-insensitively ("Severity", "SEVERITY"); the value is
+          stripped of whitespace (newlines included) and case-folded, and the aliases CRIT, MED
+          and INFORMATIONAL are accepted. A missing or unrecognised severity counts as CRITICAL
+          (fail-safe: a blocker of unknown weight must not slip under the stop bar); the value
+          as reported is kept as severity_raw for the report. A finding marked "blocking": false
+          is left out unless its severity is a stop severity: a CRITICAL is always blocking.
+          Every key (severity, blocking, security, id, category, findings, resolved ...) is read
+          case-insensitively: "Security": true and "Category": "security" count. A key given
+          more than once in one object, at any depth, exactly or as a case variant ("severity"
+          and "Severity"), makes the whole file invalid (JSON allows duplicates and a plain
+          parser keeps the last, so a crafted file could hide a CRITICAL): exit 2, a stderr line
+          naming the key and where it is, nothing recorded. So does a string that is not valid
+          Unicode (a lone surrogate such as \\ud800). An exit 2 consumes no round and changes
+          no state; the same file is refused again on every call, so it can neither burn rounds
+          nor stand in for a review: the caller must fix the file (or the reviewer) and call
+          again, never proceed as if the round had been recorded. An already-recorded STOP is
+          still returned first.
+          A finding's identity is the SHA-256 of its full id (id_key in the state); the id shown
+          in reports is the id as given, or for an id longer than 120 characters its first 103
+          characters, "#" and 16 hex digits of that SHA-256. "resolved" matches full ids only,
+          so no id (a crafted 120-character one included) can resolve a different finding.
+          Resolution: a finding stays open until a later round of the same gate lists its id
+          under "resolved". A stop-level finding (below) from an earlier round of the gate that
+          is neither reported again nor listed under "resolved" is still open: it counts in this
+          round as if reported again, so a reviewer that reports only new issues cannot make it
+          disappear, and the gate cannot PASS while it is open.
+          First stdout line, and exit status:
+            REVIEW-BUDGET: PASS           0   no blocking finding; the gate closes
+            REVIEW-BUDGET: REVISE        10   blocking findings, rounds left: fix and review again
+            REVIEW-BUDGET: CARRY_FORWARD 11   cap reached; findings recorded as open items that
+                                              go into the final report; the phase continues
+            REVIEW-BUDGET: STOP          20   cap reached with a stop-level finding: any CRITICAL
+                                              finding, or a security-critical one (or the run was
+                                              already stopped): the run stops, reason given
+          Rule D1: at the round cap, ANY open CRITICAL finding stops the run.
+          A gate that has reached its cap never returns REVISE again. A later review of a
+          carried-forward gate still has its findings read: new ones become open items (another
+          cap hit), and a new stop-level one stops the run.
+
+  run     Run one external validation under its wall-clock budget.
+            review-budget.py run --state conductor-state.json --phase 2 --gate post_architect \\
+                --label gemini:conductor-architect -- bash <kernel>/scripts/agy-print.sh prompt.txt
+          The command runs in its own process group with stdin closed and its output in files
+          (never a pipe a leftover child could hold open). Its stdout and stderr are passed on.
+          Its environment carries a per-run marker, REVIEW_BUDGET_RUN_ID, which its descendants
+          inherit. At the budget the whole group, every descendant found through ps, and every
+          process carrying the marker (a descendant that left the group with setsid, or was
+          orphaned, still has it) get SIGTERM, then SIGKILL after a short grace. After a normal
+          exit the same sweep removes what the validator left behind. Not found: a descendant
+          that both left the group and cleared its environment, or, on macOS, a protected system
+          binary that left the group (ps cannot read its environment; Linux reads
+          /proc/<pid>/environ). A timeout prints a VERDICT: ERROR block, records a cap hit, and
+          exits 124. The
+          command's own report of a budget timeout (a line "BUDGET: validation exceeded its
+          wall-clock budget of N s", printed by agy-print.sh and gemini-review.sh) is recorded the
+          same way. Tiers MAJOR and CRITICAL stop the run on a validation timeout (an independent
+          validation must not disappear silently at the highest tiers); lower tiers carry it
+          forward. The tier is --tier, else the state's "tier", stripped and case-folded; a state
+          tier that is not a string or not a known tier counts as CRITICAL (fail-safe), and no
+          tier at all as a lower tier.
+          That report is believed only together with a non-zero exit: a validator that exits 0
+          gave a verdict, whatever its output says. If the runner itself gets SIGTERM, SIGINT or
+          SIGHUP, it kills the validator's group, records the cap hit and exits 124 as well. Keep
+          the budget below any limit the caller puts on the runner (Claude Code's Bash tool stops
+          a foreground command after at most 600 s; the 300 s default fits inside it).
+
+  report  Print the open items, cap hits and stop reason for the final report.
+            review-budget.py report --state conductor-state.json [--format md|json]
+
+  config  Print the effective caps and where each value came from.
+
+Configuration (no new mechanism: the kernel's lib/budget-defaults.yaml holds the defaults, and
+environment variables - set in the "env" block of a Claude Code settings.json, like every other
+CONDUCTOR_* setting - override them):
+
+  CONDUCTOR_REVIEW_MAX_ROUNDS           review rounds per gate, every phase (1-20)
+  CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>  the same for one phase; "." in the phase becomes "_"
+                                        (CONDUCTOR_REVIEW_MAX_ROUNDS_P3, ..._P2_5)
+  CONDUCTOR_VALIDATION_BUDGET_SECONDS   wall-clock budget of one external validation (1-3600)
+
+Precedence for a phase: per-phase env, then global env, then the per-phase file value, then the
+file's global value. An invalid value is an error (exit 2), never silently replaced by a default.
+
+Audit trail: every decision lands in conductor-state.json under "review_budget" (gates, open_items,
+cap_hits, stopped). Every cap hit is appended to review_budget.cap_hits, which the kernel's
+audit_emitter.py turns into review_cap_hit / review_cap_stop events; the emitter is run right
+after each write so an enabled audit sink receives the event at once.
+
+Exit status contract (what the conductor acts on):
+
+  round   0 PASS, 10 REVISE, 11 CARRY_FORWARD, 20 STOP: decided and recorded in the state file.
+          20 also when the decision is STOP but the state file cannot be written: STOP wins,
+             and a stderr line says the stop was not recorded (a run that must stop is never
+             let through by a write error).
+          2  usage, configuration or state error: the state file is unreadable, not valid JSON,
+             nested too deeply to read, or its review_budget block is not the shape this script
+             writes (a block, gate entry, list, flag or count of the wrong type, a gate without
+             rounds_used or status, a "stopped" record without a reason), or a decision other
+             than STOP could not be written. Nothing is recorded and no decision line is
+             printed; the conductor must not proceed as if the gate passed. A corrupt block is never repaired or reset (a
+             reset would give a capped gate fresh rounds).
+  run     the validator's own exit status (0: it answered), except:
+          124 a budget hit, and only that: the runner killed the validator at the budget, the
+              runner itself was signalled, or the validator reported its own budget timeout
+              with a non-zero exit. The last stdout line is REVIEW-BUDGET: STOP or
+              REVIEW-BUDGET: CARRY_FORWARD, and the hit is in review_budget.cap_hits
+              (detected_by says which of the three), unless a stderr line says the state could
+              not be written, which only a STOP survives.
+          125 the validator itself exited 124 without a budget hit (so 124 stays unambiguous).
+          128+N the validator was killed by signal N, not by this runner (not a budget hit).
+          2   usage or state error, including a carried-forward budget hit that could not be
+              recorded (stdout then ends with a VERDICT: ERROR block).
+          Overlaps: a validator's own exit 2 or 125 is passed through unchanged, so 2 and 125
+          can also come from the validator (agy-print.sh exits 2 on a usage error). That is
+          harmless: every one of 2, 125 and 128+N means "no verdict, not a budget hit" and is
+          handled as an ERROR; the runner's own 2, 125 and 128+N print a "review-budget:" line
+          on stderr saying which case it is.
+
+Python 3.8+, standard library only.
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KERNEL_ROOT = os.path.dirname(HERE)
+DEFAULTS_FILE = os.path.join(KERNEL_ROOT, "lib", "budget-defaults.yaml")
+EMITTER = os.path.join(KERNEL_ROOT, "hooks", "scripts", "lib", "audit_emitter.py")
+
+# Used only when lib/budget-defaults.yaml has no review_budget section (an operator-replaced file
+# from before this feature). tests/test-review-budget.py asserts they equal the shipped file.
+BUILTIN = {
+    "max_review_rounds": 2,
+    "max_review_rounds_by_phase": {"3": 3, "3.5": 3, "4": 3},
+    "validation_budget_seconds": 300,
+    "stop_severities": ["CRITICAL"],
+    "security_stop_severities": ["CRITICAL", "HIGH"],
+    "security_categories": ["security", "auth", "authn", "authz", "access-control", "crypto",
+                            "secrets", "injection", "supply-chain", "privacy"],
+    "security_sources": ["ciso", "security", "pentest", "pentest-coordinator", "llm-security",
+                         "supply-chain-security", "secrets-lifecycle"],
+}
+
+ROUNDS_RANGE = (1, 20)
+BUDGET_RANGE = (1, 3600)
+KILL_GRACE_SECONDS = 3
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+SEVERITY_ALIASES = {"crit": "CRITICAL", "med": "MEDIUM", "informational": "INFO"}
+GATE_STATUSES = ("open", "passed", "carried_forward", "stopped")
+RUN_ID_VAR = "REVIEW_BUDGET_RUN_ID"
+ID_MAX = 120
+VALIDATOR_OWN_124_EXIT = 125
+TIERS = ("TRIVIAL", "MINOR", "STANDARD", "MAJOR", "CRITICAL")
+STOP_TIERS_ON_VALIDATION_TIMEOUT = ("MAJOR", "CRITICAL")
+PHASE_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$")
+BUDGET_LINE_RE = re.compile(r"^BUDGET: validation exceeded its wall-clock budget of [0-9]+ s$", re.M)
+
+EXIT = {"PASS": 0, "REVISE": 10, "CARRY_FORWARD": 11, "STOP": 20}
+
+
+class UsageError(Exception):
+    pass
+
+
+class Interrupted(Exception):
+    """The runner itself was told to stop (SIGTERM, SIGINT or SIGHUP) while a validation ran."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _raise_interrupted(signum, _frame):
+    raise Interrupted(signum)
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------- configuration
+
+def _scalar(raw, lineno):
+    v = raw.strip()
+    if v.startswith("[") and v.endswith("]"):
+        inner = v[1:-1].strip()
+        return [] if not inner else [_scalar(p, lineno) for p in inner.split(",")]
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    if re.fullmatch(r"-?[0-9]+", v):
+        return int(v)
+    if re.fullmatch(r"-?[0-9]+\.[0-9]+", v):
+        return float(v)
+    if v in ("true", "false"):
+        return v == "true"
+    if not v or v[0] in "[]{}&*!|>%@`" or ": " in v:
+        raise UsageError(f"{DEFAULTS_FILE}:{lineno}: unsupported YAML value {v!r}")
+    return v
+
+
+def parse_simple_yaml(text):
+    """The YAML subset budget-defaults.yaml uses: nested mappings by two-space indentation,
+    scalars, quoted keys and one-line [a, b] lists. Anything else is an error, not a guess."""
+    root = {}
+    stack = [(-1, root)]
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        body = re.sub(r"\s+#.*$", "", line.rstrip())
+        indent = len(body) - len(body.lstrip(" "))
+        if "\t" in body[:indent + 1] or indent % 2:
+            raise UsageError(f"{DEFAULTS_FILE}:{lineno}: indent with an even number of spaces")
+        m = re.fullmatch(r"\s*(\"[^\"]+\"|'[^']+'|[A-Za-z0-9_.-]+):(?:\s+(.*))?", body)
+        if not m:
+            raise UsageError(f"{DEFAULTS_FILE}:{lineno}: expected 'key: value', got {body.strip()!r}")
+        key = m.group(1).strip("\"'")
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if not stack:
+            raise UsageError(f"{DEFAULTS_FILE}:{lineno}: bad indentation")
+        parent = stack[-1][1]
+        if m.group(2) is None or m.group(2) == "":
+            child = {}
+            parent[key] = child
+            stack.append((indent, child))
+        else:
+            parent[key] = _scalar(m.group(2), lineno)
+    return root
+
+
+def _int_in(value, rng, what):
+    if isinstance(value, bool) or not isinstance(value, int) or not rng[0] <= value <= rng[1]:
+        raise UsageError(f"{what} must be an integer from {rng[0]} to {rng[1]}, got {value!r}")
+    return value
+
+
+def _env_int(name, rng):
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return None
+    if not re.fullmatch(r"[0-9]+", raw.strip()):
+        raise UsageError(f"{name} must be an integer from {rng[0]} to {rng[1]}, got {raw!r}")
+    return _int_in(int(raw.strip()), rng, name)
+
+
+def load_config():
+    """Return (config, sources). Raises UsageError on any invalid value."""
+    file_cfg = {}
+    if os.path.exists(DEFAULTS_FILE):
+        with open(DEFAULTS_FILE, encoding="utf-8") as f:
+            parsed = parse_simple_yaml(f.read())
+        rb = parsed.get("review_budget")
+        if rb is not None and not isinstance(rb, dict):
+            raise UsageError(f"{DEFAULTS_FILE}: review_budget must be a mapping")
+        file_cfg = rb or {}
+    cfg, src = {}, {}
+    for key, value in BUILTIN.items():
+        if key in file_cfg:
+            cfg[key], src[key] = file_cfg[key], DEFAULTS_FILE
+        else:
+            cfg[key], src[key] = value, "built-in"
+    _int_in(cfg["max_review_rounds"], ROUNDS_RANGE, "review_budget.max_review_rounds")
+    _int_in(cfg["validation_budget_seconds"], BUDGET_RANGE, "review_budget.validation_budget_seconds")
+    if not isinstance(cfg["max_review_rounds_by_phase"], dict):
+        raise UsageError("review_budget.max_review_rounds_by_phase must be a mapping")
+    cfg["max_review_rounds_by_phase"] = {str(k): v for k, v in cfg["max_review_rounds_by_phase"].items()}
+    for phase, v in cfg["max_review_rounds_by_phase"].items():
+        if not PHASE_RE.match(phase):
+            raise UsageError(f"review_budget.max_review_rounds_by_phase: bad phase {phase!r}")
+        _int_in(v, ROUNDS_RANGE, f"review_budget.max_review_rounds_by_phase.{phase}")
+    for key in ("stop_severities", "security_stop_severities", "security_categories", "security_sources"):
+        if not isinstance(cfg[key], list) or not all(isinstance(x, str) for x in cfg[key]):
+            raise UsageError(f"review_budget.{key} must be a list of strings")
+    for key in ("stop_severities", "security_stop_severities"):
+        names = [s.strip().upper() for s in cfg[key]]
+        unknown = [s for s in names if s not in SEVERITIES]
+        if unknown:
+            raise UsageError(f"review_budget.{key}: unknown severity {unknown[0]!r}; "
+                             f"use {', '.join(SEVERITIES)}")
+        cfg[key] = names
+    # Rule D1 is a floor no configuration can lower: an open CRITICAL at the cap always stops.
+    if "CRITICAL" not in cfg["stop_severities"]:
+        cfg["stop_severities"] = ["CRITICAL"] + cfg["stop_severities"]
+    cfg["security_categories"] = [s.lower() for s in cfg["security_categories"]]
+    cfg["security_sources"] = [s.lower() for s in cfg["security_sources"]]
+
+    env_rounds = _env_int("CONDUCTOR_REVIEW_MAX_ROUNDS", ROUNDS_RANGE)
+    if env_rounds is not None:
+        cfg["max_review_rounds"], src["max_review_rounds"] = env_rounds, "env CONDUCTOR_REVIEW_MAX_ROUNDS"
+        # The operator's global setting outranks the file's per-phase values.
+        cfg["max_review_rounds_by_phase"] = {}
+        src["max_review_rounds_by_phase"] = "cleared by env CONDUCTOR_REVIEW_MAX_ROUNDS"
+    env_budget = _env_int("CONDUCTOR_VALIDATION_BUDGET_SECONDS", BUDGET_RANGE)
+    if env_budget is not None:
+        cfg["validation_budget_seconds"] = env_budget
+        src["validation_budget_seconds"] = "env CONDUCTOR_VALIDATION_BUDGET_SECONDS"
+    for name in sorted(os.environ):
+        m = re.fullmatch(r"CONDUCTOR_REVIEW_MAX_ROUNDS_P([0-9]+(?:_[0-9]+)?)", name)
+        if m:
+            phase = m.group(1).replace("_", ".")
+            value = _env_int(name, ROUNDS_RANGE)
+            if value is not None:
+                cfg["max_review_rounds_by_phase"][phase] = value
+                src[f"max_review_rounds_by_phase.{phase}"] = f"env {name}"
+    return cfg, src
+
+
+def rounds_cap(cfg, phase):
+    return cfg["max_review_rounds_by_phase"].get(phase, cfg["max_review_rounds"])
+
+
+# ---------------------------------------------------------------- state
+
+def _lock(state_path):
+    cache = os.path.join(os.path.dirname(os.path.abspath(state_path)), ".conductor-cache")
+    os.makedirs(cache, exist_ok=True)
+    fd = os.open(os.path.join(cache, "review-budget.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def load_state(state_path):
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        raise UsageError(f"state file not found: {state_path}")
+    except ValueError as e:
+        raise UsageError(f"state file is not valid JSON: {state_path}: {e}")
+    except RecursionError:
+        raise UsageError(f"state file is nested too deeply to read: {state_path}")
+    except OSError as e:
+        raise UsageError(f"state file unreadable: {state_path}: {e}")
+    if not isinstance(state, dict):
+        raise UsageError(f"state file is not a JSON object: {state_path}")
+    return state
+
+
+def _is_count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def check_budget_block(state, state_path):
+    """Raise UsageError unless review_budget is absent or the shape this script writes.
+
+    A corrupt block is a state error (exit 2), never repaired here: replacing a gate entry or
+    the block would hand a capped gate fresh review rounds."""
+    if "review_budget" not in state:
+        return
+    rb = state["review_budget"]
+    where = f"{state_path}: review_budget"
+    if not isinstance(rb, dict):
+        raise UsageError(f"{where} is not a JSON object")
+    for key, kind, name in (("gates", dict, "object"), ("open_items", list, "list"),
+                            ("cap_hits", list, "list")):
+        if key in rb and not isinstance(rb[key], kind):
+            raise UsageError(f"{where}.{key} is not a JSON {name}")
+    stopped = rb.get("stopped")
+    if stopped is not None and not (isinstance(stopped, dict) and isinstance(stopped.get("reason"), str)
+                                    and stopped["reason"].strip()):
+        # {} or a record without a reason would read as "not stopped" and let the run go on.
+        raise UsageError(f"{where}.stopped is neither null nor a stop record with a reason")
+    for key in ("open_items", "cap_hits"):
+        for n, entry in enumerate(rb.get(key, []), 1):
+            if not isinstance(entry, dict):
+                raise UsageError(f"{where}.{key} entry {n} is not a JSON object")
+    for name, g in rb.get("gates", {}).items():
+        if not isinstance(g, dict):
+            raise UsageError(f"{where}.gates[{name!r}] is not a JSON object")
+        for k in ("rounds_used", "status"):
+            if k not in g:
+                # A missing count would restart the gate at round 1 (a silent reset).
+                raise UsageError(f"{where}.gates[{name!r}] has no {k}")
+        for k in ("rounds_used", "over_cap_attempts"):
+            if k in g and not _is_count(g[k]):
+                raise UsageError(f"{where}.gates[{name!r}].{k} is not a whole number: {g[k]!r}")
+        if g["status"] not in GATE_STATUSES:
+            raise UsageError(f"{where}.gates[{name!r}].status is not one of {GATE_STATUSES}: {g['status']!r}")
+        for k in ("history", "findings"):
+            if k in g and not isinstance(g[k], list):
+                raise UsageError(f"{where}.gates[{name!r}].{k} is not a JSON list")
+        for n, e in enumerate(g.get("findings", []), 1):
+            if (not isinstance(e, dict) or not isinstance(e.get("id"), str)
+                    or e.get("severity") not in SEVERITIES):
+                raise UsageError(f"{where}.gates[{name!r}].findings entry {n} is not an object "
+                                 f"with a string id and a known severity")
+            if "id_key" in e and not isinstance(e["id_key"], str):
+                raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: id_key is not a string")
+            for k in ("resolved", "stop_level", "security"):
+                if k in e and not isinstance(e[k], bool):
+                    raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not "
+                                     f"true or false: {e[k]!r}")
+            for k in ("round", "resolved_round"):
+                if k in e and not _is_count(e[k]):
+                    raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not a "
+                                     f"whole number: {e[k]!r}")
+
+
+def try_save(state_path, state, lock_error):
+    """Write the state; return None, or why it could not be written."""
+    if lock_error is not None:
+        return f"cannot take the state lock: {lock_error}"
+    try:
+        save_state(state_path, state)
+    except RecursionError:
+        return "the state is nested too deeply to write back"
+    except (OSError, ValueError) as e:
+        return str(e)
+    return None
+
+
+def try_lock(state_path):
+    """Return (fd, None), or (None, error) when the lock cannot be taken (read-only directory)."""
+    try:
+        return _lock(state_path), None
+    except OSError as e:
+        return None, e
+
+
+def save_state(state_path, state):
+    state["last_updated"] = now()
+    d = os.path.dirname(os.path.abspath(state_path))
+    try:
+        mode = os.stat(state_path).st_mode & 0o777
+    except OSError:
+        mode = 0o600
+    fd, tmp = tempfile.mkstemp(prefix=".conductor-state.", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, state_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def run_emitter(state_path):
+    """Hand the new cap hits to the audit emitter now: a write from this script is not an
+    Edit/Write tool call, so the PostToolUse hook does not see it. Fail-open, like the emitter."""
+    if not os.path.isfile(EMITTER):
+        return
+    try:
+        r = subprocess.run([sys.executable, EMITTER, state_path], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        if r.stderr:
+            sys.stderr.write(r.stderr.decode("utf-8", "replace"))
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"review-budget: audit emitter not run: {e}", file=sys.stderr)
+
+
+def budget_block(state, cfg):
+    rb = state.get("review_budget")
+    if not isinstance(rb, dict):
+        rb = {}
+        state["review_budget"] = rb
+    rb.setdefault("gates", {})
+    rb.setdefault("open_items", [])
+    rb.setdefault("cap_hits", [])
+    rb.setdefault("stopped", None)
+    rb["config"] = {
+        "max_review_rounds": cfg["max_review_rounds"],
+        "max_review_rounds_by_phase": dict(cfg["max_review_rounds_by_phase"]),
+        "validation_budget_seconds": cfg["validation_budget_seconds"],
+        "stop_severities": list(cfg["stop_severities"]),
+        "security_stop_severities": list(cfg["security_stop_severities"]),
+    }
+    return rb
+
+
+# ---------------------------------------------------------------- findings
+
+def normalise_severity(raw):
+    """Return (severity, recognised). Whitespace (newlines included) is stripped and case is
+    folded; CRIT, MED and INFORMATIONAL are aliases. A missing or unrecognised severity is
+    CRITICAL: a blocker of unknown weight must not slip under the stop bar (rule D1)."""
+    if raw is None:
+        return "CRITICAL", False
+    text = str(raw).strip().casefold()
+    for s in SEVERITIES:
+        if text == s.casefold():
+            return s, True
+    if text in SEVERITY_ALIASES:
+        return SEVERITY_ALIASES[text], True
+    return "CRITICAL", False
+
+
+class _Pairs(list):
+    """A JSON object from a findings file, kept as its (key, value) pairs so that a key given
+    twice is seen (json.load alone keeps only the last value)."""
+
+
+def _strict_json(value, path):
+    """Return value with every object turned into a dict. Fail closed (UsageError, exit 2) on
+    any object, at any depth, that has a key more than once, exactly or as a case variant
+    ("severity"/"Severity"), and on any string that is not valid Unicode (a lone surrogate)."""
+    if isinstance(value, _Pairs):
+        out, seen = {}, {}
+        for k, v in value:
+            _valid_text(k, f"{path} (a key)")
+            norm = k.strip().casefold()
+            if norm in seen:
+                raise UsageError(f"findings file: key {k!r} at {path} repeats key {seen[norm]!r} "
+                                 f"(a key may appear only once per object, in any letter case); "
+                                 f"the file is refused and nothing is recorded")
+            seen[norm] = k
+            out[k] = _strict_json(v, f"{path}[{k!r}]")
+        return out
+    if isinstance(value, list):
+        return [_strict_json(v, f"{path}[{i}]") for i, v in enumerate(value)]
+    if isinstance(value, str):
+        _valid_text(value, path)
+    return value
+
+
+def _valid_text(text, where):
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise UsageError(f"findings file: the string at {where} is not valid Unicode (a lone "
+                         f"surrogate such as \\ud800); the file is refused and nothing is recorded")
+
+
+def _get(obj, name, default=None):
+    """The value of the one key of obj spelled `name` in any letter case (with surrounding
+    whitespace ignored); duplicates were refused by _strict_json."""
+    for k, v in obj.items():
+        if k.strip().casefold() == name:
+            return v
+    return default
+
+
+def _finding_id(raw):
+    """The display form of a finding id: up to ID_MAX characters as given, a longer one
+    shortened and suffixed with 16 hex digits of its SHA-256. Display only: identity is
+    _id_key."""
+    text = str(raw)
+    if len(text) <= ID_MAX:
+        return text
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{text[:ID_MAX - 17]}#{digest}"
+
+
+def _id_key(raw):
+    """A finding's identity: the SHA-256 of the full id. Two ids are the same finding only if
+    they are equal in full, so no id (however crafted) can stand for another."""
+    return hashlib.sha256(str(raw).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+_MISSING = object()
+
+
+def load_findings(path, gate, round_no, stop_severities):
+    """Return (findings, resolved_keys) from a findings file."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f, object_pairs_hook=_Pairs)
+        data = _strict_json(data, "$")
+    except (OSError, ValueError) as e:
+        raise UsageError(f"findings file unreadable or not JSON: {path}: {e}")
+    except RecursionError:
+        raise UsageError(f"findings file is nested too deeply to read: {path}")
+    resolved = []
+    if isinstance(data, dict):
+        resolved = _get(data, "resolved", [])
+        if not isinstance(resolved, list) or not all(isinstance(r, str) for r in resolved):
+            raise UsageError("'resolved' must be a JSON list of finding ids (strings)")
+        data = _get(data, "findings")
+    if not isinstance(data, list):
+        raise UsageError("findings must be a JSON list or an object with a 'findings' list")
+    out = []
+    for i, f in enumerate(data, 1):
+        if not isinstance(f, dict):
+            raise UsageError(f"finding {i} is not a JSON object")
+        raw = _get(f, "severity", _MISSING)
+        sev = normalise_severity(None if raw is _MISSING else raw)[0]
+        raw = None if raw is _MISSING else raw
+        non_blocking = _get(f, "blocking") is False
+        # A CRITICAL (any stop severity) is always blocking, whatever the reviewer marked.
+        if non_blocking and sev not in stop_severities:
+            continue
+        full_id = _get(f, "id") or f"{gate}-r{round_no}-{i}"
+        item = {
+            "id": _finding_id(full_id),
+            "id_key": _id_key(full_id),
+            "severity": sev,
+            "category": str(_get(f, "category") or "")[:60],
+            "title": str(_get(f, "title") or _get(f, "summary") or "")[:300],
+            "source": str(_get(f, "source") or "")[:80],
+            "security": _get(f, "security") is True,
+        }
+        if raw != sev:
+            item["severity_raw"] = None if raw is None else str(raw)[:60]
+        if non_blocking:
+            item["reported_non_blocking"] = True
+        out.append(item)
+    return out, [(_id_key(r), _finding_id(r)) for r in resolved]
+
+
+def _describe(f):
+    """'ID (SEVERITY category ...)' for a reason line, with the severity as reported."""
+    what = f"{f['severity']} {f['category'] or f['source'] or 'security'}"
+    if "severity_raw" in f:
+        what += (", no severity given" if f["severity_raw"] is None
+                 else f", reported severity {f['severity_raw']!r}")
+    if f.get("carried_from_round") is not None:
+        what += f", reported in round {f['carried_from_round']} and not marked resolved"
+    return f"{f['id']} ({what})"
+
+
+def stops_run(finding, cfg, reviewer):
+    """A blocking finding that stops the run at the cap instead of being carried forward:
+    any finding whose severity is in stop_severities (CRITICAL by default, whatever its
+    category), a security-critical one, or a stop-level finding from an earlier round of the
+    gate that was never marked resolved."""
+    if finding.get("carried_from_round") is not None:
+        return True
+    return finding["severity"] in cfg["stop_severities"] or is_security_critical(finding, cfg, reviewer)
+
+
+def is_security_critical(finding, cfg, reviewer):
+    if finding["severity"] not in cfg["security_stop_severities"]:
+        return False
+    if finding["security"] or finding["category"].lower() in cfg["security_categories"]:
+        return True
+    for who in (finding["source"], reviewer):
+        short = who.lower().rsplit(":", 1)[-1]
+        if short in cfg["security_sources"]:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- round
+
+def _key_of(entry):
+    """Identity of a recorded finding: its id_key, or (an entry written before id_key existed)
+    the SHA-256 of its stored id."""
+    return entry.get("id_key") or _id_key(entry.get("id"))
+
+
+def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
+    """Keep the gate's per-finding history; return the stop-level findings of earlier rounds
+    that are still open (never listed under "resolved", not reported again in this round).
+
+    gate["findings"] holds one entry per (id, severity) reported at the gate: the display id,
+    id_key (the SHA-256 of the full id, the identity), the normalised severity, whether it was
+    stop-level, the round it was first reported in, and resolved / resolved_round once a later
+    round lists its full id under "resolved". Resolving an id resolves every earlier entry with
+    that full id; a finding reported in this round stays open."""
+    seen = gate.setdefault("findings", [])
+    for e in seen:
+        if not e.get("resolved") and _key_of(e) in resolved_keys:
+            e["resolved"], e["resolved_round"] = True, round_no
+    current = {(f["id_key"], f["severity"]) for f in findings}
+    carried, carried_keys = [], set()
+    for e in seen:
+        k = (_key_of(e), e["severity"])
+        if e.get("stop_level") and not e.get("resolved") and k not in current and k not in carried_keys:
+            carried_keys.add(k)
+            first = e.get("round") if _is_count(e.get("round")) else 0
+            carried.append({"id": e["id"], "id_key": _key_of(e), "severity": e["severity"],
+                            "category": str(e.get("category") or ""), "title": str(e.get("title") or ""),
+                            "source": str(e.get("source") or ""), "security": e.get("security") is True,
+                            "carried_from_round": first})
+    open_entries = {(_key_of(e), e["severity"]): e for e in seen if not e.get("resolved")}
+    for f in findings:
+        stop_level = stops_run(f, cfg, reviewer)
+        e = open_entries.get((f["id_key"], f["severity"]))
+        if e is not None:
+            e["stop_level"] = bool(e.get("stop_level")) or stop_level
+            continue
+        e = {"id": f["id"], "id_key": f["id_key"], "severity": f["severity"], "category": f["category"],
+             "title": f["title"], "source": f["source"], "security": f["security"],
+             "stop_level": stop_level, "round": round_no, "resolved": False}
+        seen.append(e)
+        open_entries[(f["id_key"], f["severity"])] = e
+    return carried
+
+
+def _stop_even_unwritten(state_path, reason, write_error):
+    """Print STOP and return its exit status, also when the state could not be written:
+    a run that must stop is never let through by a write error."""
+    print("REVIEW-BUDGET: STOP")
+    print(f"REASON: {reason}")
+    if write_error:
+        print(f"review-budget: ERROR: this STOP was NOT recorded in {state_path}: {write_error}; "
+              f"the run must stop anyway (exit {EXIT['STOP']}: STOP wins over a state error)",
+              file=sys.stderr)
+    return EXIT["STOP"]
+
+
+def cmd_round(a):
+    cfg, _ = load_config()
+    for value, what in ((a.phase, "--phase"), (a.gate, "--gate"), (a.reviewer, "--reviewer")):
+        _check_name(value, what)
+    fd, lock_error = try_lock(a.state)
+    try:
+        state = load_state(a.state)
+        check_budget_block(state, a.state)
+        rb = budget_block(state, cfg)
+        if rb["stopped"]:
+            s = rb["stopped"]
+            print("REVIEW-BUDGET: STOP")
+            print(f"REASON: the run was stopped at {s.get('at')} (phase {s.get('phase')}, gate "
+                  f"{s.get('gate')}): {s.get('reason')}")
+            return EXIT["STOP"]
+        key = f"{a.phase}:{a.gate}"
+        gate = rb["gates"].get(key)
+        if gate is None:
+            gate = {"phase": a.phase, "gate": a.gate, "rounds_used": 0, "status": "open",
+                    "history": []}
+            rb["gates"][key] = gate
+        gate["max_rounds"] = cap = rounds_cap(cfg, a.phase)
+        if gate.get("status") == "stopped":
+            gate["over_cap_attempts"] = int(gate.get("over_cap_attempts") or 0) + 1
+            reason = f"gate {key} already stopped the run at its cap of {cap} review rounds"
+            return _stop_even_unwritten(a.state, reason, try_save(a.state, state, lock_error))
+
+        # A gate that was carried forward gets no more review rounds, but a review that still
+        # reaches it (a later work item under the same gate id, say) has its findings read and
+        # recorded like a round at the cap: a new stop-level finding still stops the run,
+        # and nothing a reviewer reports is dropped.
+        over_cap = gate.get("status") == "carried_forward"
+        if over_cap:
+            gate["over_cap_attempts"] = int(gate.get("over_cap_attempts") or 0) + 1
+            round_no = int(gate.get("rounds_used") or 0) + gate["over_cap_attempts"]
+        else:
+            round_no = int(gate.get("rounds_used") or 0) + 1
+            gate["rounds_used"] = round_no
+        findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"])
+        carried = track_findings(gate, findings, {k for k, _ in resolved}, round_no, cfg, a.reviewer)
+        if over_cap:
+            # The same unresolved finding reported again is already an open item. Ids come from
+            # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
+            # category, and a stop-level finding is never set aside as a re-report.
+            known = {(_key_of(i), i.get("severity"), i.get("category")) for i in rb["open_items"]
+                     if i.get("phase") == a.phase and i.get("gate") == a.gate}
+            findings = [f for f in findings
+                        if stops_run(f, cfg, a.reviewer)
+                        or (f["id_key"], f["severity"], f["category"]) not in known]
+        findings += carried
+        gate.setdefault("history", []).append(dict(
+            {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
+             "ids": [f["id"] for f in findings]}, **({"over_cap": True} if over_cap else {}),
+            **({"resolved": [d for _, d in resolved]} if resolved else {}),
+            **({"carried": [f["id"] for f in carried]} if carried else {})))
+
+        if over_cap and not findings:
+            decision = "CARRY_FORWARD"
+            reason = (f"gate {key} already reached its cap of {cap} review rounds; no new blocking "
+                      f"finding (its earlier findings stay open items)")
+        elif not findings:
+            gate["status"] = "passed"
+            decision, reason = "PASS", f"round {round_no} of {cap}: no blocking finding"
+        elif round_no < cap and not over_cap:
+            gate["status"] = "open"
+            decision = "REVISE"
+            reason = (f"round {round_no} of {cap}: {len(findings)} blocking finding(s); fix them "
+                      f"and run review round {round_no + 1}")
+            if carried:
+                reason += (f" ({', '.join(_describe(f) for f in carried)}: list a fixed finding's "
+                           f"id under \"resolved\" in the next findings file)")
+        else:
+            critical = [f for f in findings if stops_run(f, cfg, a.reviewer)]
+            action = "stop" if critical else "carry_forward"
+            gate["status"] = "stopped" if critical else "carried_forward"
+            for f in findings:
+                rb["open_items"].append(dict(f, phase=a.phase, gate=a.gate, round=round_no,
+                                             reviewer=a.reviewer, recorded_at=now(),
+                                             status="blocks_run" if f in critical else "open"))
+            if critical:
+                ids = ", ".join(_describe(f) for f in critical)
+                reason = (f"review cap of {cap} rounds reached at gate {key} with stop-level (CRITICAL or security-critical) "
+                          f"blocking finding(s): {ids}")
+                rb["stopped"] = {"at": now(), "phase": a.phase, "gate": a.gate, "reason": reason,
+                                 "finding_ids": [f["id"] for f in critical]}
+                decision = "STOP"
+            else:
+                reason = (f"review cap of {cap} rounds reached at gate {key}; {len(findings)} "
+                          f"blocking finding(s) carried forward as open items for the final report")
+                decision = "CARRY_FORWARD"
+            if over_cap:
+                reason = f"after the cap (review attempt {gate['over_cap_attempts']} past it): {reason}"
+            rb["cap_hits"].append({"at": now(), "kind": "review_rounds", "phase": a.phase,
+                                   "gate": a.gate, "reviewer": a.reviewer, "limit": cap,
+                                   "used": int(gate.get("rounds_used") or 0), "action": action,
+                                   "finding_ids": [f["id"] for f in findings], "reason": reason})
+        write_error = try_save(a.state, state, lock_error)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if write_error:
+        if decision == "STOP":
+            return _stop_even_unwritten(a.state, reason, write_error)
+        raise UsageError(f"state not written ({a.state}): {write_error}; round {round_no} of gate "
+                         f"{key} was NOT recorded and its decision ({decision}) is withheld")
+    if decision in ("CARRY_FORWARD", "STOP"):
+        run_emitter(a.state)
+    print(f"REVIEW-BUDGET: {decision}")
+    print(f"REASON: {reason}")
+    if decision == "REVISE":
+        print(f"ROUNDS-LEFT: {cap - round_no}")
+    return EXIT[decision]
+
+
+def _check_name(value, what):
+    if what == "--phase":
+        if not PHASE_RE.match(value):
+            raise UsageError(f"--phase must look like 2 or 2.5, got {value!r}")
+    elif not NAME_RE.match(value):
+        raise UsageError(f"{what} has characters outside [A-Za-z0-9_.:@/-] or is too long: {value!r}")
+
+
+# ---------------------------------------------------------------- run
+
+def _descendants(pid):
+    """Every live descendant of pid, found through ps (works on Linux and macOS)."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=10).stdout.decode()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = [], [pid]
+    while todo:
+        for c in children.get(todo.pop(), []):
+            if c not in found:
+                found.append(c)
+                todo.append(c)
+    return found
+
+
+def _marked_pids(marker):
+    """Live processes whose environment holds RUN_ID_VAR=marker: the validator and its
+    descendants, also those that left its process group (setsid) or were orphaned. Linux reads
+    /proc/<pid>/environ; macOS and the BSDs read `ps -E`, which cannot show the environment of
+    protected system binaries."""
+    token = f"{RUN_ID_VAR}={marker}"
+    me = os.getpid()
+    found = []
+    if os.path.exists("/proc/self/environ"):
+        want = token.encode()
+        for name in os.listdir("/proc"):
+            if not name.isdigit() or int(name) == me:
+                continue
+            try:
+                with open(f"/proc/{name}/environ", "rb") as f:
+                    if want in f.read().split(b"\0"):
+                        found.append(int(name))
+            except OSError:
+                continue
+        return found
+    try:
+        out = subprocess.run(["ps", "-ww", "-A", "-E", "-o", "pid=", "-o", "command="],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=10).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) != me and token in parts[1].split():
+            found.append(int(parts[0]))
+    return found
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _sweep_leftovers(proc, marker):
+    """After the validator exited: SIGTERM, then SIGKILL after a grace, to what is left of its
+    process group and to every process carrying its run marker. No wait when nothing is left."""
+    pids = _marked_pids(marker)
+    if not pids and not _group_alive(proc.pid):
+        return
+    _signal_all(proc.pid, pids, signal.SIGTERM)
+    deadline = time.monotonic() + KILL_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        if not _group_alive(proc.pid) and not any(_alive(p) for p in pids):
+            return
+        time.sleep(0.1)
+    _signal_all(proc.pid, pids + _marked_pids(marker), signal.SIGKILL)
+
+
+def _signal_all(pgid, pids, sig):
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+    for p in pids:
+        try:
+            os.kill(p, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _stop_group(proc, marker):
+    """SIGTERM, then SIGKILL after a grace, to proc's process group, every descendant and every
+    process carrying the run marker."""
+    pids = _descendants(proc.pid) + _marked_pids(marker)
+    _signal_all(proc.pid, [proc.pid] + pids, signal.SIGTERM)
+    try:
+        proc.wait(timeout=KILL_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    _signal_all(proc.pid, [proc.pid] + pids + _descendants(proc.pid) + _marked_pids(marker),
+                signal.SIGKILL)
+    proc.wait()
+
+
+def run_with_budget(cmd, budget, env):
+    """Run cmd for at most `budget` seconds.
+
+    Returns (rc, timed_out, elapsed, stdout, stderr, interrupted_by). If the runner itself gets
+    SIGTERM, SIGINT or SIGHUP (its caller gave up first), the validator's group is killed the same
+    way and interrupted_by is the signal number, so the caller can still record the cap hit.
+    """
+    marker = os.urandom(16).hex()
+    env = dict(env, **{RUN_ID_VAR: marker})
+    with tempfile.TemporaryDirectory(prefix="review-budget-run.") as work:
+        out_p, err_p = os.path.join(work, "stdout"), os.path.join(work, "stderr")
+        with open(out_p, "wb") as out, open(err_p, "wb") as err:
+            start = time.monotonic()
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        start_new_session=True, env=env)
+            except OSError as e:
+                raise UsageError(f"cannot start validator {cmd[0]!r}: {e}")
+        timed_out = False
+        interrupted_by = None
+        watched = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        previous = {s: signal.signal(s, _raise_interrupted) for s in watched}
+        try:
+            try:
+                rc = proc.wait(timeout=budget)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            except Interrupted as e:
+                timed_out, interrupted_by = True, e.signum
+            if timed_out:
+                # A second signal during the cleanup must not leave the group running.
+                for s in watched:
+                    signal.signal(s, signal.SIG_IGN)
+                _stop_group(proc, marker)
+                rc = 124
+        finally:
+            for s, h in previous.items():
+                signal.signal(s, h)
+        elapsed = time.monotonic() - start
+        # A process the validator left behind (in its group, or carrying its run marker after a
+        # setsid) must not outlive it.
+        _sweep_leftovers(proc, marker)
+        with open(out_p, "rb") as f:
+            stdout = f.read().decode("utf-8", "replace")
+        with open(err_p, "rb") as f:
+            stderr = f.read().decode("utf-8", "replace")
+    return rc, timed_out, elapsed, stdout, stderr, interrupted_by
+
+
+def cmd_run(a):
+    cfg, _ = load_config()
+    for value, what in ((a.phase, "--phase"), (a.gate, "--gate"), (a.label, "--label")):
+        _check_name(value, what)
+    cmd = list(a.command)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise UsageError("run needs a validator command after --")
+    budget = cfg["validation_budget_seconds"] if a.budget is None else _int_in(a.budget, BUDGET_RANGE, "--budget")
+    # Fail before running anything if the decision could not be recorded.
+    check_budget_block(load_state(a.state), a.state)
+    env = dict(os.environ)
+    # The helpers (agy-print.sh, gemini-review.sh) read the same variable, so their own timeouts
+    # line up with this one.
+    env["CONDUCTOR_VALIDATION_BUDGET_SECONDS"] = str(budget)
+    rc, timed_out, elapsed, stdout, stderr, interrupted_by = run_with_budget(cmd, budget, env)
+    sys.stdout.write(stdout)
+    if stdout and not stdout.endswith("\n"):
+        sys.stdout.write("\n")
+    sys.stderr.write(stderr)
+    # A helper that hit its own (inner) timeout exits non-zero and says so on a BUDGET: line.
+    # The line is only believed together with a failing exit: a validator that exits 0 has
+    # given a verdict, and text in its output (which can echo model output) must not be able
+    # to turn that verdict into a timeout.
+    self_reported = rc != 0 and bool(BUDGET_LINE_RE.search(stdout))
+    if not (timed_out or self_reported):
+        if rc == 124:
+            # Exit 124 from this runner means a budget hit and nothing else.
+            print(f"review-budget: the validator itself exited 124 without a budget hit; exiting "
+                  f"{VALIDATOR_OWN_124_EXIT} so that 124 keeps meaning a budget hit", file=sys.stderr)
+            return VALIDATOR_OWN_124_EXIT
+        if rc < 0:
+            # Killed by a signal that did not come from this runner: report it the way a shell
+            # does (128 + signal number), never as the runner's own codes.
+            print(f"review-budget: the validator was killed by signal {-rc} (not a budget hit); "
+                  f"exiting {128 - rc}", file=sys.stderr)
+            return 128 - rc
+        return rc
+    return record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by)
+
+
+def effective_tier(cli_tier, state_tier):
+    """Return (tier, note). --tier wins; the state's tier is stripped and case-folded like a
+    severity. A state tier that is not a string or not a known tier counts as CRITICAL, the
+    strictest (fail-safe); no tier at all is "" (lower tiers' rule: carry forward)."""
+    if cli_tier:
+        return cli_tier.upper(), None
+    if state_tier is None or (isinstance(state_tier, str) and not state_tier.strip()):
+        return "", None
+    if isinstance(state_tier, str):
+        text = state_tier.strip().casefold()
+        for t in TIERS:
+            if text == t.casefold():
+                return t, None
+    return "CRITICAL", (f"the state's tier {state_tier!r} is not one of {', '.join(TIERS)}; "
+                        f"treated as CRITICAL, the strictest")
+
+
+def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None):
+    """Record one validation timeout as an open item and a cap hit; return 124.
+
+    If the state cannot be read or written, a STOP still prints REVIEW-BUDGET: STOP and returns
+    124 (with a stderr line); a carry-forward that cannot be recorded returns 2."""
+
+    if interrupted_by is not None:
+        detected_by = "runner_signal"
+    else:
+        detected_by = "runner_budget" if timed_out else "validator_report"
+    fd, lock_error = try_lock(a.state)
+    state_error = None
+    try:
+        try:
+            state = load_state(a.state)
+            check_budget_block(state, a.state)
+        except UsageError as e:
+            state_error = str(e)
+            state = {}  # decide from --tier alone; nothing is written
+        rb = budget_block(state, cfg)
+        tier, tier_note = effective_tier(a.tier, state.get("tier"))
+        stop = tier in STOP_TIERS_ON_VALIDATION_TIMEOUT
+        if interrupted_by is not None:
+            reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} was stopped by "
+                      f"signal {interrupted_by} to the runner after {elapsed:.0f} s, before its "
+                      f"wall-clock budget of {budget} s; no independent verdict")
+        else:
+            how = "killed at" if timed_out else "reported by the validator at"
+            reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} exceeded its "
+                      f"wall-clock budget of {budget} s ({how} {elapsed:.0f} s); "
+                      f"no independent verdict")
+        if tier_note:
+            reason += f" ({tier_note})"
+        seq = 1 + sum(1 for h in rb["cap_hits"] if h.get("kind") == "validation_time")
+        item = {"id": f"VALIDATION-TIMEOUT-{a.label}-{a.phase}-{a.gate}"[:112] + f"-{seq}",
+                "severity": "MEDIUM",
+                "category": "validation", "title": reason, "source": a.label, "security": False,
+                "phase": a.phase, "gate": a.gate, "recorded_at": now(),
+                "status": "blocks_run" if stop else "open"}
+        rb["open_items"].append(item)
+        rb["cap_hits"].append({"at": now(), "kind": "validation_time", "phase": a.phase,
+                               "gate": a.gate, "reviewer": a.label, "limit": budget,
+                               "used": round(elapsed, 1), "action": "stop" if stop else "carry_forward",
+                               "finding_ids": [item["id"]], "reason": reason,
+                               "detected_by": detected_by,
+                               **({"interrupted_by_signal": interrupted_by}
+                                  if interrupted_by is not None else {})})
+        if stop and not rb["stopped"]:
+            rb["stopped"] = {"at": now(), "phase": a.phase, "gate": a.gate,
+                             "reason": f"{reason}; tier {tier} requires an independent validation",
+                             "finding_ids": [item["id"]]}
+        if state_error is None:
+            state_error = try_save(a.state, state, lock_error)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if state_error is None:
+        run_emitter(a.state)
+    if timed_out:
+        print("VALIDATION-STATUS: TIMEOUT")
+        print("VERDICT: ERROR")
+        print(f"SUMMARY: {reason}")
+        print(f"BUDGET: validation exceeded its wall-clock budget of {budget} s")
+    if state_error is not None and not stop:
+        print("VERDICT: ERROR")
+        print(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
+              f"{state_error}")
+        sys.stdout.flush()
+        print(f"review-budget: ERROR: state not written ({a.state}): {state_error}; the budget hit "
+              f"was NOT recorded (exit 2)", file=sys.stderr)
+        return 2
+    print(f"REVIEW-BUDGET: {'STOP' if stop else 'CARRY_FORWARD'}")
+    sys.stdout.flush()
+    if state_error is not None:
+        print(f"review-budget: ERROR: this STOP was NOT recorded in {a.state}: {state_error}; the "
+              f"run must stop anyway (exit 124 with REVIEW-BUDGET: STOP: STOP wins over a state "
+              f"error)", file=sys.stderr)
+    return 124
+
+
+# ---------------------------------------------------------------- report / config
+
+def cmd_report(a):
+    state = load_state(a.state)
+    rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+    items, hits, stopped = rb.get("open_items") or [], rb.get("cap_hits") or [], rb.get("stopped")
+    if a.format == "json":
+        print(json.dumps({"stopped": stopped, "open_items": items, "cap_hits": hits}, indent=2))
+        return 0
+    print("## Open items carried forward by the review budget\n")
+    if stopped:
+        print(f"**Run stopped** at {stopped.get('at')} (phase {stopped.get('phase')}, gate "
+              f"{stopped.get('gate')}): {stopped.get('reason')}\n")
+    if not items:
+        print("None: no review gate or external validation reached its cap.\n")
+    else:
+        print("| ID | Severity | Category | Phase | Gate | Status | Finding |")
+        print("|---|---|---|---|---|---|---|")
+        for i in items:
+            sev = i.get("severity")
+            if "severity_raw" in i:
+                sev = f"{sev} (reported as {i['severity_raw']!r})"
+            cells = [i.get("id"), sev, i.get("category") or "-", i.get("phase"),
+                     i.get("gate"), i.get("status"), i.get("title") or "-"]
+            print("| " + " | ".join(str(c).replace("|", "\\|").replace("\n", " ") for c in cells) + " |")
+        print()
+    print(f"Cap hits recorded: {len(hits)}")
+    for h in hits:
+        print(f"- {h.get('at')} {h.get('kind')} phase {h.get('phase')} gate {h.get('gate')}: "
+              f"limit {h.get('limit')}, used {h.get('used')}, action {h.get('action')}")
+    return 0
+
+
+def cmd_config(a):
+    cfg, src = load_config()
+    if a.json:
+        print(json.dumps({"config": cfg, "sources": src}, indent=2))
+        return 0
+    print(f"defaults file: {DEFAULTS_FILE}")
+    for k in ("max_review_rounds", "max_review_rounds_by_phase", "validation_budget_seconds",
+              "stop_severities", "security_stop_severities", "security_categories", "security_sources"):
+        print(f"{k}: {json.dumps(cfg[k])}  ({src.get(k)})")
+    for k in sorted(s for s in src if s.startswith("max_review_rounds_by_phase.")):
+        print(f"{k}: {src[k]}")
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="review-budget.py", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd")
+    r = sub.add_parser("round")
+    r.add_argument("--state", required=True)
+    r.add_argument("--phase", required=True)
+    r.add_argument("--gate", required=True)
+    r.add_argument("--reviewer", required=True)
+    r.add_argument("--findings", required=True)
+    x = sub.add_parser("run")
+    x.add_argument("--state", required=True)
+    x.add_argument("--phase", required=True)
+    x.add_argument("--gate", required=True)
+    x.add_argument("--label", required=True)
+    x.add_argument("--tier", choices=TIERS + tuple(t.lower() for t in TIERS))
+    x.add_argument("--budget", type=int)
+    x.add_argument("command", nargs=argparse.REMAINDER)
+    o = sub.add_parser("report")
+    o.add_argument("--state", required=True)
+    o.add_argument("--format", choices=("md", "json"), default="md")
+    c = sub.add_parser("config")
+    c.add_argument("--json", action="store_true")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "round":
+            return cmd_round(a)
+        if a.cmd == "run":
+            return cmd_run(a)
+        if a.cmd == "report":
+            return cmd_report(a)
+        if a.cmd == "config":
+            return cmd_config(a)
+        p.print_usage(sys.stderr)
+        return 2
+    except UsageError as e:
+        print(f"review-budget: ERROR: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

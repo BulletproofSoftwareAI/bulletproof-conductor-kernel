@@ -329,6 +329,201 @@
       "type": ["object", "null"],
       "description": "Builder readback verification result. Null until builder reads back."
     },
+    "review_budget": {
+      "type": "object",
+      "description": "Review budget (conductor-kernel scripts/review-budget.py, the only writer). Round caps per review gate and wall-clock budgets per external validation: gates[] counts rounds per '<phase>:<gate>', open_items[] are blocking findings left when a cap was reached (carried into the final report), cap_hits[] is the audit record of every cap hit, stopped is set when a stop-level finding (rule D1: any open CRITICAL at the cap, including a missing or unrecognised severity and an earlier-round CRITICAL never marked resolved; or a security-critical one) or a MAJOR- or CRITICAL-tier validation timeout stopped the run.",
+      "properties": {
+        "config": {
+          "type": "object",
+          "description": "Effective caps at the last write (from lib/budget-defaults.yaml and CONDUCTOR_REVIEW_* / CONDUCTOR_VALIDATION_BUDGET_SECONDS)."
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "phase",
+              "gate",
+              "rounds_used",
+              "status"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "string"
+              },
+              "rounds_used": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_rounds": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "status": {
+                "enum": [
+                  "open",
+                  "passed",
+                  "carried_forward",
+                  "stopped"
+                ]
+              },
+              "history": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "over_cap_attempts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "findings": {
+                "type": "array",
+                "description": "Per-finding history of the gate: one entry per (id, normalised severity) reported, whether it was stop-level, the round it was first reported in, and resolved/resolved_round once a later findings file listed its id under \"resolved\". An unresolved stop-level entry counts in every later round of the gate.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "severity"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "id_key": {
+                      "type": "string",
+                      "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened)."
+                    },
+                    "severity": {
+                      "enum": [
+                        "CRITICAL",
+                        "HIGH",
+                        "MEDIUM",
+                        "LOW",
+                        "INFO"
+                      ]
+                    },
+                    "stop_level": {
+                      "type": "boolean"
+                    },
+                    "round": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "resolved": {
+                      "type": "boolean"
+                    },
+                    "resolved_round": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "open_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "severity",
+              "phase",
+              "gate",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "id_key": {
+                "type": "string",
+                "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened)."
+              },
+              "severity": {
+                "enum": [
+                  "CRITICAL",
+                  "HIGH",
+                  "MEDIUM",
+                  "LOW",
+                  "INFO"
+                ]
+              },
+              "severity_raw": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The severity as the reviewer reported it, when it differs from the normalised severity (null: none given)."
+              },
+              "phase": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "open",
+                  "blocks_run"
+                ]
+              }
+            }
+          }
+        },
+        "cap_hits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "at",
+              "kind",
+              "phase",
+              "gate",
+              "limit",
+              "action"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "review_rounds",
+                  "validation_time"
+                ]
+              },
+              "action": {
+                "enum": [
+                  "carry_forward",
+                  "stop"
+                ]
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "detected_by": {
+                "enum": [
+                  "runner_budget",
+                  "runner_signal",
+                  "validator_report"
+                ],
+                "description": "validation_time only: the runner killed the validator at the budget, the runner itself was signalled, or the validator reported its own budget timeout with a non-zero exit."
+              }
+            }
+          }
+        },
+        "stopped": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
     "remediation_loops": {
       "oneOf": [
         { "type": "integer", "minimum": 0 },
