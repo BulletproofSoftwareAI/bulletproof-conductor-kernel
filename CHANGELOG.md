@@ -4,6 +4,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+## 0.2.14 — 2026-12-13
+
 ### Added
 
 - **Unattended runs: every kernel ask point has a documented behaviour.** `lib/unattended-ask-points.json` lists each place in the agents, the canonical dispatcher block, the skills and the playbooks that asks, confirms with, escalates to or waits for a person. Each one says what happens when nobody can answer: a documented default, or a hard stop with a reason for risky actions only. See `docs/UNATTENDED.md`; the dev-domain conductor detects the mode (conductor-dev `scripts/run-mode.sh`).
@@ -44,7 +46,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
     never HIGH. The reported value is kept as `severity_raw` and shown in the report. A
     CRITICAL marked `"blocking": false` is still blocking.
     No configuration can lower it: `review_budget.stop_severities` always includes CRITICAL,
-    names are trimmed and case-folded, and an unknown severity name is a config error (exit 2).
+    names are trimmed and upper-cased, and an unknown severity name (aliases such as CRIT included) is a config error (exit 2).
   - **A findings file with a duplicated key is refused, not merged.** Any object, at any
     depth, with a key given more than once (exactly, or as a case variant such as `severity`
     and `Severity`), and any string that is not valid Unicode (a lone surrogate), makes the
