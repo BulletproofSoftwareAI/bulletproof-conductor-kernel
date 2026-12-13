@@ -2,6 +2,23 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Added
+
+- **Contract consumer tests for two upstream contracts.** Each vendors the upstream file under
+  `contracts/<repo>/`, pins its sha256 and source commit in `pin.json`, and runs in CI
+  (`kernel-tests`).
+  - `tests/test-memory-mcp-manifest.py`: every `mcp__bulletproof-memory__<tool>` and
+    `mcp__claude-memory__<tool>` reference in a tracked file must name a tool in
+    bulletproof-memory's `contracts/mcp-tools-v1.json`, and a glob must match at least one.
+    All 67 references found today resolve. Same test as conductor-dev's.
+  - `tests/test-events-v1-audit-event.py`: `schemas/events/audit-event.schema.json` must equal
+    the copy bulletproof-event-router's events/v1 embeds as `$defs/kernel_audit_event_v1`, and
+    events/v1 must accept a kernel-valid audit event wrapped per the documented mapping and
+    refuse one the kernel schema refuses. An edit to audit-event v1 now fails here until the
+    router's contract moves with it.
+
 ## 0.2.13 — 2026-12-10
 
 ### Docs
