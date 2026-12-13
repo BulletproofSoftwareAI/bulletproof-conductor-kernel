@@ -21,6 +21,13 @@ Subcommands
           (fail-safe: a blocker of unknown weight must not slip under the stop bar); the value
           as reported is kept as severity_raw for the report. A finding marked "blocking": false
           is left out unless its severity is a stop severity: a CRITICAL is always blocking.
+          Duplicate keys in one object (JSON allows them; a plain parser keeps the last): every
+          severity value is read and the most severe wins; "blocking" counts as false only when
+          every value is false; "security" counts as true when any value is true; any other key
+          ("id", "category", "findings", "resolved" ...) given twice with different values is a
+          usage error (exit 2). An id longer than 120 characters is stored as its first 103
+          characters, "#" and 16 hex digits of the SHA-256 of the full id, so ids that share a
+          long prefix stay distinct findings; "resolved" ids are mapped the same way.
           Resolution: a finding stays open until a later round of the same gate lists its id
           under "resolved". A stop-level finding (below) from an earlier round of the gate that
           is neither reported again nor listed under "resolved" is still open: it counts in this
@@ -57,7 +64,9 @@ Subcommands
           wall-clock budget of N s", printed by agy-print.sh and gemini-review.sh) is recorded the
           same way. Tiers MAJOR and CRITICAL stop the run on a validation timeout (an independent
           validation must not disappear silently at the highest tiers); lower tiers carry it
-          forward.
+          forward. The tier is --tier, else the state's "tier", stripped and case-folded; a state
+          tier that is not a string or not a known tier counts as CRITICAL (fail-safe), and no
+          tier at all as a lower tier.
           That report is believed only together with a non-zero exit: a validator that exits 0
           gave a verdict, whatever its output says. If the runner itself gets SIGTERM, SIGINT or
           SIGHUP, it kills the validator's group, records the cap hit and exits 124 as well. Keep
@@ -93,10 +102,11 @@ Exit status contract (what the conductor acts on):
              and a stderr line says the stop was not recorded (a run that must stop is never
              let through by a write error).
           2  usage, configuration or state error: the state file is unreadable, not valid JSON,
-             or its review_budget block is not the shape this script writes (a block, gate
-             entry, list or count of the wrong type), or a decision other than STOP could not
-             be written. Nothing is recorded and no decision line is printed; the conductor must
-             not proceed as if the gate passed. A corrupt block is never repaired or reset (a
+             nested too deeply to read, or its review_budget block is not the shape this script
+             writes (a block, gate entry, list, flag or count of the wrong type, a gate without
+             rounds_used or status, a "stopped" record without a reason), or a decision other
+             than STOP could not be written. Nothing is recorded and no decision line is
+             printed; the conductor must not proceed as if the gate passed. A corrupt block is never repaired or reset (a
              reset would give a capped gate fresh rounds).
   run     the validator's own exit status (0: it answered), except:
           124 a budget hit, and only that: the runner killed the validator at the budget, the
@@ -106,14 +116,21 @@ Exit status contract (what the conductor acts on):
               (detected_by says which of the three), unless a stderr line says the state could
               not be written, which only a STOP survives.
           125 the validator itself exited 124 without a budget hit (so 124 stays unambiguous).
+          128+N the validator was killed by signal N, not by this runner (not a budget hit).
           2   usage or state error, including a carried-forward budget hit that could not be
               recorded (stdout then ends with a VERDICT: ERROR block).
+          Overlaps: a validator's own exit 2 or 125 is passed through unchanged, so 2 and 125
+          can also come from the validator (agy-print.sh exits 2 on a usage error). That is
+          harmless: every one of 2, 125 and 128+N means "no verdict, not a budget hit" and is
+          handled as an ERROR; the runner's own 2, 125 and 128+N print a "review-budget:" line
+          on stderr saying which case it is.
 
 Python 3.8+, standard library only.
 """
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -150,6 +167,7 @@ SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 SEVERITY_ALIASES = {"crit": "CRITICAL", "med": "MEDIUM", "informational": "INFO"}
 GATE_STATUSES = ("open", "passed", "carried_forward", "stopped")
 RUN_ID_VAR = "REVIEW_BUDGET_RUN_ID"
+ID_MAX = 120
 VALIDATOR_OWN_124_EXIT = 125
 TIERS = ("TRIVIAL", "MINOR", "STANDARD", "MAJOR", "CRITICAL")
 STOP_TIERS_ON_VALIDATION_TIMEOUT = ("MAJOR", "CRITICAL")
@@ -321,6 +339,8 @@ def load_state(state_path):
         raise UsageError(f"state file not found: {state_path}")
     except ValueError as e:
         raise UsageError(f"state file is not valid JSON: {state_path}: {e}")
+    except RecursionError:
+        raise UsageError(f"state file is nested too deeply to read: {state_path}")
     except OSError as e:
         raise UsageError(f"state file unreadable: {state_path}: {e}")
     if not isinstance(state, dict):
@@ -347,8 +367,11 @@ def check_budget_block(state, state_path):
                             ("cap_hits", list, "list")):
         if key in rb and not isinstance(rb[key], kind):
             raise UsageError(f"{where}.{key} is not a JSON {name}")
-    if rb.get("stopped") is not None and not isinstance(rb["stopped"], dict):
-        raise UsageError(f"{where}.stopped is neither null nor a JSON object")
+    stopped = rb.get("stopped")
+    if stopped is not None and not (isinstance(stopped, dict) and isinstance(stopped.get("reason"), str)
+                                    and stopped["reason"].strip()):
+        # {} or a record without a reason would read as "not stopped" and let the run go on.
+        raise UsageError(f"{where}.stopped is neither null nor a stop record with a reason")
     for key in ("open_items", "cap_hits"):
         for n, entry in enumerate(rb.get(key, []), 1):
             if not isinstance(entry, dict):
@@ -356,10 +379,14 @@ def check_budget_block(state, state_path):
     for name, g in rb.get("gates", {}).items():
         if not isinstance(g, dict):
             raise UsageError(f"{where}.gates[{name!r}] is not a JSON object")
+        for k in ("rounds_used", "status"):
+            if k not in g:
+                # A missing count would restart the gate at round 1 (a silent reset).
+                raise UsageError(f"{where}.gates[{name!r}] has no {k}")
         for k in ("rounds_used", "over_cap_attempts"):
             if k in g and not _is_count(g[k]):
                 raise UsageError(f"{where}.gates[{name!r}].{k} is not a whole number: {g[k]!r}")
-        if "status" in g and g["status"] not in GATE_STATUSES:
+        if g["status"] not in GATE_STATUSES:
             raise UsageError(f"{where}.gates[{name!r}].status is not one of {GATE_STATUSES}: {g['status']!r}")
         for k in ("history", "findings"):
             if k in g and not isinstance(g[k], list):
@@ -369,6 +396,14 @@ def check_budget_block(state, state_path):
                     or e.get("severity") not in SEVERITIES):
                 raise UsageError(f"{where}.gates[{name!r}].findings entry {n} is not an object "
                                  f"with a string id and a known severity")
+            for k in ("resolved", "stop_level", "security"):
+                if k in e and not isinstance(e[k], bool):
+                    raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not "
+                                     f"true or false: {e[k]!r}")
+            for k in ("round", "resolved_round"):
+                if k in e and not _is_count(e[k]):
+                    raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not a "
+                                     f"whole number: {e[k]!r}")
 
 
 def try_save(state_path, state, lock_error):
@@ -377,7 +412,9 @@ def try_save(state_path, state, lock_error):
         return f"cannot take the state lock: {lock_error}"
     try:
         save_state(state_path, state)
-    except OSError as e:
+    except RecursionError:
+        return "the state is nested too deeply to write back"
+    except (OSError, ValueError) as e:
         return str(e)
     return None
 
@@ -464,9 +501,49 @@ def normalise_severity(raw):
     return "CRITICAL", False
 
 
+class _JSONObject(dict):
+    """A JSON object from a findings file that keeps every key/value pair, duplicate keys
+    included (json.load alone keeps only the last value of a duplicated key)."""
+    __slots__ = ("pairs",)
+
+
+def _object_pairs(pairs):
+    obj = _JSONObject(pairs)
+    obj.pairs = pairs
+    return obj
+
+
+def _pairs(obj):
+    return getattr(obj, "pairs", None) or list(obj.items())
+
+
+def _refuse_duplicates(obj, where, merged=()):
+    """A key given twice with different values is a usage error (exit 2), except the keys in
+    `merged`, which the caller combines fail-safe."""
+    seen = {}
+    for k, v in _pairs(obj):
+        if k in merged:
+            continue
+        if k in seen and seen[k] != v:
+            raise UsageError(f"{where}: key {k!r} is given more than once with different values")
+        seen[k] = v
+
+
+def _finding_id(raw):
+    """A finding's identity. Ids up to ID_MAX characters are kept as they are; a longer one is
+    shortened for display and made unique with a hash of the full id, so two long ids that
+    share a prefix stay two findings."""
+    text = str(raw)
+    if len(text) <= ID_MAX:
+        return text
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{text[:ID_MAX - 17]}#{digest}"
+
+
 def _severity_of(finding):
-    """(normalised, raw) from every key spelled "severity" in any case; the most severe wins."""
-    raws = [v for k, v in finding.items() if str(k).strip().casefold() == "severity"]
+    """(normalised, raw) from every key spelled "severity" in any case, duplicate keys
+    included; the most severe wins."""
+    raws = [v for k, v in _pairs(finding) if str(k).strip().casefold() == "severity"]
     if not raws:
         return "CRITICAL", None
     ranked = sorted(raws, key=lambda r: SEVERITIES.index(normalise_severity(r)[0]))
@@ -477,11 +554,14 @@ def load_findings(path, gate, round_no, stop_severities):
     """Return (findings, resolved_ids) from a findings file."""
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+            data = json.load(f, object_pairs_hook=_object_pairs)
     except (OSError, ValueError) as e:
         raise UsageError(f"findings file unreadable or not JSON: {path}: {e}")
+    except RecursionError:
+        raise UsageError(f"findings file is nested too deeply to read: {path}")
     resolved = []
     if isinstance(data, dict):
+        _refuse_duplicates(data, "findings file")
         resolved = data.get("resolved", [])
         if not isinstance(resolved, list) or not all(isinstance(r, str) for r in resolved):
             raise UsageError("'resolved' must be a JSON list of finding ids (strings)")
@@ -492,24 +572,31 @@ def load_findings(path, gate, round_no, stop_severities):
     for i, f in enumerate(data, 1):
         if not isinstance(f, dict):
             raise UsageError(f"finding {i} is not a JSON object")
+        # Duplicate keys: severity takes the most severe value, blocking counts as false only
+        # when every value is false, security as true when any value is true; any other key
+        # given twice with different values is refused.
+        _refuse_duplicates(f, f"finding {i}", merged=("blocking", "security")
+                           + tuple(k for k in f if str(k).strip().casefold() == "severity"))
         sev, raw = _severity_of(f)
+        blocking = [v for k, v in _pairs(f) if k == "blocking"]
+        non_blocking = bool(blocking) and all(v is False for v in blocking)
         # A CRITICAL (any stop severity) is always blocking, whatever the reviewer marked.
-        if f.get("blocking") is False and sev not in stop_severities:
+        if non_blocking and sev not in stop_severities:
             continue
         item = {
-            "id": str(f.get("id") or f"{gate}-r{round_no}-{i}")[:120],
+            "id": _finding_id(f.get("id") or f"{gate}-r{round_no}-{i}"),
             "severity": sev,
             "category": str(f.get("category") or "")[:60],
             "title": str(f.get("title") or f.get("summary") or "")[:300],
             "source": str(f.get("source") or "")[:80],
-            "security": f.get("security") is True,
+            "security": any(v is True for k, v in _pairs(f) if k == "security"),
         }
         if raw != sev:
             item["severity_raw"] = None if raw is None else str(raw)[:60]
-        if f.get("blocking") is False:
+        if non_blocking:
             item["reported_non_blocking"] = True
         out.append(item)
-    return out, [r[:120] for r in resolved]
+    return out, [_finding_id(r) for r in resolved]
 
 
 def _describe(f):
@@ -917,8 +1004,31 @@ def cmd_run(a):
             print(f"review-budget: the validator itself exited 124 without a budget hit; exiting "
                   f"{VALIDATOR_OWN_124_EXIT} so that 124 keeps meaning a budget hit", file=sys.stderr)
             return VALIDATOR_OWN_124_EXIT
+        if rc < 0:
+            # Killed by a signal that did not come from this runner: report it the way a shell
+            # does (128 + signal number), never as the runner's own codes.
+            print(f"review-budget: the validator was killed by signal {-rc} (not a budget hit); "
+                  f"exiting {128 - rc}", file=sys.stderr)
+            return 128 - rc
         return rc
     return record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by)
+
+
+def effective_tier(cli_tier, state_tier):
+    """Return (tier, note). --tier wins; the state's tier is stripped and case-folded like a
+    severity. A state tier that is not a string or not a known tier counts as CRITICAL, the
+    strictest (fail-safe); no tier at all is "" (lower tiers' rule: carry forward)."""
+    if cli_tier:
+        return cli_tier.upper(), None
+    if state_tier is None or (isinstance(state_tier, str) and not state_tier.strip()):
+        return "", None
+    if isinstance(state_tier, str):
+        text = state_tier.strip().casefold()
+        for t in TIERS:
+            if text == t.casefold():
+                return t, None
+    return "CRITICAL", (f"the state's tier {state_tier!r} is not one of {', '.join(TIERS)}; "
+                        f"treated as CRITICAL, the strictest")
 
 
 def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None):
@@ -941,7 +1051,7 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
             state_error = str(e)
             state = {}  # decide from --tier alone; nothing is written
         rb = budget_block(state, cfg)
-        tier = (a.tier or state.get("tier") or "").upper()
+        tier, tier_note = effective_tier(a.tier, state.get("tier"))
         stop = tier in STOP_TIERS_ON_VALIDATION_TIMEOUT
         if interrupted_by is not None:
             reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} was stopped by "
@@ -952,6 +1062,8 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
             reason = (f"external validation {a.label} at gate {a.phase}:{a.gate} exceeded its "
                       f"wall-clock budget of {budget} s ({how} {elapsed:.0f} s); "
                       f"no independent verdict")
+        if tier_note:
+            reason += f" ({tier_note})"
         seq = 1 + sum(1 for h in rb["cap_hits"] if h.get("kind") == "validation_time")
         item = {"id": f"VALIDATION-TIMEOUT-{a.label}-{a.phase}-{a.gate}"[:112] + f"-{seq}",
                 "severity": "MEDIUM",

@@ -41,21 +41,32 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
     case (`Severity`, `SEVERITY`); the value is stripped of whitespace and newlines and
     case-folded, CRIT / MED / INFORMATIONAL are aliases, and a missing or unrecognised
     severity counts as CRITICAL, never HIGH. The reported value is kept as `severity_raw` and
-    shown in the report. A CRITICAL marked `"blocking": false` is still blocking.
+    shown in the report. A CRITICAL marked `"blocking": false` is still blocking. Duplicate
+    keys in a findings object are all read: the most severe severity wins, `blocking` is false
+    only if every value is, `security` is true if any value is, and any other key given twice
+    with different values (`id`, `findings`, `resolved` ...) is refused with exit 2. Ids longer
+    than 120 characters keep a display prefix plus a SHA-256 of the full id, so two long ids
+    that share a prefix are never merged.
   - **Resolution is explicit.** Each gate keeps a per-finding history (id, normalised
     severity, stop-level, resolved). A finding is resolved when a later findings file of the
     same gate lists its id under `"resolved"` (`{"findings": [...], "resolved": ["F1"]}`). A
     stop-level finding from an earlier round that is neither reported again nor resolved still
     counts: the gate cannot PASS, and at the cap the run stops.
   - **Corrupt or unwritable state is exit 2**, never a traceback and never a silent reset of a
-    gate's round count (a `review_budget` block, gate entry, list or count of the wrong type).
+    gate's round count (a `review_budget` block, gate entry, list, flag or count of the wrong
+    type, a gate without `rounds_used` or `status`, a `stopped` record without a reason, a
+    state nested too deeply to read or write).
     A STOP that cannot be written still prints STOP and exits 20 (`run`: 124 with
     `REVIEW-BUDGET: STOP`), with a stderr line saying it was not recorded; any other decision
     that cannot be written is exit 2.
   - **`run` exit 124 means a budget hit and nothing else**: the runner killed the validator at
     the budget, the runner itself was signalled, or the validator reported its own budget
     timeout (a `BUDGET:` line, believed only with a non-zero exit). The cap hit records which
-    (`detected_by`). A validator that exits 124 on its own is reported as 125.
+    (`detected_by`). A validator that exits 124 on its own is reported as 125, and one killed
+    by a signal it did not get from the runner as 128+N. A validator's own exit 2 or 125 passes
+    through unchanged; like the runner's, it means no verdict and no budget hit. The tier is
+    stripped and case-folded; a state tier that is not a string or not a known tier counts as
+    CRITICAL, so its timeout stops the run.
   - **Leftover processes are removed**: at the budget and after a normal exit, the runner
     signals the validator's process group and every process carrying the run's
     `REVIEW_BUDGET_RUN_ID` environment marker, which reaches descendants that left the group

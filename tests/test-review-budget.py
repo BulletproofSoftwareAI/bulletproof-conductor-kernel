@@ -711,6 +711,118 @@ check("MAJOR- or CRITICAL-tier validation timeout" in schema_text,
 check(vprose.count("`AGY_EXIT=125`") == 2,
       "gemini-validator.md: both modes say what exit 125 (the validator's own 124) means")
 
+# 12. Duplicate keys, tiers, off-schema state, long ids, signal exits ----------------------------
+def raw_rounds(text1, text2, cap="2"):
+    """Like two_rounds, with the findings files written as raw JSON text (duplicate keys)."""
+    d, state = project()
+    env = clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS=cap)
+    paths = []
+    for n, text in enumerate((text1, text2), 1):
+        paths.append(os.path.join(d, f"raw{n}.json"))
+        with open(paths[-1], "w") as f:
+            f.write(text)
+    rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "conductor-kernel:critic",
+        "--findings", paths[0]], env=env)
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g",
+                       "--reviewer", "conductor-kernel:critic", "--findings", paths[1]], env=env)
+    return rc, out, err, state_of(state).get("review_budget", {})
+
+
+dup_sev = '[{"id": "F1", "severity": "CRITICAL", "severity": "LOW", "title": "sqli"}]'
+rc, out, err, s = raw_rounds(dup_sev, dup_sev)
+check(rc == 20 and s["open_items"][0]["severity"] == "CRITICAL",
+      'D1: duplicate exact "severity" keys (CRITICAL, then LOW) at the cap -> STOP, stored CRITICAL',
+      f"rc={rc} out={out} {json.dumps(s.get('open_items'))}")
+d, state = project()
+ff = os.path.join(d, "dup-blocking.json")
+with open(ff, "w") as f:
+    f.write('[{"id": "F1", "severity": "HIGH", "blocking": true, "blocking": false}]')
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r", "--findings", ff])
+check(rc == 10, 'duplicate "blocking" (true, then false) still counts as blocking (REVISE, not PASS)',
+      f"rc={rc} out={out}")
+dup_secu = '[{"id": "F1", "severity": "HIGH", "security": true, "security": false}]'
+rc, out, err, s = raw_rounds(dup_secu, dup_secu)
+check(rc == 20, 'duplicate "security" (true, then false) at the cap is security-critical -> STOP', f"rc={rc} out={out}")
+crit_text = '[{"id": "F1", "severity": "CRITICAL"}]'
+for desc, text in [('"id" twice with different values', '[{"id": "F1", "id": "F2", "severity": "LOW"}]'),
+                   ('"resolved" twice', '{"findings": [], "resolved": [], "resolved": ["F1"]}'),
+                   ('"findings" twice', '{"findings": [{"id": "F1", "severity": "CRITICAL"}], "findings": []}')]:
+    rc, out, err, s = raw_rounds(crit_text, text)
+    check(rc == 2 and "more than once" in err and "Traceback" not in err,
+          f"a findings file with {desc} is refused (exit 2)", f"rc={rc} out={out} err={err}")
+rc, out, err, s = raw_rounds('[{"id": "F1", "severity": "LOW", "category": "x", "category": "x"}]',
+                             '[{"id": "F1", "severity": "LOW", "category": "x", "category": "x"}]')
+check(rc == 11, "a key repeated with the same value is accepted", f"rc={rc} err={err}")
+
+# Tier: stripped and case-folded; not a string or unknown -> CRITICAL (strictest), never a traceback.
+for tier_value, desc in [(5, "a number"), (["MAJOR"], "a list"), ("bogus", "an unknown name"),
+                         ("MAJOR ", '"MAJOR " (trailing space)'), (" critical\n", '" critical\\n"')]:
+    d, state = project()
+    st = state_of(state)
+    st["tier"] = tier_value
+    with open(state, "w") as f:
+        json.dump(st, f)
+    rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                       "--budget", "1", "--", "sleep", "30"])
+    s = state_of(state).get("review_budget", {})
+    check(rc == 124 and out.rstrip().splitlines()[-1] == "REVIEW-BUDGET: STOP" and "Traceback" not in err
+          and s.get("stopped") and len(s.get("cap_hits", [])) == 1,
+          f"run, state tier {desc}: the timeout is recorded and stops the run", f"rc={rc} out={out!r} err={err}")
+
+# Off-schema state is a state error, never a silent pass or reset.
+for desc, block in [("stopped is {}", {"stopped": {}}),
+                    ("stopped has no reason", {"stopped": {"at": "2026-12-01T00:00:00Z", "gate": "x"}}),
+                    ("a gate has no rounds_used", {"gates": {"2:g": {"phase": "2", "gate": "g", "status": "open"}}}),
+                    ("a gate has no status", {"gates": {"2:g": {"phase": "2", "gate": "g", "rounds_used": 1}}}),
+                    ('a gate finding has resolved: "false"',
+                     {"gates": {"2:g": {"phase": "2", "gate": "g", "rounds_used": 1, "status": "open",
+                                        "findings": [{"id": "F1", "severity": "CRITICAL", "stop_level": True,
+                                                      "round": 1, "resolved": "false"}]}}})]:
+    d, state = project()
+    st = state_of(state)
+    st["review_budget"] = block
+    with open(state, "w") as f:
+        json.dump(st, f)
+    with open(state, "rb") as f:
+        before = f.read()
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                       "--findings", findings_file(d, [])])
+    with open(state, "rb") as f:
+        after = f.read()
+    check(rc == 2 and out == "" and before == after and "Traceback" not in err,
+          f"off-schema state ({desc}) -> exit 2, nothing written", f"rc={rc} out={out!r} err={err}")
+d, state = project()
+with open(state, "w") as f:
+    f.write('{"tier": "STANDARD", "x": ' + "[" * 100000 + "]" * 100000 + "}")
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                   "--findings", findings_file(d, [])])
+check(rc == 2 and out == "" and "Traceback" not in err and "nested too deeply" in err,
+      "a deeply nested state file -> exit 2, not a RecursionError", err[-300:])
+deep = os.path.join(d, "deep.json")
+with open(deep, "w") as f:
+    f.write("[" * 100000 + "]" * 100000)
+d2, state2 = project()
+rc, out, err = rb(["round", "--state", state2, "--phase", "2", "--gate", "g", "--reviewer", "r", "--findings", deep])
+check(rc == 2 and "Traceback" not in err, "a deeply nested findings file -> exit 2", err[-300:])
+
+# Long ids keep their identity: resolving one never resolves another with the same prefix.
+long1, long2 = "A" * 120 + "1", "A" * 120 + "2"
+rc, out, err, s, _ = two_rounds([{"id": long1, "severity": "CRITICAL"}, {"id": long2, "severity": "CRITICAL"}],
+                                {"findings": [], "resolved": [long1]})
+ids = [e["id"] for e in s["gates"]["2:g"]["findings"]]
+check(rc == 20 and len(set(ids)) == 2 and all(len(i) <= 120 for i in ids)
+      and [e["resolved"] for e in s["gates"]["2:g"]["findings"]] == [True, False],
+      "two CRITICALs whose ids share 120 characters stay two findings; resolving one leaves the other open",
+      f"rc={rc} out={out} ids={ids}")
+
+# A validator killed by a signal (not by the runner) exits 128 + N, never 256 - N.
+d, state = project()
+rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--",
+                   "sh", "-c", "kill -9 $$"])
+check(rc == 128 + 9 and "signal 9" in err and "review_budget" not in state_of(state),
+      "a validator killed by SIGKILL (not by the runner) -> exit 137, nothing recorded", f"rc={rc} err={err}")
+check(vprose.count("128+N") >= 2, "gemini-validator.md: both modes say what 128+N means")
+
 for d in TMP:
     os.chmod(d, 0o700)
     shutil.rmtree(d, ignore_errors=True)
