@@ -37,16 +37,22 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   `tests/test-review-budget.py`.
   - **Rule D1: at the round cap, ANY open CRITICAL finding stops the run**, whatever its
     category; a security-critical finding (CRITICAL or HIGH with a security category,
-    `security: true` or a security reviewer) stops it too. The severity key is read in any
-    case (`Severity`, `SEVERITY`); the value is stripped of whitespace and newlines and
-    case-folded, CRIT / MED / INFORMATIONAL are aliases, and a missing or unrecognised
-    severity counts as CRITICAL, never HIGH. The reported value is kept as `severity_raw` and
-    shown in the report. A CRITICAL marked `"blocking": false` is still blocking. Duplicate
-    keys in a findings object are all read: the most severe severity wins, `blocking` is false
-    only if every value is, `security` is true if any value is, and any other key given twice
-    with different values (`id`, `findings`, `resolved` ...) is refused with exit 2. Ids longer
-    than 120 characters keep a display prefix plus a SHA-256 of the full id, so two long ids
-    that share a prefix are never merged.
+    `security: true` or a security reviewer) stops it too. Every key of a findings file is
+    read in any case (`Severity`, `SEVERITY`, `"Security": true`, `"Category": "security"`);
+    the severity value is stripped of whitespace and newlines and case-folded, CRIT / MED /
+    INFORMATIONAL are aliases, and a missing or unrecognised severity counts as CRITICAL,
+    never HIGH. The reported value is kept as `severity_raw` and shown in the report. A
+    CRITICAL marked `"blocking": false` is still blocking.
+  - **A findings file with a duplicated key is refused, not merged.** Any object, at any
+    depth, with a key given more than once (exactly, or as a case variant such as `severity`
+    and `Severity`), and any string that is not valid Unicode (a lone surrogate), makes the
+    whole file invalid: exit 2, a stderr line naming the key and its path, nothing recorded
+    and no round consumed. The same file is refused on every call, so it can neither burn
+    rounds nor stand in for a review; an already-recorded STOP is still returned first.
+  - **A finding's identity is the SHA-256 of its full id** (`id_key` in the state), kept
+    apart from the id shown in reports (an id over 120 characters is shown as a prefix plus
+    16 hex digits of that hash). `"resolved"` matches full ids only, so ids that share a long
+    prefix stay distinct and no crafted id can resolve another finding.
   - **Resolution is explicit.** Each gate keeps a per-finding history (id, normalised
     severity, stop-level, resolved). A finding is resolved when a later findings file of the
     same gate lists its id under `"resolved"` (`{"findings": [...], "resolved": ["F1"]}`). A

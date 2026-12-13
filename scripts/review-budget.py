@@ -21,13 +21,21 @@ Subcommands
           (fail-safe: a blocker of unknown weight must not slip under the stop bar); the value
           as reported is kept as severity_raw for the report. A finding marked "blocking": false
           is left out unless its severity is a stop severity: a CRITICAL is always blocking.
-          Duplicate keys in one object (JSON allows them; a plain parser keeps the last): every
-          severity value is read and the most severe wins; "blocking" counts as false only when
-          every value is false; "security" counts as true when any value is true; any other key
-          ("id", "category", "findings", "resolved" ...) given twice with different values is a
-          usage error (exit 2). An id longer than 120 characters is stored as its first 103
-          characters, "#" and 16 hex digits of the SHA-256 of the full id, so ids that share a
-          long prefix stay distinct findings; "resolved" ids are mapped the same way.
+          Every key (severity, blocking, security, id, category, findings, resolved ...) is read
+          case-insensitively: "Security": true and "Category": "security" count. A key given
+          more than once in one object, at any depth, exactly or as a case variant ("severity"
+          and "Severity"), makes the whole file invalid (JSON allows duplicates and a plain
+          parser keeps the last, so a crafted file could hide a CRITICAL): exit 2, a stderr line
+          naming the key and where it is, nothing recorded. So does a string that is not valid
+          Unicode (a lone surrogate such as \\ud800). An exit 2 consumes no round and changes
+          no state; the same file is refused again on every call, so it can neither burn rounds
+          nor stand in for a review: the caller must fix the file (or the reviewer) and call
+          again, never proceed as if the round had been recorded. An already-recorded STOP is
+          still returned first.
+          A finding's identity is the SHA-256 of its full id (id_key in the state); the id shown
+          in reports is the id as given, or for an id longer than 120 characters its first 103
+          characters, "#" and 16 hex digits of that SHA-256. "resolved" matches full ids only,
+          so no id (a crafted 120-character one included) can resolve a different finding.
           Resolution: a finding stays open until a later round of the same gate lists its id
           under "resolved". A stop-level finding (below) from an earlier round of the gate that
           is neither reported again nor listed under "resolved" is still open: it counts in this
@@ -396,6 +404,8 @@ def check_budget_block(state, state_path):
                     or e.get("severity") not in SEVERITIES):
                 raise UsageError(f"{where}.gates[{name!r}].findings entry {n} is not an object "
                                  f"with a string id and a known severity")
+            if "id_key" in e and not isinstance(e["id_key"], str):
+                raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: id_key is not a string")
             for k in ("resolved", "stop_level", "security"):
                 if k in e and not isinstance(e[k], bool):
                     raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not "
@@ -501,38 +511,55 @@ def normalise_severity(raw):
     return "CRITICAL", False
 
 
-class _JSONObject(dict):
-    """A JSON object from a findings file that keeps every key/value pair, duplicate keys
-    included (json.load alone keeps only the last value of a duplicated key)."""
-    __slots__ = ("pairs",)
+class _Pairs(list):
+    """A JSON object from a findings file, kept as its (key, value) pairs so that a key given
+    twice is seen (json.load alone keeps only the last value)."""
 
 
-def _object_pairs(pairs):
-    obj = _JSONObject(pairs)
-    obj.pairs = pairs
-    return obj
+def _strict_json(value, path):
+    """Return value with every object turned into a dict. Fail closed (UsageError, exit 2) on
+    any object, at any depth, that has a key more than once, exactly or as a case variant
+    ("severity"/"Severity"), and on any string that is not valid Unicode (a lone surrogate)."""
+    if isinstance(value, _Pairs):
+        out, seen = {}, {}
+        for k, v in value:
+            _valid_text(k, f"{path} (a key)")
+            norm = k.strip().casefold()
+            if norm in seen:
+                raise UsageError(f"findings file: key {k!r} at {path} repeats key {seen[norm]!r} "
+                                 f"(a key may appear only once per object, in any letter case); "
+                                 f"the file is refused and nothing is recorded")
+            seen[norm] = k
+            out[k] = _strict_json(v, f"{path}[{k!r}]")
+        return out
+    if isinstance(value, list):
+        return [_strict_json(v, f"{path}[{i}]") for i, v in enumerate(value)]
+    if isinstance(value, str):
+        _valid_text(value, path)
+    return value
 
 
-def _pairs(obj):
-    return getattr(obj, "pairs", None) or list(obj.items())
+def _valid_text(text, where):
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise UsageError(f"findings file: the string at {where} is not valid Unicode (a lone "
+                         f"surrogate such as \\ud800); the file is refused and nothing is recorded")
 
 
-def _refuse_duplicates(obj, where, merged=()):
-    """A key given twice with different values is a usage error (exit 2), except the keys in
-    `merged`, which the caller combines fail-safe."""
-    seen = {}
-    for k, v in _pairs(obj):
-        if k in merged:
-            continue
-        if k in seen and seen[k] != v:
-            raise UsageError(f"{where}: key {k!r} is given more than once with different values")
-        seen[k] = v
+def _get(obj, name, default=None):
+    """The value of the one key of obj spelled `name` in any letter case (with surrounding
+    whitespace ignored); duplicates were refused by _strict_json."""
+    for k, v in obj.items():
+        if k.strip().casefold() == name:
+            return v
+    return default
 
 
 def _finding_id(raw):
-    """A finding's identity. Ids up to ID_MAX characters are kept as they are; a longer one is
-    shortened for display and made unique with a hash of the full id, so two long ids that
-    share a prefix stay two findings."""
+    """The display form of a finding id: up to ID_MAX characters as given, a longer one
+    shortened and suffixed with 16 hex digits of its SHA-256. Display only: identity is
+    _id_key."""
     text = str(raw)
     if len(text) <= ID_MAX:
         return text
@@ -540,63 +567,60 @@ def _finding_id(raw):
     return f"{text[:ID_MAX - 17]}#{digest}"
 
 
-def _severity_of(finding):
-    """(normalised, raw) from every key spelled "severity" in any case, duplicate keys
-    included; the most severe wins."""
-    raws = [v for k, v in _pairs(finding) if str(k).strip().casefold() == "severity"]
-    if not raws:
-        return "CRITICAL", None
-    ranked = sorted(raws, key=lambda r: SEVERITIES.index(normalise_severity(r)[0]))
-    return normalise_severity(ranked[0])[0], ranked[0]
+def _id_key(raw):
+    """A finding's identity: the SHA-256 of the full id. Two ids are the same finding only if
+    they are equal in full, so no id (however crafted) can stand for another."""
+    return hashlib.sha256(str(raw).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+_MISSING = object()
 
 
 def load_findings(path, gate, round_no, stop_severities):
-    """Return (findings, resolved_ids) from a findings file."""
+    """Return (findings, resolved_keys) from a findings file."""
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f, object_pairs_hook=_object_pairs)
+            data = json.load(f, object_pairs_hook=_Pairs)
+        data = _strict_json(data, "$")
     except (OSError, ValueError) as e:
         raise UsageError(f"findings file unreadable or not JSON: {path}: {e}")
     except RecursionError:
         raise UsageError(f"findings file is nested too deeply to read: {path}")
     resolved = []
     if isinstance(data, dict):
-        _refuse_duplicates(data, "findings file")
-        resolved = data.get("resolved", [])
+        resolved = _get(data, "resolved", [])
         if not isinstance(resolved, list) or not all(isinstance(r, str) for r in resolved):
             raise UsageError("'resolved' must be a JSON list of finding ids (strings)")
-        data = data.get("findings")
+        data = _get(data, "findings")
     if not isinstance(data, list):
         raise UsageError("findings must be a JSON list or an object with a 'findings' list")
     out = []
     for i, f in enumerate(data, 1):
         if not isinstance(f, dict):
             raise UsageError(f"finding {i} is not a JSON object")
-        # Duplicate keys: severity takes the most severe value, blocking counts as false only
-        # when every value is false, security as true when any value is true; any other key
-        # given twice with different values is refused.
-        _refuse_duplicates(f, f"finding {i}", merged=("blocking", "security")
-                           + tuple(k for k in f if str(k).strip().casefold() == "severity"))
-        sev, raw = _severity_of(f)
-        blocking = [v for k, v in _pairs(f) if k == "blocking"]
-        non_blocking = bool(blocking) and all(v is False for v in blocking)
+        raw = _get(f, "severity", _MISSING)
+        sev = normalise_severity(None if raw is _MISSING else raw)[0]
+        raw = None if raw is _MISSING else raw
+        non_blocking = _get(f, "blocking") is False
         # A CRITICAL (any stop severity) is always blocking, whatever the reviewer marked.
         if non_blocking and sev not in stop_severities:
             continue
+        full_id = _get(f, "id") or f"{gate}-r{round_no}-{i}"
         item = {
-            "id": _finding_id(f.get("id") or f"{gate}-r{round_no}-{i}"),
+            "id": _finding_id(full_id),
+            "id_key": _id_key(full_id),
             "severity": sev,
-            "category": str(f.get("category") or "")[:60],
-            "title": str(f.get("title") or f.get("summary") or "")[:300],
-            "source": str(f.get("source") or "")[:80],
-            "security": any(v is True for k, v in _pairs(f) if k == "security"),
+            "category": str(_get(f, "category") or "")[:60],
+            "title": str(_get(f, "title") or _get(f, "summary") or "")[:300],
+            "source": str(_get(f, "source") or "")[:80],
+            "security": _get(f, "security") is True,
         }
         if raw != sev:
             item["severity_raw"] = None if raw is None else str(raw)[:60]
         if non_blocking:
             item["reported_non_blocking"] = True
         out.append(item)
-    return out, [_finding_id(r) for r in resolved]
+    return out, [(_id_key(r), _finding_id(r)) for r in resolved]
 
 
 def _describe(f):
@@ -634,41 +658,48 @@ def is_security_critical(finding, cfg, reviewer):
 
 # ---------------------------------------------------------------- round
 
-def track_findings(gate, findings, resolved_ids, round_no, cfg, reviewer):
+def _key_of(entry):
+    """Identity of a recorded finding: its id_key, or (an entry written before id_key existed)
+    the SHA-256 of its stored id."""
+    return entry.get("id_key") or _id_key(entry.get("id"))
+
+
+def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
     """Keep the gate's per-finding history; return the stop-level findings of earlier rounds
     that are still open (never listed under "resolved", not reported again in this round).
 
-    gate["findings"] holds one entry per (id, severity) reported at the gate: the normalised
-    severity, whether it was stop-level, the round it was first reported in, and resolved /
-    resolved_round once a later round lists its id under "resolved". Resolving an id resolves
-    every earlier entry with that id; a finding reported in this round stays open."""
+    gate["findings"] holds one entry per (id, severity) reported at the gate: the display id,
+    id_key (the SHA-256 of the full id, the identity), the normalised severity, whether it was
+    stop-level, the round it was first reported in, and resolved / resolved_round once a later
+    round lists its full id under "resolved". Resolving an id resolves every earlier entry with
+    that full id; a finding reported in this round stays open."""
     seen = gate.setdefault("findings", [])
     for e in seen:
-        if not e.get("resolved") and e["id"] in resolved_ids:
+        if not e.get("resolved") and _key_of(e) in resolved_keys:
             e["resolved"], e["resolved_round"] = True, round_no
-    current = {(f["id"], f["severity"]) for f in findings}
+    current = {(f["id_key"], f["severity"]) for f in findings}
     carried, carried_keys = [], set()
     for e in seen:
-        k = (e["id"], e["severity"])
+        k = (_key_of(e), e["severity"])
         if e.get("stop_level") and not e.get("resolved") and k not in current and k not in carried_keys:
             carried_keys.add(k)
             first = e.get("round") if _is_count(e.get("round")) else 0
-            carried.append({"id": e["id"], "severity": e["severity"],
+            carried.append({"id": e["id"], "id_key": _key_of(e), "severity": e["severity"],
                             "category": str(e.get("category") or ""), "title": str(e.get("title") or ""),
                             "source": str(e.get("source") or ""), "security": e.get("security") is True,
                             "carried_from_round": first})
-    open_entries = {(e["id"], e["severity"]): e for e in seen if not e.get("resolved")}
+    open_entries = {(_key_of(e), e["severity"]): e for e in seen if not e.get("resolved")}
     for f in findings:
         stop_level = stops_run(f, cfg, reviewer)
-        e = open_entries.get((f["id"], f["severity"]))
+        e = open_entries.get((f["id_key"], f["severity"]))
         if e is not None:
             e["stop_level"] = bool(e.get("stop_level")) or stop_level
             continue
-        e = {"id": f["id"], "severity": f["severity"], "category": f["category"],
+        e = {"id": f["id"], "id_key": f["id_key"], "severity": f["severity"], "category": f["category"],
              "title": f["title"], "source": f["source"], "security": f["security"],
              "stop_level": stop_level, "round": round_no, "resolved": False}
         seen.append(e)
-        open_entries[(f["id"], f["severity"])] = e
+        open_entries[(f["id_key"], f["severity"])] = e
     return carried
 
 
@@ -722,22 +753,22 @@ def cmd_round(a):
         else:
             round_no = int(gate.get("rounds_used") or 0) + 1
             gate["rounds_used"] = round_no
-        findings, resolved_ids = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"])
-        carried = track_findings(gate, findings, resolved_ids, round_no, cfg, a.reviewer)
+        findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"])
+        carried = track_findings(gate, findings, {k for k, _ in resolved}, round_no, cfg, a.reviewer)
         if over_cap:
             # The same unresolved finding reported again is already an open item. Ids come from
             # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
             # category, and a stop-level finding is never set aside as a re-report.
-            known = {(i.get("id"), i.get("severity"), i.get("category")) for i in rb["open_items"]
+            known = {(_key_of(i), i.get("severity"), i.get("category")) for i in rb["open_items"]
                      if i.get("phase") == a.phase and i.get("gate") == a.gate}
             findings = [f for f in findings
                         if stops_run(f, cfg, a.reviewer)
-                        or (f["id"], f["severity"], f["category"]) not in known]
+                        or (f["id_key"], f["severity"], f["category"]) not in known]
         findings += carried
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
              "ids": [f["id"] for f in findings]}, **({"over_cap": True} if over_cap else {}),
-            **({"resolved": resolved_ids} if resolved_ids else {}),
+            **({"resolved": [d for _, d in resolved]} if resolved else {}),
             **({"carried": [f["id"] for f in carried]} if carried else {})))
 
         if over_cap and not findings:

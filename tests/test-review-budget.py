@@ -25,6 +25,7 @@ Every case works on a temp copy of a state file; nothing outside temp dirs is wr
 Usage: python3 tests/test-review-budget.py      Exit 0 = all pass.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -522,12 +523,21 @@ rc, rep, _ = rb(["report", "--state", state])
 check("| F1 | CRITICAL (reported as 'CRIT') | correctness |" in rep,
       "the report shows the normalised severity and the value as reported", rep)
 
-# 8b. The severity key in any case; when two spellings disagree, the more severe wins.
+# 8b. Every key in any case; two spellings of one key in one object refuse the file (section 12).
 for f, desc in [([{"id": "F1", "Severity": "CRITICAL"}], '"Severity"'),
-                ([{"id": "F1", "SEVERITY": " critical "}], '"SEVERITY"'),
-                ([{"id": "F1", "severity": "LOW", "Severity": "CRITICAL"}], '"severity": LOW + "Severity": CRITICAL')]:
+                ([{"id": "F1", "SEVERITY": " critical "}], '"SEVERITY"')]:
     rc, out, err, s, _ = two_rounds(f, f)
     check(rc == 20, f"D1: key {desc} at the cap -> STOP", f"rc={rc} out={out}")
+f = [{"id": "F1", "severity": "LOW", "Severity": "CRITICAL"}]
+rc, out, err, s, _ = two_rounds(f, f)
+check(rc == 2 and out == "" and "'Severity'" in err and "Traceback" not in err,
+      '"severity": LOW + "Severity": CRITICAL in one finding -> exit 2, the key named', f"rc={rc} out={out} err={err}")
+for f, desc in [([{"id": "F1", "severity": "HIGH", "Security": True, "category": "logic"}], '"Security": true'),
+                ([{"id": "F1", "severity": "HIGH", "Category": "security"}], '"Category": "security"')]:
+    rc, out, err, s, _ = two_rounds(f, f)
+    check(rc == 20, f"a single {desc} on a HIGH at the cap is security-critical -> STOP", f"rc={rc} out={out}")
+rc, out, err, s, _ = two_rounds([], [{"id": "F2", "severity": "MEDIUM", "Blocking": False}])
+check(rc == 0, 'a MEDIUM with "Blocking": false is not a blocker (PASS)', f"rc={rc} out={out}")
 
 # 8c. A CRITICAL marked "blocking": false is still blocking; a MEDIUM one is still left out.
 f = [{"id": "F1", "severity": "CRITICAL", "blocking": False, "title": "data loss"}]
@@ -728,31 +738,68 @@ def raw_rounds(text1, text2, cap="2"):
     return rc, out, err, state_of(state).get("review_budget", {})
 
 
-dup_sev = '[{"id": "F1", "severity": "CRITICAL", "severity": "LOW", "title": "sqli"}]'
-rc, out, err, s = raw_rounds(dup_sev, dup_sev)
-check(rc == 20 and s["open_items"][0]["severity"] == "CRITICAL",
-      'D1: duplicate exact "severity" keys (CRITICAL, then LOW) at the cap -> STOP, stored CRITICAL',
-      f"rc={rc} out={out} {json.dumps(s.get('open_items'))}")
-d, state = project()
-ff = os.path.join(d, "dup-blocking.json")
-with open(ff, "w") as f:
-    f.write('[{"id": "F1", "severity": "HIGH", "blocking": true, "blocking": false}]')
-rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r", "--findings", ff])
-check(rc == 10, 'duplicate "blocking" (true, then false) still counts as blocking (REVISE, not PASS)',
-      f"rc={rc} out={out}")
-dup_secu = '[{"id": "F1", "severity": "HIGH", "security": true, "security": false}]'
-rc, out, err, s = raw_rounds(dup_secu, dup_secu)
-check(rc == 20, 'duplicate "security" (true, then false) at the cap is security-critical -> STOP', f"rc={rc} out={out}")
+# A key given twice in one object, at any depth, exactly or in another letter case, refuses the
+# whole file: exit 2, the key named, nothing recorded, no round consumed (D2-1: merging duplicates
+# let a CRITICAL hidden in a duplicate slip past).
 crit_text = '[{"id": "F1", "severity": "CRITICAL"}]'
-for desc, text in [('"id" twice with different values', '[{"id": "F1", "id": "F2", "severity": "LOW"}]'),
-                   ('"resolved" twice', '{"findings": [], "resolved": [], "resolved": ["F1"]}'),
-                   ('"findings" twice', '{"findings": [{"id": "F1", "severity": "CRITICAL"}], "findings": []}')]:
-    rc, out, err, s = raw_rounds(crit_text, text)
-    check(rc == 2 and "more than once" in err and "Traceback" not in err,
-          f"a findings file with {desc} is refused (exit 2)", f"rc={rc} out={out} err={err}")
-rc, out, err, s = raw_rounds('[{"id": "F1", "severity": "LOW", "category": "x", "category": "x"}]',
-                             '[{"id": "F1", "severity": "LOW", "category": "x", "category": "x"}]')
-check(rc == 11, "a key repeated with the same value is accepted", f"rc={rc} err={err}")
+for desc, text, key in [
+        ('exact "severity" (CRITICAL, then LOW)',
+         '[{"id": "F1", "severity": "CRITICAL", "severity": "LOW", "title": "sqli"}]', "'severity'"),
+        ('"blocking" (true, then false)', '[{"id": "F1", "severity": "HIGH", "blocking": true, "blocking": false}]',
+         "'blocking'"),
+        ('"security" (true, then false)', '[{"id": "F1", "severity": "HIGH", "security": true, "security": false}]',
+         "'security'"),
+        ('"id" with different values', '[{"id": "F1", "id": "F2", "severity": "LOW"}]', "'id'"),
+        ('"resolved" (top level)', '{"findings": [], "resolved": [], "resolved": ["F1"]}', "'resolved'"),
+        ('"findings" (top level)', '{"findings": [{"id": "F1", "severity": "CRITICAL"}], "findings": []}', "'findings'"),
+        ('"category" with the same value', '[{"id": "F1", "severity": "LOW", "category": "x", "category": "x"}]',
+         "'category'"),
+        ('reproA: "findings" twice, values equal under last-key-wins, CRITICAL hidden in the first',
+         '{"findings":[{"id":"F1","severity":"CRITICAL","severity":"LOW","title":"sqli"}],'
+         '"findings":[{"id":"F1","severity":"LOW","title":"sqli"}]}', "'findings'"),
+        ('a case variant ("Findings" beside "findings")',
+         '{"findings": [{"id": "F1", "severity": "CRITICAL"}], "Findings": []}', "'Findings'"),
+        ('a case variant ("ID" beside "id")', '[{"id": "F1", "ID": "F1", "severity": "LOW"}]', "'ID'"),
+        ('a duplicate nested inside a finding', '[{"id": "F1", "severity": "LOW", "meta": {"a": 1, "a": 1}}]',
+         "$[0]['meta']")]:
+    rc, out, err, s = raw_rounds(text, text)
+    check(rc == 2 and out == "" and key in err and "repeats key" in err and "Traceback" not in err
+          and s.get("gates", {}).get("2:g", {}).get("rounds_used", 0) == 0 and not s.get("open_items"),
+          f"a findings file with {desc} -> exit 2 naming the key, nothing recorded",
+          f"rc={rc} out={out!r} err={err} state={json.dumps(s)}")
+# t_dup case B (cap 1): the security HIGH hidden in the first "findings" value must not PASS.
+d, state = project()
+ff = os.path.join(d, "dupB.json")
+with open(ff, "w") as f:
+    f.write('{"findings":[{"id":"S1","severity":"HIGH","category":"security","blocking":true,"blocking":false}],'
+            '"findings":[{"id":"S1","severity":"HIGH","category":"security","blocking":false}]}')
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "conductor-kernel:critic",
+                   "--findings", ff], env=clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS="1"))
+check(rc == 2 and out == "" and "'findings'" in err and "review_budget" not in state_of(state),
+      "t_dup B: a security HIGH hidden in the first of two \"findings\" values -> exit 2 (never PASS)",
+      f"rc={rc} out={out!r} err={err}")
+# An exit 2 is the same on every call: the round is neither consumed nor frozen, and once the file
+# is fixed the next call is round 1.
+d, state = project()
+with open(ff, "w") as f:
+    f.write('[{"id": "F1", "severity": "LOW", "severity": "CRITICAL"}]')
+rcs = [rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r", "--findings", ff])[0]
+       for _ in range(3)]
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                   "--findings", findings_file(d, [{"id": "F1", "severity": "CRITICAL"}])])
+check(rcs == [2, 2, 2] and rc == 10 and state_of(state)["review_budget"]["gates"]["2:g"]["rounds_used"] == 1,
+      "a refused file is refused on every call and burns no round; the fixed file is round 1",
+      f"rcs={rcs} rc={rc} out={out}")
+# A lone surrogate in an id or title: exit 2 with a clear message, nothing recorded, no round consumed.
+for where, f in [("an id", [{"id": "F\ud800", "severity": "LOW"}]),
+                 ("a title", [{"id": "F1", "severity": "LOW", "title": "x\ud800"}]),
+                 ("a long id", [{"id": "A" * 130 + "\ud800", "severity": "CRITICAL"}])]:
+    d, state = project()
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                       "--findings", findings_file(d, f)])
+    check(rc == 2 and out == "" and "not valid Unicode" in err and "review_budget" not in state_of(state)
+          and "Traceback" not in err,
+          f"a lone surrogate in {where} -> exit 2 'not valid Unicode', nothing recorded", f"rc={rc} out={out!r} err={err}")
 
 # Tier: stripped and case-folded; not a string or unknown -> CRITICAL (strictest), never a traceback.
 for tier_value, desc in [(5, "a number"), (["MAJOR"], "a list"), ("bogus", "an unknown name"),
@@ -814,6 +861,14 @@ check(rc == 20 and len(set(ids)) == 2 and all(len(i) <= 120 for i in ids)
       and [e["resolved"] for e in s["gates"]["2:g"]["findings"]] == [True, False],
       "two CRITICALs whose ids share 120 characters stay two findings; resolving one leaves the other open",
       f"rc={rc} out={out} ids={ids}")
+# Identity is the full id: a crafted 120-character id equal to a long id's display form resolves nothing.
+long_id = "B" * 200
+display = long_id[:103] + "#" + hashlib.sha256(long_id.encode("utf-8")).hexdigest()[:16]
+rc, out, err, s, _ = two_rounds([{"id": long_id, "severity": "CRITICAL"}], {"findings": [], "resolved": [display]})
+check(len(display) == 120 and rc == 20 and s["gates"]["2:g"]["findings"][0]["id"] == display
+      and s["gates"]["2:g"]["findings"][0]["resolved"] is False,
+      "resolving a crafted id equal to a long id's display form leaves the long CRITICAL open -> STOP",
+      f"rc={rc} out={out}")
 
 # A validator killed by a signal (not by the runner) exits 128 + N, never 256 - N.
 d, state = project()

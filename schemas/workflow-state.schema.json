@@ -393,6 +393,10 @@
                     "id": {
                       "type": "string"
                     },
+                    "id_key": {
+                      "type": "string",
+                      "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened)."
+                    },
                     "severity": {
                       "enum": [
                         "CRITICAL",
@@ -436,6 +440,10 @@
             "properties": {
               "id": {
                 "type": "string"
+              },
+              "id_key": {
+                "type": "string",
+                "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened)."
               },
               "severity": {
                 "enum": [
