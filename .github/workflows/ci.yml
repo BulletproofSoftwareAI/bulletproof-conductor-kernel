@@ -108,3 +108,5 @@ jobs:
         run: bash tests/test-skill-mining-key-path.sh
       - name: The context-management skill names context-guard's tool and state as a plugin install exposes them
         run: python3 tests/test-context-guard-refs.py
+      - name: Every ask point in the prompts has a classified unattended behaviour
+        run: python3 tests/test-unattended-ask-points.py
