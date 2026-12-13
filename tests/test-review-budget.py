@@ -387,7 +387,9 @@ for desc, finding, reviewer, want in [
         ("security: true at CRITICAL", {"id": "C2", "severity": "CRITICAL", "security": True}, "conductor-kernel:critic", 20),
         ("a missing severity on a security finding counts as HIGH", {"id": "C3", "category": "authz"}, "conductor-kernel:critic", 20),
         ("a MEDIUM security finding is not critical", {"id": "C4", "severity": "MEDIUM", "category": "security"}, "conductor-kernel:critic", 11),
-        ("a HIGH non-security finding is not critical", {"id": "C5", "severity": "HIGH", "category": "performance"}, "conductor-kernel:critic", 11)]:
+        ("a HIGH non-security finding is not critical", {"id": "C5", "severity": "HIGH", "category": "performance"}, "conductor-kernel:critic", 11),
+        ("a CRITICAL non-security finding stops the run (D1)", {"id": "C6", "severity": "CRITICAL", "category": "correctness"}, "conductor-kernel:critic", 20),
+        ("a CRITICAL finding with no category stops the run", {"id": "C7", "severity": "CRITICAL", "title": "data loss"}, "conductor-kernel:critic", 20)]:
     d, state = project()
     ff = findings_file(d, [finding])
     env = clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS="1")

@@ -20,11 +20,12 @@ Subcommands
             REVIEW-BUDGET: REVISE        10   blocking findings, rounds left: fix and review again
             REVIEW-BUDGET: CARRY_FORWARD 11   cap reached; findings recorded as open items that
                                               go into the final report; the phase continues
-            REVIEW-BUDGET: STOP          20   cap reached with a security-critical finding (or the
-                                              run was already stopped): the run stops, reason given
+            REVIEW-BUDGET: STOP          20   cap reached with a stop-level finding: any CRITICAL
+                                              finding, or a security-critical one (or the run was
+                                              already stopped): the run stops, reason given
           A gate that has reached its cap never returns REVISE again. A later review of a
           carried-forward gate still has its findings read: new ones become open items (another
-          cap hit), and a new security-critical one stops the run.
+          cap hit), and a new stop-level one stops the run.
 
   run     Run one external validation under its wall-clock budget.
             review-budget.py run --state conductor-state.json --phase 2 --gate post_architect \\
@@ -93,6 +94,7 @@ BUILTIN = {
     "max_review_rounds": 2,
     "max_review_rounds_by_phase": {"3": 3, "3.5": 3, "4": 3},
     "validation_budget_seconds": 300,
+    "stop_severities": ["CRITICAL"],
     "security_stop_severities": ["CRITICAL", "HIGH"],
     "security_categories": ["security", "auth", "authn", "authz", "access-control", "crypto",
                             "secrets", "injection", "supply-chain", "privacy"],
@@ -223,9 +225,10 @@ def load_config():
         if not PHASE_RE.match(phase):
             raise UsageError(f"review_budget.max_review_rounds_by_phase: bad phase {phase!r}")
         _int_in(v, ROUNDS_RANGE, f"review_budget.max_review_rounds_by_phase.{phase}")
-    for key in ("security_stop_severities", "security_categories", "security_sources"):
+    for key in ("stop_severities", "security_stop_severities", "security_categories", "security_sources"):
         if not isinstance(cfg[key], list) or not all(isinstance(x, str) for x in cfg[key]):
             raise UsageError(f"review_budget.{key} must be a list of strings")
+    cfg["stop_severities"] = [s.upper() for s in cfg["stop_severities"]]
     cfg["security_stop_severities"] = [s.upper() for s in cfg["security_stop_severities"]]
     cfg["security_categories"] = [s.lower() for s in cfg["security_categories"]]
     cfg["security_sources"] = [s.lower() for s in cfg["security_sources"]]
@@ -329,6 +332,7 @@ def budget_block(state, cfg):
         "max_review_rounds": cfg["max_review_rounds"],
         "max_review_rounds_by_phase": dict(cfg["max_review_rounds_by_phase"]),
         "validation_budget_seconds": cfg["validation_budget_seconds"],
+        "stop_severities": list(cfg["stop_severities"]),
         "security_stop_severities": list(cfg["security_stop_severities"]),
     }
     return rb
@@ -364,6 +368,13 @@ def load_findings(path, gate, round_no):
             "security": f.get("security") is True,
         })
     return out
+
+
+def stops_run(finding, cfg, reviewer):
+    """A blocking finding that stops the run at the cap instead of being carried forward:
+    any finding whose severity is in stop_severities (CRITICAL by default, whatever its
+    category), or a security-critical one."""
+    return finding["severity"] in cfg["stop_severities"] or is_security_critical(finding, cfg, reviewer)
 
 
 def is_security_critical(finding, cfg, reviewer):
@@ -410,7 +421,7 @@ def cmd_round(a):
 
         # A gate that was carried forward gets no more review rounds, but a review that still
         # reaches it (a later work item under the same gate id, say) has its findings read and
-        # recorded like a round at the cap: a new security-critical finding still stops the run,
+        # recorded like a round at the cap: a new stop-level finding still stops the run,
         # and nothing a reviewer reports is dropped.
         over_cap = gate.get("status") == "carried_forward"
         if over_cap:
@@ -423,11 +434,11 @@ def cmd_round(a):
         if over_cap:
             # The same unresolved finding reported again is already an open item. Ids come from
             # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
-            # category, and a security-critical finding is never set aside as a re-report.
+            # category, and a stop-level finding is never set aside as a re-report.
             known = {(i.get("id"), i.get("severity"), i.get("category")) for i in rb["open_items"]
                      if i.get("phase") == a.phase and i.get("gate") == a.gate}
             findings = [f for f in findings
-                        if is_security_critical(f, cfg, a.reviewer)
+                        if stops_run(f, cfg, a.reviewer)
                         or (f["id"], f["severity"], f["category"]) not in known]
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
@@ -446,7 +457,7 @@ def cmd_round(a):
             reason = (f"round {round_no} of {cap}: {len(findings)} blocking finding(s); fix them "
                       f"and run review round {round_no + 1}")
         else:
-            critical = [f for f in findings if is_security_critical(f, cfg, a.reviewer)]
+            critical = [f for f in findings if stops_run(f, cfg, a.reviewer)]
             action = "stop" if critical else "carry_forward"
             gate["status"] = "stopped" if critical else "carried_forward"
             for f in findings:
@@ -456,7 +467,7 @@ def cmd_round(a):
             if critical:
                 ids = ", ".join(f"{f['id']} ({f['severity']} {f['category'] or f['source'] or 'security'})"
                                 for f in critical)
-                reason = (f"review cap of {cap} rounds reached at gate {key} with security-critical "
+                reason = (f"review cap of {cap} rounds reached at gate {key} with stop-level (CRITICAL or security-critical) "
                           f"blocking finding(s): {ids}")
                 rb["stopped"] = {"at": now(), "phase": a.phase, "gate": a.gate, "reason": reason,
                                  "finding_ids": [f["id"] for f in critical]}
@@ -701,7 +712,7 @@ def cmd_config(a):
         return 0
     print(f"defaults file: {DEFAULTS_FILE}")
     for k in ("max_review_rounds", "max_review_rounds_by_phase", "validation_budget_seconds",
-              "security_stop_severities", "security_categories", "security_sources"):
+              "stop_severities", "security_stop_severities", "security_categories", "security_sources"):
         print(f"{k}: {json.dumps(cfg[k])}  ({src.get(k)})")
     for k in sorted(s for s in src if s.startswith("max_review_rounds_by_phase.")):
         print(f"{k}: {src[k]}")

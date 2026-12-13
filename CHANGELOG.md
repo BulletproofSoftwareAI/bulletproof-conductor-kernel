@@ -26,7 +26,9 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   although Gemini had answered in about 45 s. `scripts/review-budget.py` is the bound: `round`
   records one review round of one gate and answers PASS, REVISE, CARRY_FORWARD (cap reached: the
   blocking findings become open items for the final report and the phase continues) or STOP (cap
-  reached with a security-critical finding, or the run was already stopped); `run` runs a
+  reached with a stop-level finding: any CRITICAL finding whatever its category, or a
+  security-critical one at CRITICAL or HIGH; or the run was already stopped. An unresolved
+  CRITICAL bug is never carried forward as passed); `run` runs a
   validator in its own process group under a wall-clock budget and records a timeout (also when
   the runner itself is signalled; a helper's own `BUDGET:` line counts only with a non-zero
   exit, so text in an answer cannot fake a timeout); `report`
