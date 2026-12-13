@@ -299,8 +299,16 @@ def load_config():
     for key in ("stop_severities", "security_stop_severities", "security_categories", "security_sources"):
         if not isinstance(cfg[key], list) or not all(isinstance(x, str) for x in cfg[key]):
             raise UsageError(f"review_budget.{key} must be a list of strings")
-    cfg["stop_severities"] = [s.upper() for s in cfg["stop_severities"]]
-    cfg["security_stop_severities"] = [s.upper() for s in cfg["security_stop_severities"]]
+    for key in ("stop_severities", "security_stop_severities"):
+        names = [s.strip().upper() for s in cfg[key]]
+        unknown = [s for s in names if s not in SEVERITIES]
+        if unknown:
+            raise UsageError(f"review_budget.{key}: unknown severity {unknown[0]!r}; "
+                             f"use {', '.join(SEVERITIES)}")
+        cfg[key] = names
+    # Rule D1 is a floor no configuration can lower: an open CRITICAL at the cap always stops.
+    if "CRITICAL" not in cfg["stop_severities"]:
+        cfg["stop_severities"] = ["CRITICAL"] + cfg["stop_severities"]
     cfg["security_categories"] = [s.lower() for s in cfg["security_categories"]]
     cfg["security_sources"] = [s.lower() for s in cfg["security_sources"]]
 

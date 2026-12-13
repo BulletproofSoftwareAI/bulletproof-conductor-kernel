@@ -43,6 +43,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
     INFORMATIONAL are aliases, and a missing or unrecognised severity counts as CRITICAL,
     never HIGH. The reported value is kept as `severity_raw` and shown in the report. A
     CRITICAL marked `"blocking": false` is still blocking.
+    No configuration can lower it: `review_budget.stop_severities` always includes CRITICAL,
+    names are trimmed and case-folded, and an unknown severity name is a config error (exit 2).
   - **A findings file with a duplicated key is refused, not merged.** Any object, at any
     depth, with a key given more than once (exactly, or as a case variant such as `severity`
     and `Severity`), and any string that is not valid Unicode (a lone surrogate), makes the

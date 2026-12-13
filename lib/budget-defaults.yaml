@@ -69,6 +69,7 @@ review_budget:
 
   # A blocking finding with a severity listed here stops the run at the cap,
   # whatever its category: an unresolved CRITICAL bug never counts as passed.
+  # CRITICAL always stops even if left out here (rule D1); an unknown name is an error.
   stop_severities: [CRITICAL]
   # A blocking finding is also stop-level (security-critical) when its severity
   # is listed here and

@@ -460,6 +460,29 @@ for text, what in [("review_budget:\n  max_review_rounds: [1, 2\n", "unclosed li
         bad(f"budget-defaults parser rejects {what}")
     except mod.UsageError:
         ok(f"budget-defaults parser rejects {what}")
+_saved_defaults = mod.DEFAULTS_FILE
+try:
+    for listed, what in [("[]", "an empty list"), ('[" CRITICAL"]', "a padded CRITICAL"),
+                         ("[HIGH]", "a list without CRITICAL"), ("[critical, high]", "lower case")]:
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tf:
+            tf.write(f"review_budget:\n  stop_severities: {listed}\n")
+        mod.DEFAULTS_FILE = tf.name
+        cfg, _ = mod.load_config()
+        check("CRITICAL" in cfg["stop_severities"],
+              f"stop_severities set to {what} still stops on CRITICAL (rule D1 floor)",
+              repr(cfg["stop_severities"]))
+        os.unlink(tf.name)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tf:
+        tf.write("review_budget:\n  stop_severities: [CRITICAL, SEVERE]\n")
+    mod.DEFAULTS_FILE = tf.name
+    try:
+        mod.load_config()
+        bad("an unknown severity name in stop_severities is a config error")
+    except mod.UsageError:
+        ok("an unknown severity name in stop_severities is a config error")
+    os.unlink(tf.name)
+finally:
+    mod.DEFAULTS_FILE = _saved_defaults
 d, state = project()
 rc, _, err = rb(["round", "--state", state, "--phase", "two", "--gate", "g", "--reviewer", "r",
                  "--findings", findings_file(d, [])])
