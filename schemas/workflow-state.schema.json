@@ -331,7 +331,7 @@
     },
     "review_budget": {
       "type": "object",
-      "description": "Review budget (conductor-kernel scripts/review-budget.py, the only writer). Round caps per review gate and wall-clock budgets per external validation: gates[] counts rounds per '<phase>:<gate>', open_items[] are blocking findings left when a cap was reached (carried into the final report), cap_hits[] is the audit record of every cap hit, stopped is set when a stop-level finding (any CRITICAL, or a security-critical one) or a MAJOR-tier validation timeout stopped the run.",
+      "description": "Review budget (conductor-kernel scripts/review-budget.py, the only writer). Round caps per review gate and wall-clock budgets per external validation: gates[] counts rounds per '<phase>:<gate>', open_items[] are blocking findings left when a cap was reached (carried into the final report), cap_hits[] is the audit record of every cap hit, stopped is set when a stop-level finding (rule D1: any open CRITICAL at the cap, including a missing or unrecognised severity and an earlier-round CRITICAL never marked resolved; or a security-critical one) or a MAJOR- or CRITICAL-tier validation timeout stopped the run.",
       "properties": {
         "config": {
           "type": "object",
@@ -379,6 +379,45 @@
               "over_cap_attempts": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "findings": {
+                "type": "array",
+                "description": "Per-finding history of the gate: one entry per (id, normalised severity) reported, whether it was stop-level, the round it was first reported in, and resolved/resolved_round once a later findings file listed its id under \"resolved\". An unresolved stop-level entry counts in every later round of the gate.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "severity"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "enum": [
+                        "CRITICAL",
+                        "HIGH",
+                        "MEDIUM",
+                        "LOW",
+                        "INFO"
+                      ]
+                    },
+                    "stop_level": {
+                      "type": "boolean"
+                    },
+                    "round": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "resolved": {
+                      "type": "boolean"
+                    },
+                    "resolved_round": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
               }
             }
           }
@@ -406,6 +445,13 @@
                   "LOW",
                   "INFO"
                 ]
+              },
+              "severity_raw": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The severity as the reviewer reported it, when it differs from the normalised severity (null: none given)."
               },
               "phase": {
                 "type": "string"
@@ -450,6 +496,14 @@
               "limit": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "detected_by": {
+                "enum": [
+                  "runner_budget",
+                  "runner_signal",
+                  "validator_report"
+                ],
+                "description": "validation_time only: the runner killed the validator at the budget, the runner itself was signalled, or the validator reported its own budget timeout with a non-zero exit."
               }
             }
           }

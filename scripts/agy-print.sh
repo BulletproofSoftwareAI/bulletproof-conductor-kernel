@@ -18,7 +18,9 @@
 #                       at the budget, and its own print timeout is set 10 s
 #                       earlier so it can end cleanly first.
 #   AGY_PRINT_TIMEOUT   agy --print-timeout value (default: budget - 10 s)
-#   AGY_OUTER_TIMEOUT   hard kill after N seconds (default: the budget)
+#   AGY_OUTER_TIMEOUT   hard kill after N seconds (default: the budget). It can
+#                       only shorten the kill: 0, a negative or non-numeric value,
+#                       or one above the budget is replaced by the budget.
 #   AGY_MAX_PROMPT_BYTES  refuse prompts larger than this (default 524288; macOS ARG_MAX is 1 MiB)
 #
 # Why this file exists: the gemini-validator agent resolved the
@@ -87,9 +89,25 @@ if [ "$BUDGET" -lt 1 ] || [ "$BUDGET" -gt 3600 ]; then
 fi
 if [ "$BUDGET" -gt 20 ]; then DEFAULT_PRINT="$((BUDGET - 10))s"; else DEFAULT_PRINT="${BUDGET}s"; fi
 PRINT_TIMEOUT="${AGY_PRINT_TIMEOUT:-$DEFAULT_PRINT}"
-OUTER_TIMEOUT="${AGY_OUTER_TIMEOUT:-$BUDGET}"
+# AGY_OUTER_TIMEOUT can only shorten the outer kill: 0 would switch timeout(1)
+# off, and a value above the budget would outlive it. Anything that is not a
+# whole number from 1 to the budget is replaced by the budget.
+OUTER_TIMEOUT="${AGY_OUTER_TIMEOUT:-}"
+outer_clamped() {
+    printf 'agy-print.sh: AGY_OUTER_TIMEOUT=%s %s; using the validation budget, %s s\n' "$OUTER_TIMEOUT" "$1" "$BUDGET" >&2
+    OUTER_TIMEOUT="$BUDGET"
+}
 case "$OUTER_TIMEOUT" in
-    ''|*[!0-9]*) emit_error "AGY_OUTER_TIMEOUT must be a whole number of seconds, got '$OUTER_TIMEOUT'"; exit 2 ;;
+    '') OUTER_TIMEOUT="$BUDGET" ;;
+    *[!0-9]*) outer_clamped "is not a whole number of seconds" ;;
+    *)
+        if [ "${#OUTER_TIMEOUT}" -gt 5 ] || [ "$((10#$OUTER_TIMEOUT))" -gt "$BUDGET" ]; then
+            outer_clamped "is above the budget"
+        elif [ "$((10#$OUTER_TIMEOUT))" -lt 1 ]; then
+            outer_clamped "would switch the outer kill off"
+        else
+            OUTER_TIMEOUT="$((10#$OUTER_TIMEOUT))"
+        fi ;;
 esac
 
 # The budget line agy-print.sh and gemini-review.sh print on a timeout;

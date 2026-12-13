@@ -186,6 +186,32 @@ make_fake quick 'printf "VERDICT: PASS\n"'
 OUT="$(env -u AGY_OUTER_TIMEOUT PATH="$NOTO" AGY_BIN="$T/quick" "$(command -v bash)" "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qx 'VERDICT: PASS'; then ok "no timeout binary: a quick answer passes through"; else bad "watchdog path, quick answer" "rc=$RC out=$OUT"; fi
 
+# 7f. AGY_OUTER_TIMEOUT can only shorten the outer kill: 0 (timeout(1) treats
+#     it as "no limit"), a value above the budget, a negative or a non-number is
+#     replaced by the budget, with a note on stderr. A slow agy ends at the 2 s budget.
+make_fake slow 'sleep 8; echo "VERDICT: PASS"'
+for v in 0 60 -5 soon; do
+    START=$SECONDS
+    OUT="$(env -u AGY_PRINT_TIMEOUT CONDUCTOR_VALIDATION_BUDGET_SECONDS=2 AGY_OUTER_TIMEOUT="$v" AGY_BIN="$T/slow" bash "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+    TOOK=$((SECONDS - START))
+    if [ "$RC" -eq 3 ] && [ "$TOOK" -le 6 ] && printf '%s' "$OUT" | grep -qx 'BUDGET: validation exceeded its wall-clock budget of 2 s' && printf '%s' "$OUT" | grep -q "AGY_OUTER_TIMEOUT=$v .*using the validation budget, 2 s"; then
+        ok "AGY_OUTER_TIMEOUT=$v is clamped to the 2 s budget (${TOOK}s)"
+    else
+        bad "AGY_OUTER_TIMEOUT=$v clamped to the budget" "rc=$RC took=${TOOK}s out=$OUT"
+    fi
+done
+START=$SECONDS
+OUT="$(env -u AGY_PRINT_TIMEOUT PATH="$NOTO" CONDUCTOR_VALIDATION_BUDGET_SECONDS=2 AGY_OUTER_TIMEOUT=0 AGY_BIN="$T/slow" "$(command -v bash)" "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+TOOK=$((SECONDS - START))
+if [ "$RC" -eq 3 ] && [ "$TOOK" -le 8 ] && printf '%s' "$OUT" | grep -qx 'BUDGET: validation exceeded its wall-clock budget of 2 s'; then
+    ok "no timeout binary: AGY_OUTER_TIMEOUT=0 is clamped to the 2 s budget too (${TOOK}s)"
+else
+    bad "watchdog path, AGY_OUTER_TIMEOUT=0 clamped" "rc=$RC took=${TOOK}s out=$OUT"
+fi
+make_fake args3 'printf "%s\n" "$@" >"'"$T"'/args3.txt"; printf "VERDICT: PASS\n"'
+OUT="$(env -u AGY_PRINT_TIMEOUT CONDUCTOR_VALIDATION_BUDGET_SECONDS=60 AGY_OUTER_TIMEOUT=007 AGY_BIN="$T/args3" bash "$HELPER" "$T/prompt.txt" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qx 'VERDICT: PASS' && ! printf '%s' "$OUT" | grep -q 'AGY_OUTER_TIMEOUT'; then ok "AGY_OUTER_TIMEOUT below the budget is kept, no note"; else bad "AGY_OUTER_TIMEOUT below the budget kept" "rc=$RC out=$OUT"; fi
+
 # 8. Metered API keys never reach agy. Variable names are assembled so this
 #    file contains no literal credential-variable assignment.
 make_fake envdump 'env | cut -d= -f1 >"'"$T"'/env.txt"; echo "VERDICT: PASS"'

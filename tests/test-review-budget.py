@@ -14,6 +14,12 @@ the behaviour of scripts/review-budget.py:
   6. Caps come from lib/budget-defaults.yaml and the CONDUCTOR_* environment variables; an
      invalid value is an error, never a silent default.
   7. The audit emitter turns every new cap hit into a review_cap_hit / review_cap_stop event.
+  8. Rule D1: at the cap ANY open CRITICAL stops the run, however the finding spells or marks
+     it, and also when an earlier round reported it and the cap round left it out unresolved.
+  9. A corrupt or unwritable state file is exit 2 (never a traceback, never a reset round
+     count); a STOP that cannot be written is still a STOP.
+ 10. A validator's descendants that left its process group are removed after it exits.
+ 11. Exit 124 from the runner means a budget hit only; a validator's own 124 becomes 125.
 
 Every case works on a temp copy of a state file; nothing outside temp dirs is written.
 Usage: python3 tests/test-review-budget.py      Exit 0 = all pass.
@@ -385,7 +391,7 @@ check(rc == 20 and "was stopped" in out, "after a stop, every later round answer
 for desc, finding, reviewer, want in [
         ("a HIGH finding from the CISO", {"id": "C1", "severity": "HIGH", "title": "x"}, "conductor-kernel:ciso", 20),
         ("security: true at CRITICAL", {"id": "C2", "severity": "CRITICAL", "security": True}, "conductor-kernel:critic", 20),
-        ("a missing severity on a security finding counts as HIGH", {"id": "C3", "category": "authz"}, "conductor-kernel:critic", 20),
+        ("a missing severity on a security finding counts as CRITICAL", {"id": "C3", "category": "authz"}, "conductor-kernel:critic", 20),
         ("a MEDIUM security finding is not critical", {"id": "C4", "severity": "MEDIUM", "category": "security"}, "conductor-kernel:critic", 11),
         ("a HIGH non-security finding is not critical", {"id": "C5", "severity": "HIGH", "category": "performance"}, "conductor-kernel:critic", 11),
         ("a CRITICAL non-security finding stops the run (D1)", {"id": "C6", "severity": "CRITICAL", "category": "correctness"}, "conductor-kernel:critic", 20),
@@ -479,7 +485,234 @@ check(em.SEVERITY_BY_EVENT.get("review_cap_stop") == "error"
       and em.SEVERITY_BY_EVENT.get("review_cap_hit") == "warning",
       "emitter: cap stops are severity error, cap hits warning")
 
+# 8. Rule D1: at the cap ANY open CRITICAL stops the run --------------------------------------
+def two_rounds(round1, round2, reviewer1="conductor-kernel:critic",
+               reviewer2="conductor-kernel:critic", cap="2"):
+    """Round 1 then round 2 of one gate; return round 2's (rc, out, err, review_budget)."""
+    d, state = project()
+    env = clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS=cap)
+    rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", reviewer1,
+        "--findings", findings_file(d, round1, "r1.json")], env=env)
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", reviewer2,
+                       "--findings", findings_file(d, round2, "r2.json")], env=env)
+    return rc, out, err, state_of(state).get("review_budget", {}), state
+
+
+# 8a. Severity spelling: whitespace, case, aliases; an unrecognised value is CRITICAL, never HIGH.
+for raw in ["CRITICAL ", " CRITICAL", "CRITICAL\n", "\tcritical\n", "CRIT", "cr\u00edtical", "sev-9", 7]:
+    f = [{"id": "F1", "severity": raw, "category": "correctness", "title": "x"}]
+    rc, out, err, s, _ = two_rounds(f, f)
+    item = (s.get("open_items") or [{}])[0]
+    check(rc == 20 and out.startswith("REVIEW-BUDGET: STOP") and item.get("severity") == "CRITICAL"
+          and item.get("severity_raw") == str(raw),
+          f"D1: severity {raw!r} at the cap -> STOP, stored CRITICAL, raw value kept",
+          f"rc={rc} out={out} item={json.dumps(item)}")
+for raw, want in [("med", "MEDIUM"), (" Low\n", "LOW"), ("Informational", "INFO")]:
+    f = [{"id": "F1", "severity": raw, "category": "docs"}]
+    rc, out, err, s, _ = two_rounds(f, f)
+    item = (s.get("open_items") or [{}])[0]
+    check(rc == 11 and item.get("severity") == want and item.get("severity_raw") == raw,
+          f"severity {raw!r} is {want} (alias / whitespace / case), carried forward", f"rc={rc} {json.dumps(item)}")
+rc, out, err, s, state = two_rounds([{"id": "F1", "title": "no severity"}], [{"id": "F1", "title": "no severity"}])
+check(rc == 20 and s["open_items"][0]["severity"] == "CRITICAL" and s["open_items"][0]["severity_raw"] is None,
+      "a missing severity on a non-security finding counts as CRITICAL at the cap (fail-safe)", f"rc={rc} {out}")
+f = [{"id": "F1", "severity": "CRIT", "category": "correctness"}]
+rc, out, err, s, state = two_rounds(f, f)
+rc, rep, _ = rb(["report", "--state", state])
+check("| F1 | CRITICAL (reported as 'CRIT') | correctness |" in rep,
+      "the report shows the normalised severity and the value as reported", rep)
+
+# 8b. The severity key in any case; when two spellings disagree, the more severe wins.
+for f, desc in [([{"id": "F1", "Severity": "CRITICAL"}], '"Severity"'),
+                ([{"id": "F1", "SEVERITY": " critical "}], '"SEVERITY"'),
+                ([{"id": "F1", "severity": "LOW", "Severity": "CRITICAL"}], '"severity": LOW + "Severity": CRITICAL')]:
+    rc, out, err, s, _ = two_rounds(f, f)
+    check(rc == 20, f"D1: key {desc} at the cap -> STOP", f"rc={rc} out={out}")
+
+# 8c. A CRITICAL marked "blocking": false is still blocking; a MEDIUM one is still left out.
+f = [{"id": "F1", "severity": "CRITICAL", "blocking": False, "title": "data loss"}]
+rc, out, err, s, _ = two_rounds(f, f)
+check(rc == 20 and s["open_items"][0].get("reported_non_blocking") is True,
+      "D1: a CRITICAL with blocking:false at the cap -> STOP, recorded as reported non-blocking",
+      f"rc={rc} out={out}")
+f = [{"id": "F2", "severity": "MEDIUM", "blocking": False}]
+rc, out, err, s, _ = two_rounds([], f)
+check(rc == 0, "a MEDIUM with blocking:false is not a blocker (PASS)", f"rc={rc} out={out}")
+
+# 8d. A CRITICAL from an earlier round that the cap round leaves out unresolved still stops.
+crit = [{"id": "F1", "severity": "CRITICAL", "category": "correctness", "title": "data loss"}]
+med = [{"id": "F2", "severity": "MEDIUM", "category": "docs"}]
+rc, out, err, s, _ = two_rounds(crit, med)
+check(rc == 20 and "F1" in s["stopped"]["finding_ids"] and "not marked resolved" in out,
+      "D1: CRITICAL in round 1, left out of the cap round -> STOP naming it", f"rc={rc} out={out}")
+rc, out, err, s, _ = two_rounds(crit, [])
+check(rc == 20 and s["stopped"]["finding_ids"] == ["F1"],
+      "D1: CRITICAL in round 1, empty cap round without resolving it -> STOP, not PASS", f"rc={rc} out={out}")
+rc, out, err, s, _ = two_rounds(crit, {"findings": med, "resolved": ["F1"]})
+g = s["gates"]["2:g"]
+f1 = [e for e in g.get("findings", []) if e["id"] == "F1"]
+check(rc == 11 and f1 and f1[0]["resolved"] is True and f1[0]["resolved_round"] == 2
+      and f1[0]["severity"] == "CRITICAL" and s["stopped"] is None,
+      "a CRITICAL listed under \"resolved\" is closed in the gate's finding history; the rest carries forward",
+      f"rc={rc} out={out} {json.dumps(g)}")
+rc, out, err, s, _ = two_rounds(crit, {"findings": [], "resolved": ["F1"]})
+check(rc == 0, "resolved CRITICAL and nothing new -> PASS", f"rc={rc} out={out}")
+rc, out, err, s, _ = two_rounds(crit, [], cap="3")
+check(rc == 10 and '"resolved"' in out,
+      "before the cap an unresolved earlier CRITICAL keeps the gate open (REVISE, not PASS)", f"rc={rc} out={out}")
+rc, out, err, s, _ = two_rounds([{"id": "H1", "severity": "HIGH", "title": "authz bypass"}], [],
+                                reviewer1="conductor-kernel:ciso")
+check(rc == 20 and s["stopped"]["finding_ids"] == ["H1"],
+      "a security-critical HIGH from round 1, left out of the cap round unresolved -> STOP", f"rc={rc} out={out}")
+rc, out, err, s, _ = two_rounds(crit, {"findings": [], "resolved": "F1"})
+check(rc == 2 and "resolved" in err, "a 'resolved' that is not a list of ids is a usage error", err)
+
+# 9. Corrupt or unwritable state ------------------------------------------------------------
+crit_file_rows = [{"id": "F1", "severity": "CRITICAL"}]
+for desc, block in [("gates is a list", {"gates": []}),
+                    ("review_budget is a string", "oops"),
+                    ("rounds_used is not a number", {"gates": {"2:g": {"rounds_used": "x", "status": "open"}}}),
+                    ("a gate entry is not an object", {"gates": {"2:g": "corrupt"}}),
+                    ("an open item is not an object", {"open_items": [1]}),
+                    ("stopped is a string", {"stopped": "yes"})]:
+    d, state = project()
+    st = state_of(state)
+    st["review_budget"] = block
+    with open(state, "w") as f:
+        json.dump(st, f)
+    with open(state, "rb") as f:
+        before = f.read()
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                       "--findings", findings_file(d, crit_file_rows)])
+    with open(state, "rb") as f:
+        after = f.read()
+    check(rc == 2 and "Traceback" not in err and "review_budget" in err and out == "" and before == after,
+          f"corrupt state ({desc}) -> exit 2, nothing written, never reset", f"rc={rc} out={out!r} err={err}")
+
+
+def read_only_dir_works(d):
+    """True when chmod really makes d unwritable (not when running as root)."""
+    probe = os.path.join(d, ".probe")
+    try:
+        open(probe, "w").close()
+        os.unlink(probe)
+        return False
+    except OSError:
+        return True
+
+
+d, state = project()
+os.chmod(d, 0o500)
+ro = read_only_dir_works(d)
+os.chmod(d, 0o700)
+if not ro:
+    ok("read-only state cases skipped: this user can write to a read-only directory (root)")
+else:
+    crit_ff = findings_file(d, crit_file_rows, "crit.json")
+    os.chmod(d, 0o500)
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                       "--findings", crit_ff], env=clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS="1"))
+    os.chmod(d, 0o700)
+    check(rc == 20 and out.startswith("REVIEW-BUDGET: STOP") and "NOT recorded" in err and "Traceback" not in err,
+          "read-only state dir, CRITICAL at the cap -> still STOP (exit 20), stderr says it was not recorded",
+          f"rc={rc} out={out!r} err={err}")
+    d, state = project()
+    crit_ff = findings_file(d, crit_file_rows, "crit.json")
+    med_ff = findings_file(d, [{"id": "M", "severity": "MEDIUM"}], "med.json")
+    rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r", "--findings", crit_ff])
+    os.chmod(d, 0o500)
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                       "--findings", crit_ff])
+    rc2, out2, err2 = rb(["round", "--state", state, "--phase", "2", "--gate", "h", "--reviewer", "r",
+                          "--findings", med_ff])
+    os.chmod(d, 0o700)
+    check(rc == 20 and out.startswith("REVIEW-BUDGET: STOP") and "NOT recorded" in err,
+          "read-only state dir after round 1 (lock exists), CRITICAL at the cap -> STOP (exit 20)",
+          f"rc={rc} out={out!r} err={err}")
+    check(rc2 == 2 and out2 == "" and "NOT recorded" in err2 and "Traceback" not in err2,
+          "read-only state dir, a REVISE that cannot be written -> exit 2, no decision line", f"rc={rc2} out={out2!r} err={err2}")
+    # MAJOR: the STOP survives (last line). STANDARD: exit 2, ending with a VERDICT: ERROR block.
+    for tier, want_rc, want, at in [("MAJOR", 124, "REVIEW-BUDGET: STOP", -1), ("STANDARD", 2, "VERDICT: ERROR", -2)]:
+        d, state = project(tier=tier)
+        os.chmod(d, 0o500)
+        rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                           "--budget", "1", "--", "sleep", "30"])
+        os.chmod(d, 0o700)
+        check(rc == want_rc and out.rstrip().splitlines()[at] == want and "NOT recorded" in err
+              and "Traceback" not in err,
+              f"read-only state dir, {tier} validation timeout -> exit {want_rc}, ends with {want}",
+              f"rc={rc} out={out!r} err={err}")
+
+d, state = project()
+st = state_of(state)
+st["review_budget"] = {"gates": []}
+with open(state, "w") as f:
+    json.dump(st, f)
+marker = os.path.join(d, "validator-ran")
+rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--",
+                   "sh", "-c", f"touch '{marker}'; echo 'VERDICT: PASS'"])
+check(rc == 2 and not os.path.exists(marker) and "Traceback" not in err,
+      "run with a corrupt review_budget block -> exit 2 before the validator runs", f"rc={rc} err={err}")
+
+# 10. Descendants that left the validator's process group are removed --------------------------
+escape = os.path.join(TMP[0], "escape.py")
+with open(escape, "w") as f:
+    f.write("import os, sys, time\n"
+            "pidfile, mode = sys.argv[1], sys.argv[2]\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            "    if os.fork() == 0:\n"
+            "        with open(pidfile, 'w') as p:\n"
+            "            p.write(str(os.getpid()))\n"
+            "        os.execv(sys.executable, [sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+            "    os._exit(0)\n"
+            "for _ in range(50):\n"
+            "    if os.path.exists(pidfile) and open(pidfile).read().strip():\n"
+            "        break\n"
+            "    time.sleep(0.1)\n"
+            "if mode == 'hang':\n"
+            "    time.sleep(300)\n"
+            "print('VERDICT: PASS')\n")
+for mode, want_rc in [("exit", 0), ("hang", 124)]:
+    d, state = project()
+    pidfile = os.path.join(d, f"escaped-{mode}.pid")
+    t0 = time.monotonic()
+    rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                       "--budget", "3", "--", sys.executable, escape, pidfile, mode])
+    elapsed = time.monotonic() - t0
+    time.sleep(0.5)
+    gc = int(open(pidfile).read().strip())
+    survived = alive(gc)
+    if survived:
+        os.kill(gc, signal.SIGKILL)
+    check(rc == want_rc and elapsed < 3 + 3 + 3 and not survived,
+          f"validator {mode}s: a setsid'd, orphaned descendant is killed too ({elapsed:.1f} s)",
+          f"rc={rc} pid {gc} alive={survived} err={err}")
+
+# 11. Exit 124 from the runner means a budget hit only ----------------------------------------
+d, state = project(tier="MAJOR")
+rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--",
+                   "sh", "-c", "echo 'VERDICT: ERROR'; echo 'REVIEW-BUDGET: STOP'; exit 124"])
+check(rc == 125 and "review_budget" not in state_of(state) and "125" in err,
+      "a validator that exits 124 on its own -> runner exits 125, nothing recorded", f"rc={rc} out={out!r} err={err}")
+d, state = project()
+rc, out, _ = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                 "--budget", "1", "--", "sleep", "30"])
+rc2, out2, _ = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--", selfrep])
+hits = state_of(state)["review_budget"]["cap_hits"]
+check(rc == 124 and rc2 == 124 and [h.get("detected_by") for h in hits] == ["runner_budget", "validator_report"],
+      "every budget hit records who detected it (runner_budget, validator_report)", json.dumps(hits))
+
+# Docs say what the code does.
+with open(os.path.join(ROOT, "schemas", "workflow-state.schema.json")) as f:
+    schema_text = json.load(f)["properties"]["review_budget"]["description"]
+check("MAJOR- or CRITICAL-tier validation timeout" in schema_text,
+      "schema: a MAJOR- or CRITICAL-tier validation timeout stops the run", schema_text)
+check(vprose.count("`AGY_EXIT=125`") == 2,
+      "gemini-validator.md: both modes say what exit 125 (the validator's own 124) means")
+
 for d in TMP:
+    os.chmod(d, 0o700)
     shutil.rmtree(d, ignore_errors=True)
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

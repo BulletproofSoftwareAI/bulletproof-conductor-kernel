@@ -24,28 +24,52 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **Review rounds are capped and every external validation is time-boxed.** On a measured
   PRD-to-delivery run, review loops had no cap and one Gemini validation held the run for 595 s
   although Gemini had answered in about 45 s. `scripts/review-budget.py` is the bound: `round`
-  records one review round of one gate and answers PASS, REVISE, CARRY_FORWARD (cap reached: the
-  blocking findings become open items for the final report and the phase continues) or STOP (cap
-  reached with a stop-level finding: any CRITICAL finding whatever its category, or a
-  security-critical one at CRITICAL or HIGH; or the run was already stopped. An unresolved
-  CRITICAL bug is never carried forward as passed); `run` runs a
-  validator in its own process group under a wall-clock budget and records a timeout (also when
-  the runner itself is signalled; a helper's own `BUDGET:` line counts only with a non-zero
-  exit, so text in an answer cannot fake a timeout); `report`
-  prints the open items. Defaults live in the new `review_budget` section of
-  `lib/budget-defaults.yaml` (2 rounds per gate, 3 in phases 3-4, 300 s per validation) and are
-  overridden by `CONDUCTOR_REVIEW_MAX_ROUNDS`, `CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>` and
-  `CONDUCTOR_VALIDATION_BUDGET_SECONDS`. Every cap hit is written to
-  `conductor-state.json` `review_budget.cap_hits` and emitted by `audit_emitter.py` as
-  `review_cap_hit` (warning) or `review_cap_stop` (error). `tests/test-review-budget.py`.
+  records one review round of one gate and answers PASS (0), REVISE (10), CARRY_FORWARD (11: cap
+  reached, the blocking findings become open items for the final report and the phase
+  continues) or STOP (20: cap reached with a stop-level finding, or the run was already
+  stopped); `run` runs a validator in its own process group under a wall-clock budget and
+  records a timeout; `report` prints the open items. Defaults live in the new `review_budget`
+  section of `lib/budget-defaults.yaml` (2 rounds per gate, 3 in phases 3-4, 300 s per
+  validation) and are overridden by `CONDUCTOR_REVIEW_MAX_ROUNDS`,
+  `CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>` and `CONDUCTOR_VALIDATION_BUDGET_SECONDS`. Every cap hit
+  is written to `conductor-state.json` `review_budget.cap_hits` and emitted by
+  `audit_emitter.py` as `review_cap_hit` (warning) or `review_cap_stop` (error).
+  `tests/test-review-budget.py`.
+  - **Rule D1: at the round cap, ANY open CRITICAL finding stops the run**, whatever its
+    category; a security-critical finding (CRITICAL or HIGH with a security category,
+    `security: true` or a security reviewer) stops it too. The severity key is read in any
+    case (`Severity`, `SEVERITY`); the value is stripped of whitespace and newlines and
+    case-folded, CRIT / MED / INFORMATIONAL are aliases, and a missing or unrecognised
+    severity counts as CRITICAL, never HIGH. The reported value is kept as `severity_raw` and
+    shown in the report. A CRITICAL marked `"blocking": false` is still blocking.
+  - **Resolution is explicit.** Each gate keeps a per-finding history (id, normalised
+    severity, stop-level, resolved). A finding is resolved when a later findings file of the
+    same gate lists its id under `"resolved"` (`{"findings": [...], "resolved": ["F1"]}`). A
+    stop-level finding from an earlier round that is neither reported again nor resolved still
+    counts: the gate cannot PASS, and at the cap the run stops.
+  - **Corrupt or unwritable state is exit 2**, never a traceback and never a silent reset of a
+    gate's round count (a `review_budget` block, gate entry, list or count of the wrong type).
+    A STOP that cannot be written still prints STOP and exits 20 (`run`: 124 with
+    `REVIEW-BUDGET: STOP`), with a stderr line saying it was not recorded; any other decision
+    that cannot be written is exit 2.
+  - **`run` exit 124 means a budget hit and nothing else**: the runner killed the validator at
+    the budget, the runner itself was signalled, or the validator reported its own budget
+    timeout (a `BUDGET:` line, believed only with a non-zero exit). The cap hit records which
+    (`detected_by`). A validator that exits 124 on its own is reported as 125.
+  - **Leftover processes are removed**: at the budget and after a normal exit, the runner
+    signals the validator's process group and every process carrying the run's
+    `REVIEW_BUDGET_RUN_ID` environment marker, which reaches descendants that left the group
+    with `setsid`. Not reached: a descendant that left the group and cleared its environment,
+    or on macOS a protected system binary that left the group.
 
 ### Changed
 
 - `scripts/agy-print.sh` takes its outer kill and agy print timeout from the validation budget
   (300 s and 290 s by default; were 570 s and 9 min) and enforces the budget with its own watchdog
   when neither `timeout` nor `gtimeout` exists (a stock macOS had no outer limit at all). Timeouts
-  end with a `BUDGET:` line. The `gemini-validator` agent runs it through
-  `review-budget.py run`.
+  end with a `BUDGET:` line. `AGY_OUTER_TIMEOUT` can only shorten the outer kill: 0 (which
+  switched `timeout` off), a negative or non-numeric value, or one above the budget is replaced
+  by the budget. The `gemini-validator` agent runs it through `review-budget.py run`.
 
 ## 0.2.13 — 2026-12-10
 
