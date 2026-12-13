@@ -331,7 +331,7 @@
     },
     "review_budget": {
       "type": "object",
-      "description": "Review budget (conductor-kernel scripts/review-budget.py, the only writer). Round caps per review gate and wall-clock budgets per external validation: gates[] counts rounds per '<phase>:<gate>', open_items[] are blocking findings left when a cap was reached (carried into the final report), cap_hits[] is the audit record of every cap hit, stopped is set when a security-critical finding (or a MAJOR-tier validation timeout) stopped the run.",
+      "description": "Review budget (conductor-kernel scripts/review-budget.py, the only writer). Round caps per review gate and wall-clock budgets per external validation: gates[] counts rounds per '<phase>:<gate>', open_items[] are blocking findings left when a cap was reached (carried into the final report), cap_hits[] is the audit record of every cap hit, stopped is set when a stop-level finding (any CRITICAL, or a security-critical one) or a MAJOR-tier validation timeout stopped the run.",
       "properties": {
         "config": {
           "type": "object",
