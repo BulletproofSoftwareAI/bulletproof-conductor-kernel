@@ -20,6 +20,9 @@ the behaviour of scripts/review-budget.py:
      count); a STOP that cannot be written is still a STOP.
  10. A validator's descendants that left its process group are removed after it exits.
  11. Exit 124 from the runner means a budget hit only; a validator's own 124 becomes 125.
+ 13. The finding identity field is id_digest, which gitleaks' default rules do not report as a
+     secret (0.2.14 wrote id_key: 87 generic-api-key findings refused a release candidate); a
+     0.2.14 state holding id_key still loads, resolves and carries by it, and is rewritten.
 
 Every case works on a temp copy of a state file; nothing outside temp dirs is written.
 Usage: python3 tests/test-review-budget.py      Exit 0 = all pass.
@@ -29,6 +32,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -900,6 +904,154 @@ rc, out, err = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--la
 check(rc == 128 + 9 and "signal 9" in err and "review_budget" not in state_of(state),
       "a validator killed by SIGKILL (not by the runner) -> exit 137, nothing recorded", f"rc={rc} err={err}")
 check(vprose.count("128+N") >= 2, "gemini-validator.md: both modes say what 128+N means")
+
+# 13. The identity field is not a secret-scanner hit; 0.2.14's id_key still works ---------------
+# gitleaks' default generic-api-key rule (config/gitleaks.toml upstream, embedded in the binary):
+# a name containing one of these keywords, an assignment, then a 10+ character token. A SHA-256
+# hex value has entropy about 3.9, over the rule's 3.5, so the name alone decides the match.
+GL_KEYWORDS = ("access", "api", "auth", "key", "credential", "creds", "passwd", "password",
+               "secret", "token")
+GL_GENERIC_RULE = re.compile(
+    r"""(?i)[\w.-]{0,50}?(?:access|auth|(?-i:[Aa]pi|API)|credential|creds|key|passw(?:or)?d|secret|token)"""
+    r"""(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}"""
+    r"""([\w.=-]{10,150}|[a-z0-9][a-z0-9+/]{11,}={0,3})(?:[\x60'"\s;]|\\[nr]|$)""")
+
+
+def generic_rule_hits(text):
+    """Lines of text the generic-api-key rule's keyword filter and regex both match."""
+    return [line for line in text.splitlines()
+            if any(k in line.lower() for k in GL_KEYWORDS) and GL_GENERIC_RULE.search(line)]
+
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# A state with gate findings, carried findings and open items: rounds on two gates at cap 2,
+# the second gate reached once more after it was carried forward.
+d13, state13 = project()
+env13 = clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS="2")
+r1 = [{"id": f"HIGH-{i}", "severity": "HIGH", "category": "correctness"} for i in range(1, 6)]
+r1 += [{"id": "C" * 200, "severity": "CRITICAL", "category": "security"}]
+for n, fs in enumerate((r1[:5], r1[:5], r1[:3], r1[:5], r1), 1):
+    rb(["round", "--state", state13, "--phase", "4", "--gate", "g1" if n <= 2 else "g2", "--reviewer", "r",
+        "--findings", findings_file(d13, fs, f"r{n}.json")], env=env13)
+with open(state13, encoding="utf-8") as f:
+    text13 = f.read()
+blk = json.loads(text13)["review_budget"]
+entries = [e for g in blk["gates"].values() for e in g.get("findings", [])] + blk["open_items"]
+check(len(entries) >= 10 and len(blk["open_items"]) >= 5
+      and all(len(e.get("id_digest", "")) == 64 for e in entries) and '"id_key"' not in text13,
+      "every recorded finding (gate history and open items) carries a 64-hex id_digest; no id_key is written",
+      f"{len(entries)} entries, {len(blk['open_items'])} open items")
+check(generic_rule_hits(text13) == [],
+      "gitleaks generic-api-key rule (reproduced): 0 matches on a generated state file",
+      "\n".join(generic_rule_hits(text13))[:600])
+legacy13 = text13.replace('"id_digest"', '"id_key"')
+n_digest = text13.count('"id_digest"')
+check(n_digest > 0 and len(generic_rule_hits(legacy13)) == n_digest,
+      "control: the same state with 0.2.14's id_key matches the reproduced rule on every entry",
+      f"{len(generic_rule_hits(legacy13))} of {n_digest}")
+
+GITLEAKS = shutil.which("gitleaks")
+if GITLEAKS is None:
+    print("skip gitleaks is not installed: the real-binary scan of a generated state is skipped "
+          "(the reproduced rule above still ran)")
+else:
+    def gitleaks_scan(text):
+        scan = tempfile.mkdtemp(prefix="review-budget-gitleaks.")
+        TMP.append(scan)
+        src = os.path.join(scan, "src")
+        os.mkdir(src)
+        with open(os.path.join(src, "conductor-state.json"), "w", encoding="utf-8") as f:
+            f.write(text)
+        report = os.path.join(scan, "report.json")
+        r = subprocess.run([GITLEAKS, "dir", src, "--no-banner", "--redact", "--report-format", "json",
+                            "--report-path", report], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=120)
+        try:
+            with open(report, encoding="utf-8") as f:
+                found = json.load(f)
+        except (OSError, ValueError):
+            found = None
+        return r.returncode, found, r.stderr.decode("utf-8", "replace")[-400:]
+    rc, found, err = gitleaks_scan(text13)
+    check(rc == 0 and found == [], "gitleaks (real binary, default rules): 0 findings on a generated state file",
+          f"rc={rc} findings={json.dumps(found)[:600]} err={err}")
+    rc, found, err = gitleaks_scan(legacy13)
+    check(rc == 1 and found and len(found) == n_digest and {x.get("RuleID") for x in found} == {"generic-api-key"},
+          "control: gitleaks reports every 0.2.14 id_key in the same state as generic-api-key",
+          f"rc={rc} findings={len(found or [])} of {n_digest} err={err}")
+
+# A 0.2.14 state (id_key, never id_digest) still loads and works. The ids are over 120
+# characters, so the display id differs from the full id: only reading id_key finds the finding.
+long_c, long_h = "K" * 130 + "-critical", "K" * 130 + "-high"
+
+
+def legacy_state_after_round1(round1):
+    d, state = project()
+    env = clean_env(CONDUCTOR_REVIEW_MAX_ROUNDS="2")
+    rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+        "--findings", findings_file(d, round1, "r1.json")], env=env)
+    with open(state, encoding="utf-8") as f:
+        text = f.read()
+    with open(state, "w", encoding="utf-8") as f:
+        f.write(text.replace('"id_digest"', '"id_key"'))
+    return d, state, env
+
+
+d, state, env = legacy_state_after_round1([{"id": long_c, "severity": "CRITICAL"}])
+pre = state_of(state)["review_budget"]["gates"]["2:g"]["findings"][0]
+check(pre.get("id_key") == sha(long_c) and "id_digest" not in pre and pre["id"] != long_c,
+      "legacy fixture: a 0.2.14 entry with id_key only, display id shortened", json.dumps(pre)[:300])
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                   "--findings", findings_file(d, {"findings": [], "resolved": [long_c]}, "r2.json")], env=env)
+post = state_of(state)["review_budget"]["gates"]["2:g"]["findings"][0]
+check(rc == 0 and out.startswith("REVIEW-BUDGET: PASS") and post.get("resolved") is True,
+      "0.2.14 state: resolving the full id finds the entry by its id_key -> PASS", f"rc={rc} out={out} err={err}")
+check(post.get("id_digest") == sha(long_c) and "id_key" not in post,
+      "0.2.14 state: the entry is rewritten with id_digest (same value) and no id_key", json.dumps(post)[:300])
+
+d, state, env = legacy_state_after_round1([{"id": long_h, "severity": "CRITICAL"}])
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                   "--findings", findings_file(d, [], "r2.json")], env=env)
+s13 = state_of(state)["review_budget"]
+items = s13.get("open_items") or []
+check(rc == 20 and len(items) == 1 and items[0].get("id_digest") == sha(long_h) and "id_key" not in items[0]
+      and '"id_key"' not in json.dumps(s13),
+      "0.2.14 state: an unresolved CRITICAL carried by its id_key stops the run at the cap; open item has id_digest",
+      f"rc={rc} out={out} items={json.dumps(items)[:300]}")
+
+d, state, env = legacy_state_after_round1([{"id": "F1", "severity": "HIGH"}])
+st = state_of(state)
+st["review_budget"]["gates"]["2:g"]["findings"][0]["id_digest"] = sha("something else")
+with open(state, "w", encoding="utf-8") as f:
+    json.dump(st, f)
+with open(state, "rb") as f:
+    before = f.read()
+rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                   "--findings", findings_file(d, [], "r2.json")], env=env)
+with open(state, "rb") as f:
+    after = f.read()
+check(rc == 2 and out == "" and before == after and "differ" in err,
+      "an entry whose id_digest and id_key differ is a state error (exit 2), nothing written", f"rc={rc} err={err}")
+for bad_value in (7, None):
+    d, state, env = legacy_state_after_round1([{"id": "F1", "severity": "HIGH"}])
+    st = state_of(state)
+    st["review_budget"]["gates"]["2:g"]["findings"][0]["id_key"] = bad_value
+    with open(state, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    rc, out, err = rb(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "r",
+                       "--findings", findings_file(d, [], "r2.json")], env=env)
+    check(rc == 2 and "id_key is not a string" in err, f"a legacy id_key of {bad_value!r} -> exit 2", f"rc={rc} err={err}")
+
+with open(os.path.join(ROOT, "schemas", "workflow-state.schema.json"), encoding="utf-8") as f:
+    wss = json.load(f)["properties"]["review_budget"]["properties"]
+for where, props in (("gates.*.findings", wss["gates"]["additionalProperties"]["properties"]["findings"]["items"]["properties"]),
+                     ("open_items", wss["open_items"]["items"]["properties"])):
+    check(props.get("id_digest", {}).get("type") == "string"
+          and "Deprecated" in props.get("id_key", {}).get("description", ""),
+          f"schema: {where} defines id_digest and marks id_key deprecated")
 
 for d in TMP:
     os.chmod(d, 0o700)

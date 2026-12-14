@@ -393,9 +393,13 @@
                     "id": {
                       "type": "string"
                     },
+                    "id_digest": {
+                      "type": "string",
+                      "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened). Named id_digest, not id_key, because secret scanners (gitleaks' generic-api-key rule) read a 64-hex value under a name containing \"key\" as an API key."
+                    },
                     "id_key": {
                       "type": "string",
-                      "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened)."
+                      "description": "Deprecated: the name kernel 0.2.14 wrote for id_digest. Still read; review-budget.py rewrites it as id_digest on its next write and never writes id_key."
                     },
                     "severity": {
                       "enum": [
@@ -441,9 +445,13 @@
               "id": {
                 "type": "string"
               },
+              "id_digest": {
+                "type": "string",
+                "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened). Named id_digest, not id_key, because secret scanners (gitleaks' generic-api-key rule) read a 64-hex value under a name containing \"key\" as an API key."
+              },
               "id_key": {
                 "type": "string",
-                "description": "The finding's identity: SHA-256 (hex) of the full id. id is the display form (an id over 120 characters is shortened)."
+                "description": "Deprecated: the name kernel 0.2.14 wrote for id_digest. Still read; review-budget.py rewrites it as id_digest on its next write and never writes id_key."
               },
               "severity": {
                 "enum": [
