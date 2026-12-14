@@ -164,6 +164,90 @@ PHASE_GATES="
 7:completeness_validation
 "
 
+# Optional phases (gate-contract.json, post_deployment: "Phase 6 is optional; if never
+# entered, no 6-exit transition occurs and the gate never fires"). A forward jump
+# that passes OVER an optional phase (5 -> 7) does not leave it, so that phase's exit
+# gates are dropped from the jump's range -- but ONLY when nothing shows the phase was
+# ever entered (_phase_entered). Every other phase in the range keeps its gates, and a
+# transition out of the optional phase itself (6 -> 7, 6.5 -> 7) is enforced as before.
+OPTIONAL_PHASES=" 6 "
+
+# Marker kept beside the phase cache: this hook observed a write at phase $1.
+_phase_marker() { printf '%s/phase_entered_%s' "$CACHE_DIR" "$1"; }
+
+# Record that phase $1 was observed. Sticky: never removed by this hook, so a later
+# rollback (6 -> 5) cannot hide that the phase ran. Never writes through a symlink.
+# Fail-open: never blocks a state write.
+_mark_phase_entered() {
+    local m
+    m="$(_phase_marker "$1")"
+    [ -e "$m" ] || [ -L "$m" ] && return 0
+    : > "$m" 2>/dev/null || true
+    chmod 600 "$m" 2>/dev/null || true
+    return 0
+}
+
+# True when anything shows optional phase $1 was entered. FAILS CLOSED: any signal
+# counts, and only the absence of every signal lets its gates drop.
+#   1. This hook observed a write at that phase (the marker; a symlink counts too).
+#      This is the primary signal: it comes from every state write the hook saw, not
+#      from a record a workflow may or may not keep.
+#   2. The state records the phase: verification_status_phase_<N> or
+#      phase_<N>_completed_at set, or <N> listed in phases_completed /
+#      completed_phases.
+#   3. Any exit gate of the phase has a recorded status, whatever its value: a gate
+#      that was started is judged, so a failed or skipped one still blocks.
+# A state record can only ADD enforcement here, never remove it: absent records prove
+# nothing (state history and handoffs are optional, and many runs keep neither).
+_phase_entered() {
+    local n="$1" state_file="$2" row g m
+    local -a ROW
+    m="$(_phase_marker "$n")"
+    { [ -e "$m" ] || [ -L "$m" ]; } && return 0
+    jq -e --arg n "$n" '
+        (.["verification_status_phase_" + $n]? != null)
+        or (.["phase_" + $n + "_completed_at"]? != null)
+        or ([(.phases_completed?, .completed_phases?) | arrays | .[]
+             | select((type == "number" and . == ($n | tonumber))
+                      or (type == "string" and test("^\\s*0*" + $n + "(\\.0*)?\\s*$")))]
+            | length > 0)' "$state_file" >/dev/null 2>&1 && return 0
+    row="$(_gates_for_range "$n" "$n")"
+    IFS=',' read -ra ROW <<< "$row"
+    for g in "${ROW[@]}"; do
+        g="$(echo "$g" | tr -d ' ')"
+        [ -z "$g" ] && continue
+        [ "$(_gate_status "$state_file" "$g")" != "null" ] && return 0
+    done
+    return 1
+}
+
+# $1 comma list of gates, $2 prev phase, $3 curr phase, $4 state file.
+# Prints "<kept>|<skipped>": the list without the exit gates of each optional phase the
+# jump passes OVER (strictly between intpart($2) and intpart($3)) that was never
+# entered, then "<phase>:<gate>,..." naming what was dropped (empty when nothing was).
+_drop_unentered_optional() {
+    local gates="$1" from to n row g keep="" skipped=""
+    from="$(_phase_int "$2")"; to="$(_phase_int "$3")"
+    local drop=","
+    for n in $OPTIONAL_PHASES; do
+        [ "$from" -lt "$n" ] && [ "$to" -gt "$n" ] || continue
+        _phase_entered "$n" "$4" && continue
+        row="$(_gates_for_range "$n" "$n")"
+        [ -z "$row" ] && continue
+        drop="${drop}${row},"
+        skipped="${skipped}${skipped:+,}${n}:${row}"
+    done
+    local -a ALL
+    IFS=',' read -ra ALL <<< "$gates"
+    for g in "${ALL[@]}"; do
+        g="$(echo "$g" | tr -d ' ')"
+        [ -z "$g" ] && continue
+        case "$drop" in *",${g},"*) continue ;; esac
+        keep="${keep}${keep:+,}${g}"
+    done
+    printf '%s|%s' "$keep" "$skipped"
+}
+
 # Domains that are explicitly known NOT to be dev. Anything else — including an
 # absent, empty, null or unrecognised domain — is treated as dev (fail closed).
 # Kernel schema: domain "Absence defaults to 'dev' for backward compatibility".
@@ -626,6 +710,18 @@ _enforce_phase_gates() {
         PREV_PHASE="$CACHE_PREV_PHASE"
     fi
 
+    # ---- Optional phases: remember every one this hook has seen ----------------
+    # Recorded before any gate is judged, on every write (a cold start or a blocked
+    # write included): the phase of this write, and both phases the cache line names
+    # (a cache written by an older hook still shows a phase-6 write in field 1 or 4,
+    # e.g. "5 ... 6 <id>" after a 6 -> 5 rollback).
+    local _op _seen
+    for _op in $OPTIONAL_PHASES; do
+        for _seen in "$CURR_PHASE" "$(_norm_phase "${_p:-}")" "$CACHE_PREV_PHASE"; do
+            [ -n "$_seen" ] && [ "$(_phase_int "$_seen")" = "$_op" ] && _mark_phase_entered "$_op"
+        done
+    done
+
     # ---- CISO C4: cold start escape hatch -------------------------------------
     # No usable previous phase — either no cache file at all (fresh clone, cleared
     # cache, first write of a resumed workflow) or a cache that is present but
@@ -758,6 +854,22 @@ _enforce_phase_gates() {
             # integer phase in [PREV .. intpart(CURR)-1] contributes its exit
             # gates, so 1 -> 4 cannot launder past the phase-2 and phase-3 gates.
             REQUIRED_GATES="$(_gates_for_range "$PREV_PHASE" "$(( $(_phase_int "$CURR_PHASE") - 1 ))")"
+        fi
+
+        # Optional phase passed over (5 -> 7 with Phase 6 never entered): its exit
+        # gates do not apply, because the phase was never left. See OPTIONAL_PHASES
+        # and _phase_entered for what counts as "entered"; any doubt keeps the gate.
+        if [ "$FORWARD" -eq 1 ] && [ -n "$REQUIRED_GATES" ]; then
+            local SKIPPED_OPTIONAL=""
+            REQUIRED_GATES="$(_drop_unentered_optional "$REQUIRED_GATES" "$PREV_PHASE" "$CURR_PHASE" "$STATE_FILE")"
+            SKIPPED_OPTIONAL="${REQUIRED_GATES##*|}"
+            REQUIRED_GATES="${REQUIRED_GATES%|*}"
+            if [ -n "$SKIPPED_OPTIONAL" ]; then
+                _note "OPTIONAL PHASE SKIPPED: the transition ${PREV_PHASE} -> ${CURR_PHASE} passes over optional phase(s) never entered [${SKIPPED_OPTIONAL}], so their exit gates are not enforced (gate-contract.json: if never entered, no exit transition occurs). Every other gate in the range is enforced (tier ${TIER})."
+                _emit_adhoc_audit "$STATE_FILE" optional_phase_skipped \
+                    "$(jq -cn --arg s "$SKIPPED_OPTIONAL" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" --arg m "$MODE" \
+                        '{skipped:($s|split(",")), from_phase:$f, to_phase:$t, mode:$m, blocked:false}' 2>/dev/null)"
+            fi
         fi
 
         # ---- A7 Step 2: shedding is no longer silent (CISO C9 / C10) ----------

@@ -1653,6 +1653,124 @@ def f3_enforcement_visibility_is_not_opt_in():
 
 
 # --------------------------------------------------------------------------- #
+# Optional Phase 6: a jump OVER a phase that never ran does not leave it
+# --------------------------------------------------------------------------- #
+def optional_phase_6_skip():
+    """gate-contract.json post_deployment: "Phase 6 is optional; if never entered, no
+    6-exit transition occurs and the gate never fires." The 2026-12-14 PRD-to-delivery
+    run skipped deployment and its 5 -> 7 write was blocked on post_deployment.
+    Phase 6 counts as entered when the hook saw a write at phase 6, when the state
+    records it, or when its gate has any status; only then is post_deployment judged
+    on a jump past it. Every other gate in the range is enforced as before."""
+
+    def _skip6_state(phase, tier="STANDARD"):
+        st = base_state(phase, tier)
+        st["verification_status"].pop("post_deployment", None)
+        return st
+
+    def _expect(name, rc, out, expect, must_name=None):
+        ok = ((rc == BLOCK_RC and '"decision":"block"' in out.replace(" ", ""))
+              if expect == "block" else (rc == 0 and '"decision"' not in out))
+        if must_name:
+            ok = ok and must_name in out
+        RESULTS.append((name, ok, rc, out.strip()[:220], expect))
+        if not ok:
+            print(f"FAIL {name} rc={rc} out={out[:300]}")
+
+    # 1. Phase 6 never entered: 5 -> 7 passes, for every blocking tier, and says so.
+    for tier in BLOCKING_TIERS:
+        rc, out, _ = run_hook(_skip6_state(7, tier), 5)
+        _expect(f"OPT6/skip-6-5-to-7-allows/{tier}", rc, out, "allow", "OPTIONAL PHASE SKIPPED")
+    # ...also from a phase-5 sub-step, and on an advisory tier with no post_deployment warning.
+    rc, out, _ = run_hook(_skip6_state(7), 5.7)
+    _expect("OPT6/skip-6-5.7-to-7-allows", rc, out, "allow", "OPTIONAL PHASE SKIPPED")
+    for tier in ADVISORY_TIERS:
+        rc, out, _ = run_hook(_skip6_state(7, tier), 5)
+        _expect(f"OPT6/skip-6-advisory-no-post_deployment-warning/{tier}", rc, out, "allow",
+                "OPTIONAL PHASE SKIPPED")
+        RESULTS.append((f"OPT6/skip-6-advisory-does-not-warn-on-post_deployment/{tier}",
+                        "gate 'post_deployment'" not in out, rc, out[:220], "allow"))
+
+    # 2. Phase 6 ran (the hook saw it) and post_deployment was never recorded: blocks.
+    #    5 -> 6 (allowed), 6 -> 5 rollback, then 5 -> 7: the rollback cannot hide phase 6.
+    d = mkdtemp(prefix="gcx-opt6-ran-")
+    rc1, out1, _ = run_hook(_skip6_state(6), 5, workdir=d)
+    rc2, out2, _ = run_hook(_skip6_state(5), None, workdir=d)
+    rc3, out3, _ = run_hook(_skip6_state(7), None, workdir=d)
+    _expect("OPT6/ran-6-then-rolled-back-5-to-7-BLOCKS-on-post_deployment", rc3, out3, "block",
+            "post_deployment")
+    RESULTS.append(("OPT6/ran-6-sequence-earlier-writes-allowed", rc1 == 0 and rc2 == 0, rc1,
+                    (out1 + out2)[:220], "allow"))
+    # ...and with no rollback: 6 -> 7 straight out of phase 6 (and out of 6.5) still blocks.
+    for prev in (6, 6.5):
+        rc, out, _ = run_hook(_skip6_state(7), prev)
+        _expect(f"OPT6/ran-6-exit-{prev}-to-7-BLOCKS", rc, out, "block", "post_deployment")
+    # ...a cache written by an older hook that recorded the phase-6 write in field 4.
+    d = mkdtemp(prefix="gcx-opt6-legacy-")
+    os.makedirs(os.path.join(d, ".conductor-cache"))
+    with open(os.path.join(d, ".conductor-cache", "conductor_last_phase"), "w") as f:
+        f.write("5 STANDARD dev 6 00000000000000000000000000000000\n")
+    rc, out, _ = run_hook(_skip6_state(7), None, workdir=d)
+    _expect("OPT6/older-cache-names-phase-6-in-field-4-BLOCKS", rc, out, "block", "post_deployment")
+    # ...a marker that is a symlink still counts as entered (never followed, never ignored).
+    d = mkdtemp(prefix="gcx-opt6-link-")
+    os.makedirs(os.path.join(d, ".conductor-cache"))
+    os.symlink(os.path.join(d, "nowhere"), os.path.join(d, ".conductor-cache", "phase_entered_6"))
+    rc, out, _ = run_hook(_skip6_state(7), 5, workdir=d)
+    _expect("OPT6/symlinked-marker-counts-as-entered-BLOCKS", rc, out, "block", "post_deployment")
+    RESULTS.append(("OPT6/symlinked-marker-not-written-through",
+                    not os.path.exists(os.path.join(d, "nowhere")), rc, "", "intact"))
+
+    # 3. The state records phase 6 (any one signal is enough): blocks.
+    for label, mutate in (
+            ("phase_6_completed_at", lambda st: st.__setitem__("phase_6_completed_at", "2026-12-14T00:00:00Z")),
+            ("verification_status_phase_6", lambda st: st.__setitem__("verification_status_phase_6", {"x": 1})),
+            ("completed_phases-number", lambda st: st.__setitem__("completed_phases", [1, 2, 3, 4, 5, 6])),
+            ("phases_completed-string", lambda st: st.__setitem__("phases_completed", ["5", " 6 "])),
+            ("post_deployment-fail", lambda st: st["verification_status"].__setitem__("post_deployment", "fail")),
+            ("post_deployment-skipped", lambda st: st["verification_status"].__setitem__("post_deployment", "skipped")),
+            ("post_deployment-pending", lambda st: st["verification_status"].__setitem__("post_deployment", "pending")),
+            ("post_deployment-non-string", lambda st: st["verification_status"].__setitem__("post_deployment", {"ok": True}))):
+        st = _skip6_state(7)
+        mutate(st)
+        rc, out, _ = run_hook(st, 5)
+        _expect(f"OPT6/state-records-phase-6/{label}-BLOCKS", rc, out, "block", "post_deployment")
+    # ...a phase-6 entry in an unrelated list is not phase 6.
+    st = _skip6_state(7)
+    st["completed_phases"] = [1, 2, 3, 4, 5, 16, "phase 6 planned"]
+    rc, out, _ = run_hook(st, 5)
+    _expect("OPT6/16-or-prose-is-not-phase-6-allows", rc, out, "allow", "OPTIONAL PHASE SKIPPED")
+    # post_deployment recorded as passing on a jump: allowed, and nothing is skipped.
+    st = base_state(7, "STANDARD")
+    rc, out, _ = run_hook(st, 5)
+    _expect("OPT6/post_deployment-pass-on-5-to-7-allows", rc, out, "allow")
+    RESULTS.append(("OPT6/post_deployment-pass-is-judged-not-skipped",
+                    "OPTIONAL PHASE SKIPPED" not in out, rc, out[:220], "allow"))
+
+    # 4. Every other gate in the range is enforced exactly as before.
+    for gate in ("post_documentation", "post_supply_chain"):     # phase-5 gates on 4 -> 7
+        st = _skip6_state(7)
+        st["verification_status"][gate] = "fail"
+        rc, out, _ = run_hook(st, 4)
+        _expect(f"OPT6/jump-4-to-7-still-enforces-phase-5-{gate}-BLOCKS", rc, out, "block", gate)
+    for gate in ("pre_release", "post_pentest"):                  # phase-4 gates on 4 -> 7
+        st = _skip6_state(7)
+        st["verification_status"][gate] = "fail"
+        rc, out, _ = run_hook(st, 4)
+        _expect(f"OPT6/jump-4-to-7-still-enforces-phase-4-{gate}-BLOCKS", rc, out, "block", gate)
+    rc, out, _ = run_hook(_skip6_state(7), 4)
+    _expect("OPT6/jump-4-to-7-all-else-satisfied-allows", rc, out, "allow", "OPTIONAL PHASE SKIPPED")
+    st = _skip6_state(8)
+    st["verification_status"]["completeness_validation"] = "fail"  # phase-7 gate on 5 -> 8
+    rc, out, _ = run_hook(st, 5)
+    _expect("OPT6/jump-5-to-8-still-enforces-phase-7-BLOCKS", rc, out, "block", "completeness_validation")
+    st = _skip6_state(7)
+    st["verification_status"]["post_documentation"] = "fail"
+    rc, out, _ = run_hook(st, 5)
+    _expect("OPT6/skip-6-5-to-7-still-enforces-phase-5-BLOCKS", rc, out, "block", "post_documentation")
+
+
+# --------------------------------------------------------------------------- #
 # Block delivery, phase_unparseable tier, workflow-state ratchet
 # --------------------------------------------------------------------------- #
 def block_delivery_tier_and_ratchet():
@@ -1737,6 +1855,7 @@ def main():
     d39_unparseable_phase_is_loud()
     f3_enforcement_visibility_is_not_opt_in()
     block_delivery_tier_and_ratchet()
+    optional_phase_6_skip()
     failed = [r for r in RESULTS if not r[1]]
     print()
     # Stated so a run's evidence records HOW it ran. The case set is identical at
