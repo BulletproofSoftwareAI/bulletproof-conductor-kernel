@@ -32,7 +32,10 @@ Subcommands
           nor stand in for a review: the caller must fix the file (or the reviewer) and call
           again, never proceed as if the round had been recorded. An already-recorded STOP is
           still returned first.
-          A finding's identity is the SHA-256 of its full id (id_key in the state); the id shown
+          A finding's identity is the SHA-256 of its full id (id_digest in the state; a state
+          written by 0.2.14 calls it id_key, which is still read and is rewritten as id_digest
+          on the next write, because secret scanners such as gitleaks read a 64-hex value under
+          a name containing "key" as an API key); the id shown
           in reports is the id as given, or for an id longer than 120 characters its first 103
           characters, "#" and 16 hex digits of that SHA-256. "resolved" matches full ids only,
           so no id (a crafted 120-character one included) can resolve a different finding.
@@ -176,6 +179,12 @@ SEVERITY_ALIASES = {"crit": "CRITICAL", "med": "MEDIUM", "informational": "INFO"
 GATE_STATUSES = ("open", "passed", "carried_forward", "stopped")
 RUN_ID_VAR = "REVIEW_BUDGET_RUN_ID"
 ID_MAX = 120
+# The state field holding a finding's identity (the SHA-256 of its full id). 0.2.14 wrote it as
+# "id_key", which gitleaks' default generic-api-key rule reports as a secret (its keywords include
+# "key"), so a release scan of conductor-state.json failed on it. LEGACY_DIGEST_FIELD is read,
+# never written: each entry that has it is rewritten under DIGEST_FIELD on the next state write.
+DIGEST_FIELD = "id_digest"
+LEGACY_DIGEST_FIELD = "id_key"
 VALIDATOR_OWN_124_EXIT = 125
 TIERS = ("TRIVIAL", "MINOR", "STANDARD", "MAJOR", "CRITICAL")
 STOP_TIERS_ON_VALIDATION_TIMEOUT = ("MAJOR", "CRITICAL")
@@ -392,6 +401,8 @@ def check_budget_block(state, state_path):
         for n, entry in enumerate(rb.get(key, []), 1):
             if not isinstance(entry, dict):
                 raise UsageError(f"{where}.{key} entry {n} is not a JSON object")
+    for n, entry in enumerate(rb.get("open_items", []), 1):
+        _check_digest_fields(entry, f"{where}.open_items entry {n}")
     for name, g in rb.get("gates", {}).items():
         if not isinstance(g, dict):
             raise UsageError(f"{where}.gates[{name!r}] is not a JSON object")
@@ -412,8 +423,7 @@ def check_budget_block(state, state_path):
                     or e.get("severity") not in SEVERITIES):
                 raise UsageError(f"{where}.gates[{name!r}].findings entry {n} is not an object "
                                  f"with a string id and a known severity")
-            if "id_key" in e and not isinstance(e["id_key"], str):
-                raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: id_key is not a string")
+            _check_digest_fields(e, f"{where}.gates[{name!r}].findings entry {n}")
             for k in ("resolved", "stop_level", "security"):
                 if k in e and not isinstance(e[k], bool):
                     raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not "
@@ -422,6 +432,26 @@ def check_budget_block(state, state_path):
                 if k in e and not _is_count(e[k]):
                     raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not a "
                                      f"whole number: {e[k]!r}")
+
+
+def _check_digest_fields(entry, where):
+    """A recorded finding's identity field (DIGEST_FIELD, or LEGACY_DIGEST_FIELD from a 0.2.14
+    state) must be a string, and an entry holding both must hold the same value: two different
+    identities for one entry would let a resolved or carried finding be matched by either."""
+    for k in (DIGEST_FIELD, LEGACY_DIGEST_FIELD):
+        if k in entry and not isinstance(entry[k], str):
+            raise UsageError(f"{where}: {k} is not a string")
+    if (DIGEST_FIELD in entry and LEGACY_DIGEST_FIELD in entry
+            and entry[DIGEST_FIELD] != entry[LEGACY_DIGEST_FIELD]):
+        raise UsageError(f"{where}: {DIGEST_FIELD} and {LEGACY_DIGEST_FIELD} differ")
+
+
+def _migrate_digest_field(entry):
+    """Rename a 0.2.14 entry's LEGACY_DIGEST_FIELD to DIGEST_FIELD in place, keeping the value
+    (check_budget_block has already refused an entry whose two fields differ)."""
+    if LEGACY_DIGEST_FIELD in entry:
+        legacy = entry.pop(LEGACY_DIGEST_FIELD)
+        entry.setdefault(DIGEST_FIELD, legacy)
 
 
 def try_save(state_path, state, lock_error):
@@ -492,6 +522,12 @@ def budget_block(state, cfg):
     rb.setdefault("open_items", [])
     rb.setdefault("cap_hits", [])
     rb.setdefault("stopped", None)
+    # Read either identity field name, write only the new one.
+    for g in rb["gates"].values():
+        for e in g.get("findings", []):
+            _migrate_digest_field(e)
+    for e in rb["open_items"]:
+        _migrate_digest_field(e)
     rb["config"] = {
         "max_review_rounds": cfg["max_review_rounds"],
         "max_review_rounds_by_phase": dict(cfg["max_review_rounds_by_phase"]),
@@ -567,7 +603,7 @@ def _get(obj, name, default=None):
 def _finding_id(raw):
     """The display form of a finding id: up to ID_MAX characters as given, a longer one
     shortened and suffixed with 16 hex digits of its SHA-256. Display only: identity is
-    _id_key."""
+    _id_digest."""
     text = str(raw)
     if len(text) <= ID_MAX:
         return text
@@ -575,7 +611,7 @@ def _finding_id(raw):
     return f"{text[:ID_MAX - 17]}#{digest}"
 
 
-def _id_key(raw):
+def _id_digest(raw):
     """A finding's identity: the SHA-256 of the full id. Two ids are the same finding only if
     they are equal in full, so no id (however crafted) can stand for another."""
     return hashlib.sha256(str(raw).encode("utf-8", "surrogatepass")).hexdigest()
@@ -616,7 +652,7 @@ def load_findings(path, gate, round_no, stop_severities):
         full_id = _get(f, "id") or f"{gate}-r{round_no}-{i}"
         item = {
             "id": _finding_id(full_id),
-            "id_key": _id_key(full_id),
+            DIGEST_FIELD: _id_digest(full_id),
             "severity": sev,
             "category": str(_get(f, "category") or "")[:60],
             "title": str(_get(f, "title") or _get(f, "summary") or "")[:300],
@@ -628,7 +664,7 @@ def load_findings(path, gate, round_no, stop_severities):
         if non_blocking:
             item["reported_non_blocking"] = True
         out.append(item)
-    return out, [(_id_key(r), _finding_id(r)) for r in resolved]
+    return out, [(_id_digest(r), _finding_id(r)) for r in resolved]
 
 
 def _describe(f):
@@ -667,9 +703,10 @@ def is_security_critical(finding, cfg, reviewer):
 # ---------------------------------------------------------------- round
 
 def _key_of(entry):
-    """Identity of a recorded finding: its id_key, or (an entry written before id_key existed)
-    the SHA-256 of its stored id."""
-    return entry.get("id_key") or _id_key(entry.get("id"))
+    """Identity of a recorded finding: its id_digest, its id_key (a 0.2.14 state not yet
+    rewritten), or (an entry written before either existed) the SHA-256 of its stored id."""
+    return (entry.get(DIGEST_FIELD) or entry.get(LEGACY_DIGEST_FIELD)
+            or _id_digest(entry.get("id")))
 
 
 def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
@@ -677,7 +714,7 @@ def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
     that are still open (never listed under "resolved", not reported again in this round).
 
     gate["findings"] holds one entry per (id, severity) reported at the gate: the display id,
-    id_key (the SHA-256 of the full id, the identity), the normalised severity, whether it was
+    id_digest (the SHA-256 of the full id, the identity), the normalised severity, whether it was
     stop-level, the round it was first reported in, and resolved / resolved_round once a later
     round lists its full id under "resolved". Resolving an id resolves every earlier entry with
     that full id; a finding reported in this round stays open."""
@@ -685,29 +722,29 @@ def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
     for e in seen:
         if not e.get("resolved") and _key_of(e) in resolved_keys:
             e["resolved"], e["resolved_round"] = True, round_no
-    current = {(f["id_key"], f["severity"]) for f in findings}
+    current = {(f[DIGEST_FIELD], f["severity"]) for f in findings}
     carried, carried_keys = [], set()
     for e in seen:
         k = (_key_of(e), e["severity"])
         if e.get("stop_level") and not e.get("resolved") and k not in current and k not in carried_keys:
             carried_keys.add(k)
             first = e.get("round") if _is_count(e.get("round")) else 0
-            carried.append({"id": e["id"], "id_key": _key_of(e), "severity": e["severity"],
+            carried.append({"id": e["id"], DIGEST_FIELD: _key_of(e), "severity": e["severity"],
                             "category": str(e.get("category") or ""), "title": str(e.get("title") or ""),
                             "source": str(e.get("source") or ""), "security": e.get("security") is True,
                             "carried_from_round": first})
     open_entries = {(_key_of(e), e["severity"]): e for e in seen if not e.get("resolved")}
     for f in findings:
         stop_level = stops_run(f, cfg, reviewer)
-        e = open_entries.get((f["id_key"], f["severity"]))
+        e = open_entries.get((f[DIGEST_FIELD], f["severity"]))
         if e is not None:
             e["stop_level"] = bool(e.get("stop_level")) or stop_level
             continue
-        e = {"id": f["id"], "id_key": f["id_key"], "severity": f["severity"], "category": f["category"],
+        e = {"id": f["id"], DIGEST_FIELD: f[DIGEST_FIELD], "severity": f["severity"], "category": f["category"],
              "title": f["title"], "source": f["source"], "security": f["security"],
              "stop_level": stop_level, "round": round_no, "resolved": False}
         seen.append(e)
-        open_entries[(f["id_key"], f["severity"])] = e
+        open_entries[(f[DIGEST_FIELD], f["severity"])] = e
     return carried
 
 
@@ -771,7 +808,7 @@ def cmd_round(a):
                      if i.get("phase") == a.phase and i.get("gate") == a.gate}
             findings = [f for f in findings
                         if stops_run(f, cfg, a.reviewer)
-                        or (f["id_key"], f["severity"], f["category"]) not in known]
+                        or (f[DIGEST_FIELD], f["severity"], f["category"]) not in known]
         findings += carried
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
