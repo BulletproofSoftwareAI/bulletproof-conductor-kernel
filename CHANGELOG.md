@@ -4,6 +4,18 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+## 0.2.15 — 2026-12-14
+
+### Fixed
+
+- **The review budget's finding identity is no longer a secret-scanner hit.** `scripts/review-budget.py` wrote the SHA-256 of each finding's full id as `id_key` in `review_budget.gates.*.findings` and `review_budget.open_items`. gitleaks' default `generic-api-key` rule matches a name containing `key` followed by a high-entropy token, so every entry was reported as an API key: a PRD-to-delivery run's release candidate was refused with 87 secrets findings, all of them these fields. The field is now `id_digest`, a name none of the rule's keywords (access, api, auth, key, credential, creds, passwd, password, secret, token) match; gitleaks 8.30.1 on that run's state file reports 87 findings before and 0 after.
+  - **Backward compatible.** A state written by 0.2.14 still loads: `id_key` is read wherever `id_digest` is (resolving, carrying and re-report matching), and each such entry is rewritten as `id_digest` on the next write. `id_key` is never written. An entry holding both names with different values, or a non-string value under either, is a state error (exit 2).
+  - `schemas/workflow-state.schema.json` defines `id_digest` and keeps `id_key` as a deprecated property in both places.
+  - `tests/test-review-budget.py` §13: a generated state has no `id_key` and 0 matches for the reproduced rule, and 0 findings from the real `gitleaks` binary when it is installed (skipped only when it is absent); controls show the `id_key` form is reported on every entry; a 0.2.14 state resolves and carries by `id_key` and is rewritten.
+  - A state already committed with `id_key` keeps the findings in git history; gitleaks scans history, so a project that ran 0.2.14 needs a gitleaks baseline or allowlist entry for those commits.
+- **An optional Phase 6 that never ran no longer blocks 5 -> 7.** `hooks/scripts/post-state-write.sh` enforces every phase's exit gates on a multi-phase jump (H6), so a 5 -> 7 transition demanded `verification_status.post_deployment` even when deployment was skipped. `schemas/gate-contract.json` says of that gate: "Phase 6 is optional; if never entered, no 6-exit transition occurs and the gate never fires". The hook now drops an optional phase's exit gates from a jump that passes over it only when nothing shows the phase was entered. It fails closed: the phase counts as entered when the hook saw any write at phase 6 (a sticky `.conductor-cache/phase_entered_6` marker, also set from a cache line written by an older hook), when the state records it (`phase_6_completed_at`, `verification_status_phase_6`, 6 in `phases_completed` / `completed_phases`), or when `post_deployment` has any recorded status. A rollback cannot hide a phase that ran, and a missing state record never removes a gate. 6 -> 7 is enforced as before, and so is every other gate in a jump's range (4 -> 7 still enforces the phase-4 and phase-5 gates). The skip is reported (`OPTIONAL PHASE SKIPPED` system message; `optional_phase_skipped` audit event when phase auditing is enabled). Tests: `tests/test-gate-contract.py` `OPT6/*`.
+  - Dual-land: conductor-dev's copy of the hook (identical apart from its `SCHEMA_FILE=` line) and of `tests/test-gate-contract.py` must take the same change. Both copies run on every state write, so a 5 -> 7 skip passes only once both have it.
+
 ## 0.2.14 — 2026-12-13
 
 ### Added
