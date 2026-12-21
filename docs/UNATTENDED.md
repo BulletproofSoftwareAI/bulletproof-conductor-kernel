@@ -12,7 +12,7 @@ This follows the settled intent for unattended runs: the conductor stops only fo
 
 `tests/test-unattended-ask-points.py` scans `agents/`, `commands/`, `lib/`, `skills/` and `workflows/` with a list of the phrasings these prompts use to ask, confirm with, escalate to or wait on a person. It fails on any matching line that no entry covers, so a new ask point written in one of those phrasings fails CI until someone classifies it. It also fails on a stale entry, on a hard stop without an allowed risk and a reason, and on an id missing from this page. The phrase list is a heuristic: an ask worded in a way it does not know passes the test, and at run time the conductor's `unclassified` rule (most conservative option, recorded) covers it. Extend the list when you find one. The same test file ships byte-identical in conductor-dev.
 
-The canonical dispatcher block (`lib/dispatcher-core.md`) is not changed by this. Its escalation points are classified here, and conductor-dev classifies its own copy in `commands/conduct.md`.
+The escalation points of the canonical dispatcher block (`lib/dispatcher-core.md`) are classified here, and conductor-dev classifies its own copy in `commands/conduct.md`.
 
 ## The table
 
@@ -25,6 +25,9 @@ The canonical dispatcher block (`lib/dispatcher-core.md`) is not changed by this
 | `recovery-escalated-event` | `agents/recovery-engine.md` | Nothing: the name of an audit event. | not_an_ask | An event name; it waits on nobody. |
 | `recovery-escalations-counter` | `agents/recovery-engine.md` | Nothing: a state counter. | not_an_ask | A counter; it waits on nobody. |
 | `review-cap-escalation` | `lib/budget-defaults.yaml` | A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop). | default | The decision line stands: CARRY_FORWARD continues the phase with the findings as open items, STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it. |
+| `scope-freeze-classification` | `lib/dispatcher-core.md` | Whether a CRITICAL or HIGH finding found after the scope freeze is new scope. | default | Ask nobody: the finding is admitted and handled in this run; a finding below HIGH that is new scope becomes a follow-up. |
+| `spike-approval` | `lib/dispatcher-core.md` | Approval for a spike probe that is remote or risky. | default | The probe is not run: the spike evidence records it as not run with its reason, and the assumption stays unverified. |
+| `review-backlog-acceptance` | `lib/dispatcher-core.md` | The operator's acceptance of a review-backlog item instead of a fix. | default | No acceptance (review-budget.py backlog close refuses it): the item is fixed in the batch; one still open at the exit keeps the exit waiting and is listed in the final report. |
 | `research-unattended-rule` | `agents/research.md` | Nothing: the rule that replaces asking in an unattended run. | not_an_ask | Restates the unattended behaviour of the research agent; it waits on nobody. |
 | `research-scope-clarify` | `agents/research.md` | Clarification of an ambiguous research request, and a choice between research angles. | default | Set the scope from the description and PRD, state the chosen scope at the top of the output, and list the assumptions. |
 | `research-company-profile` | `agents/research.md` | A company profile or context before writing product documents. | default | Skip the question; use the General profile plus the context in the description and PRD. |

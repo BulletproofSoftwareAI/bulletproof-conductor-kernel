@@ -56,16 +56,23 @@ def section(title):
 rules = [
     ("2.5 Review Budget and Escalation", ["review-budget.py round", "ESCALATE:", "review-budget.py answer",
                                           "authorize_extra_round", "never after a STOP",
-                                          "In an unattended run, ask nobody"], "P1 review budget and escalation"),
+                                          "In an unattended run, ask nobody", "answer --state <state file>",
+                                          "CARRY_FORWARD does not satisfy it"], "P1 review budget and escalation"),
     ("2.5 Review Budget and Escalation", ["MEDIUM, LOW and INFO findings never cause a re-dispatch",
-                                          "review-budget.py backlog check", "before the Phase-4 exit",
-                                          "severity is never lowered"], "P2 CRITICAL/HIGH-only re-dispatch, backlog batch"),
+                                          "review-budget.py backlog check", "Phase 4 in the dev ladder",
+                                          "severity is never lowered", "A finding backlogged after that exit is batched the same way",
+                                          "left out of the round's findings file, so it never enters the backlog"],
+     "P2 CRITICAL/HIGH-only re-dispatch, backlog batch"),
     ("2.8 Scope Freeze", ["Phase-1 exit, after the spike", "follow-up", "CRITICAL or HIGH **security** finding is admitted",
-                          "Only the operator classifies"], "P3 scope freeze"),
+                          "Only the operator classifies", "unattended: admit it"], "P3 scope freeze"),
     ("2.7 Spike Before Architecture", ["STANDARD and MAJOR workflows run a spike before architecture",
-                                       "read-only and non-destructive", "secret-scanned", "untrusted content"],
+                                       "read-only and non-destructive", "secret-scanned", "a file that still fails is not committed",
+                                       "never sends credentials to a third party", "untrusted content",
+                                       "In an unattended run a probe that needs an approval is not run"],
      "P4 spike before architecture"),
-    ("2.6 Review Wave", ["in parallel", "same revision", "Merge their findings into one list before any re-dispatch",
+    ("2.6 Review Wave", ["in parallel", "on that one commit", "`review_waves[]`", "`revision_sha`",
+                         "separate from the §2.2 check of the architecture",
+                         "Merge the findings of the gates whose decision is `REVISE` into one list",
                          "highest severity", "own review-budget round"], "P5 parallel review wave"),
     ("2.4 Gemini Validation Protocol", ["Reviewer dispatches, an enumerated allowlist", "conductor-kernel:critic",
                                         "conductor-kernel:ciso", "Every agent not on this list that produces file artifacts is validated",
@@ -80,8 +87,12 @@ for title, needles, what in rules:
     check(body and not missing, f"prose: {what} (§{title.split()[0]})", f"missing: {missing}" if body else "no section")
 check("phase_history[]" in flat and "started_at" in flat and "completed_at" in flat and "Phase timeline (P8)" in flat,
       "prose: P8 phase timeline in State Persistence")
-check("SPIKE before architecture" in flat and "REVIEW-WAVE" in flat and "SCOPE-FREEZE" in flat,
-      "prose: the STANDARD template names the spike, the scope freeze and the review wave")
+check("SPIKE before architecture" in flat and "REVIEW-WAVE" in flat and "SCOPE-FREEZE" in flat
+      and flat.index("BUILDER-READBACK before implementer") < flat.index("REVIEW-WAVE on the implementer's commit"),
+      "prose: the STANDARD template names the spike, the scope freeze and the review wave, readback before the wave")
+check("The Gemini remediation loop (§2.4) is not a review round: it keeps its own bound (at most 2 loops, then escalate)." in flat
+      and "a Gemini remediation loop): at most 2, then escalate" in flat and "Max 2 full remediation loops per agent per step." in flat,
+      "prose: the Gemini remediation loop has one bound (2 loops), not also the review budget")
 for gone, what in (("After EVERY agent dispatch returns", "Gemini after every agent dispatch"),
                    ("**MAX 2 RETRIES**", "the unqualified MAX 2 RETRIES rule"),
                    ("If `DRIFT` → re-dispatch architect with specific corrections.", "the unbounded DRIFT re-dispatch")):
@@ -92,7 +103,9 @@ try:
     import jsonschema
 except ImportError:
     jsonschema = None
-if jsonschema is None:
+if jsonschema is None and os.environ.get("CI"):
+    check(False, "schema cases: python module jsonschema is required in CI")
+elif jsonschema is None:
     print("skip schema cases: python module jsonschema not installed")
 else:
     with open(SCHEMA) as f:

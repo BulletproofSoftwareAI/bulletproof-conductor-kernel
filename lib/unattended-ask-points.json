@@ -314,6 +314,30 @@
       "asks": "A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop).",
       "unattended": "default",
       "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items, STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
+    },
+    {
+      "id": "scope-freeze-classification",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**Freeze classification.**",
+      "asks": "Whether a CRITICAL or HIGH finding found after the scope freeze is new scope.",
+      "unattended": "default",
+      "behaviour": "Ask nobody: the finding is admitted and handled in this run; a finding below HIGH that is new scope becomes a follow-up."
+    },
+    {
+      "id": "spike-approval",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "anything remote or risky needs explicit operator approval",
+      "asks": "Approval for a spike probe that is remote or risky.",
+      "unattended": "default",
+      "behaviour": "The probe is not run: the spike evidence records it as not run with its reason, and the assumption stays unverified."
+    },
+    {
+      "id": "review-backlog-acceptance",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "an acceptance where the operator decides",
+      "asks": "The operator's acceptance of a review-backlog item instead of a fix.",
+      "unattended": "default",
+      "behaviour": "No acceptance (review-budget.py backlog close refuses it): the item is fixed in the batch; one still open at the exit keeps the exit waiting and is listed in the final report."
     }
   ]
 }
