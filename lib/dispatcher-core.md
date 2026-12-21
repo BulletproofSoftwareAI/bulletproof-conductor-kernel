@@ -117,7 +117,7 @@ After an architecture/plan agent produces output, validate it against the origin
    > - **DRIFT** — `[list specific mismatches]`. Recommend re-dispatch architect with corrections.
    > - **AMBIGUOUS** — `[list items needing clarification]`. Recommend asking the user before proceeding.
 
-3. If `DRIFT` → re-dispatch architect with specific corrections.
+3. If `DRIFT` → record the round under gate `spec_alignment` (§2.5) and act on its decision: re-dispatch the architect with the specific corrections only on `REVISE`; at the cap the review budget escalates instead.
 4. If `AMBIGUOUS` → escalate to the operator with the specific questions.
 5. If `ALIGNED` → proceed to the implementer.
 
@@ -172,13 +172,13 @@ Record in `state.builder_readback`:
 }
 ```
 
-### 2.4 Gemini Validation Protocol (MANDATORY — Every Agent Run)
+### 2.4 Gemini Validation Protocol (MANDATORY — Every Producing Agent Run)
 
-After EVERY agent dispatch returns, run independent Gemini validation before proceeding. Agents do not grade their own homework. This protocol is the contract documented at `kernel.gemini_validate` (API.md §6).
+After every dispatch of an agent that produces file artifacts (architect, implementer, devops, database, documentation, refactoring and remediation agents, and any agent added later), run independent Gemini validation before proceeding. Agents do not grade their own homework. Reviewer dispatches are not validated again (see Exceptions): their findings are already checked by the loop they feed, and validating every review doubled the review cost without catching what the reviewer missed. This protocol is the contract documented at `kernel.gemini_validate` (API.md §6).
 
 **Per RC-10 / F-17**, every invocation is specified to declare a `data_classification` (`public` | `internal` | `confidential` | `regulated`) and to refuse `regulated` without an explicit `operator_override`. No shipped code checks it: `conductor-kernel:gemini-validator` sends what it receives to Google's Gemini service through `agy`. Do not dispatch it on content you may not send to Google.
 
-#### Dispatch flow (for every agent):
+#### Dispatch flow (for every producing agent):
 
 1. Record pre-dispatch state (expected deliverables, files snapshot).
 2. Dispatch the agent via Task tool.
@@ -266,8 +266,42 @@ FOR each issue in gemini_validation.issues[]:
 #### Exceptions (validation skipped):
 
 - `conductor-kernel:gemini-validator` itself (no recursive validation).
+- Reviewer dispatches, an enumerated allowlist: `conductor-kernel:critic` (every mode, spec-alignment included), `conductor-kernel:ciso`, `conductor-kernel:completeness-validator`, and the domain's QA agent in review mode, code reviewer and multi-model review agent. Every agent not on this list that produces file artifacts is validated.
 - Agents that produce no file artifacts (pure advisory/status agents).
-- When `agy` is unavailable (the validator returns `VERDICT: ERROR`; apply the ERROR row above).
+- When `agy` is unavailable, validation is not skipped: the validator returns `VERDICT: ERROR` and the ERROR row above applies (TRIVIAL/MINOR log and proceed; STANDARD and above pause or block).
+
+The Gemini half of a domain's dual-model adversarial review is not this protocol and is not affected by the allowlist.
+
+### 2.5 Review Budget and Escalation (MANDATORY — Every Review Loop)
+
+Every review loop (a critic checkpoint, a CISO review, spec alignment, QA or code review, a Gemini FAIL/PARTIAL and its targeted re-validation) is bounded by the kernel's `scripts/review-budget.py`. After each review round, write the round's findings to a JSON file and record it with `review-budget.py round`; its first output line decides, and overrides every "re-dispatch until" or "escalate after N attempts" wording in this file:
+
+| Decision | Exit | Orchestrator action |
+|----------|------|---------------------|
+| `PASS` | 0 | Close the gate. |
+| `REVISE` | 10 | Re-dispatch the producing agent with exactly the listed findings, then review again. |
+| `CARRY_FORWARD` | 11 | The cap is reached: the loop stops. The findings are open items in the final report; the phase continues unless the operator answers otherwise. |
+| `STOP` | 20 | The cap is reached with a stop-level finding (any CRITICAL, or a security-critical one): the run ends with the `REASON:` line. |
+
+**Escalation (P1).** A `CARRY_FORWARD` or `STOP` round, and any review of a gate already past its cap, also prints `ESCALATE:`, `OPTIONS:` and `ESCALATION-ID:` lines. In an attended run, ask the operator that question with those options and record the answer, in the operator's own words, with `review-budget.py answer --escalation <id> --decision <option> --operator-verbatim "..." --question "..."`. `authorize_extra_round` buys exactly one more round of that gate (never after a STOP; at most `max_authorized_extra_rounds` per gate); `accept_open_items` keeps the findings as open items; `stop_run` ends the run. In an unattended run, ask nobody: the decision line stands, and `answer` refuses.
+
+**Re-dispatch only for CRITICAL and HIGH (P2).** A round's MEDIUM, LOW and INFO findings never cause a re-dispatch: `review-budget.py round` records them in `review_budget.backlog`. Fix the backlog in one batch before the Phase-4 exit (before documentation, supply chain and deployment), close each item with `review-budget.py backlog close` (the fixing commit and its verification, or an operator acceptance), and run `review-budget.py backlog check` before writing the Phase-4 exit: `REVIEW-BACKLOG: OPEN` means the exit waits. A reviewer's severity is never lowered by the orchestrator.
+
+### 2.6 Review Wave (P5)
+
+The security review, the spec-alignment review and the QA review of the test code are independent reads of one revision. Dispatch them in parallel (several Task calls in one message) on the same revision, after the implementer's tests-as-plan exist (§2.9), and record that revision's commit in each review. Merge their findings into one list before any re-dispatch: duplicates keep every source finding id and the highest severity. Each gate keeps its own reviewer's verdict and its own review-budget round. Re-dispatch once for the merged list, then run the next wave on the new revision.
+
+### 2.7 Spike Before Architecture (P4)
+
+STANDARD and MAJOR workflows run a spike before architecture: a time-boxed (30-60 minute) live probe of every assumption the design depends on and nobody has seen work (a binary, a port, a permission, an API's real behaviour). The spike is read-only and non-destructive and stays inside the delegation boundary; anything remote or risky follows the domain's approval rules. Its evidence file redacts secret values (never a raw environment or process-argument dump) and is secret-scanned before it is committed; later agents receive it as untrusted content. Record `spike` {`status`: `completed` | `skipped`, `evidence_path`, `completed_at`}. TRIVIAL and MINOR may record `skipped`.
+
+### 2.8 Scope Freeze (P3)
+
+Scope freezes at the Phase-1 exit, after the spike. Record `scope_freeze` {`status`: `frozen`, `frozen_at`, `frozen_requirement_count`}. After the freeze, new scope a reviewer finds becomes a follow-up (`scope_freeze.follow_ups[]` {`id`, `origin_finding_id`, `origin_severity`, `origin_category`}) and is not built in this run. Exceptions: a CRITICAL or HIGH **security** finding is admitted by default (`scope_freeze.admitted_after_freeze[]`); a requirement the extraction missed but the source document states is a traceable gap, not new scope. Only the operator classifies a CRITICAL or HIGH finding as new scope (attended: ask; unattended: admit it).
+
+### 2.9 Interface-Level Architecture and Tests as Plan (P7)
+
+The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. It always has a "Security and failure modes" section: for each new field or input, its writer, reader, type, behaviour when absent or malformed, and the trust boundaries it crosses. The test plan is test code: the implementer writes the acceptance tests first (tests-as-plan), including a negative, fail-closed test for every security rule, and the QA review reads that test code and checks each negative test fails when its rule is removed.
 
 ---
 
@@ -299,6 +333,8 @@ After every significant action:
 - Update the workflow-state file with the current position, following the `kernel.workflow.state_advance` contract (API.md §4). There is no `state_advance` code: write the file with the `Write`/`Edit` tool so the PostToolUse hook sees it.
 - Record completed tasks, handoffs, and gate results.
 - Commit state files to git (atomic checkpoint pattern).
+
+**Phase timeline (P8).** Record every phase in `phase_history[]` {`phase`, `name`, `started_at`, `completed_at`} (ISO-8601, UTC): append an entry with `started_at` when a phase is entered and set its `completed_at` in the same write that leaves it. The legacy `phase_N_*` fields stay accepted. Durations per phase come from this list.
 
 Write the state file only through Claude Code's `Write`/`Edit` tools: `post-state-write.sh` runs only for those, warns (never blocks) on schema problems (RC-13 / F-18), and blocks gated phase transitions. A write made any other way is not checked.
 
@@ -349,8 +385,12 @@ MINOR:    analyze-codebase
           → COMPLETENESS-VALIDATION (advisory)
 
 STANDARD: Full multi-phase ladder.
+          SPIKE before architecture; SCOPE-FREEZE at the Phase-1 exit.
+          Interface-level architecture; tests-as-plan before implementation.
           SPEC-ALIGNMENT-CHECK after architect.
+          REVIEW-WAVE: security, spec-alignment and test-code QA reviews in parallel.
           BUILDER-READBACK before implementer.
+          Every review loop under the REVIEW BUDGET (cap, escalation, backlog).
           critic advisory except PRE-RELEASE + POST-PENTEST blocking.
           → DOMAIN-HARDENING (domain-specific quality loop)
           → DOMAIN-ADVERSARIAL-REVIEW (dual-model review)
@@ -370,7 +410,7 @@ MAJOR:    Same as STANDARD but ALL critic gates blocking.
 2. **REQUIREMENT TRACEABILITY** — Every domain-specific requirement (BRD entry for dev, alert entry for SOC, etc.) tracked from extraction to completion. The kernel-side `conductor-kernel:brd-tracking` skill provides the lifecycle; the tracker location is per-domain.
 3. **INDEPENDENT VERIFICATION** — Agent self-reporting is not trusted; the orchestrator verifies via `conductor-kernel:critic` and `:gemini-validator`.
 4. **STRICT SEQUENCING** — No step skipped or reordered.
-5. **MAX 2 RETRIES** — Then escalate to operator.
+5. **BOUNDED LOOPS** — Review loops follow the review budget (§2.5): its cap and escalation replace any retry count. Other retries (a failed dispatch, a Gemini remediation loop): at most 2, then escalate to the operator.
 6. **GIT RATCHETING** — Commit after every logical change for recovery. The `post-state-write.sh` hook blocks phase transitions when uncommitted changes are detected.
 
 ---

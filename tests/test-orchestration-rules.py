@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""test-orchestration-rules.py - the efficiency rules P1-P8 are in the canonical prose and schema.
+
+The conductor efficiency proposals change how the orchestrator runs a workflow. Their rules live
+in lib/dispatcher-core.md (the canonical block every domain command file copies verbatim) and
+their state records in schemas/workflow-state.schema.json. This suite pins both:
+
+  1. Prose contract: each rule has its section and its load-bearing sentence (review budget and
+     escalation P1, CRITICAL/HIGH-only re-dispatch P2, scope freeze P3, spike P4, review wave
+     P5, the Gemini reviewer allowlist P6, interface-level architecture and tests-as-plan P7,
+     the phase timeline P8), and the superseded wording is gone ("After EVERY agent dispatch",
+     "MAX 2 RETRIES", an unbounded "If DRIFT -> re-dispatch").
+  2. Schema: a state carrying spike, scope_freeze, review_waves and phase_history validates; a
+     completed spike without its evidence, a freeze without its time, a wave with a bad
+     revision and a timeline entry with a bad time do not.
+
+DISPATCHER_CORE=<file> and WORKFLOW_SCHEMA=<file> run the suite against other copies; the
+negative control is the 0.2.15 files, which fail both groups.
+Usage: python3 tests/test-orchestration-rules.py      Exit 0 = all pass.
+"""
+
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORE = os.environ.get("DISPATCHER_CORE") or os.path.join(ROOT, "lib", "dispatcher-core.md")
+SCHEMA = os.environ.get("WORKFLOW_SCHEMA") or os.path.join(ROOT, "schemas", "workflow-state.schema.json")
+PASS = FAIL = 0
+
+
+def check(cond, msg, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"ok   {msg}")
+    else:
+        FAIL += 1
+        print(f"FAIL {msg}")
+        if detail:
+            print(f"     {detail[:400]}")
+
+
+with open(CORE, encoding="utf-8") as f:
+    core = f.read()
+flat = re.sub(r"\s+", " ", core)
+
+
+def section(title):
+    m = re.search(r"^### " + re.escape(title) + r".*?$(.*?)(?=^### |^## |\Z)", core, re.M | re.S)
+    return re.sub(r"\s+", " ", m.group(1)) if m else ""
+
+
+# 1. Prose contract --------------------------------------------------------------------------
+rules = [
+    ("2.5 Review Budget and Escalation", ["review-budget.py round", "ESCALATE:", "review-budget.py answer",
+                                          "authorize_extra_round", "never after a STOP",
+                                          "In an unattended run, ask nobody"], "P1 review budget and escalation"),
+    ("2.5 Review Budget and Escalation", ["MEDIUM, LOW and INFO findings never cause a re-dispatch",
+                                          "review-budget.py backlog check", "before the Phase-4 exit",
+                                          "severity is never lowered"], "P2 CRITICAL/HIGH-only re-dispatch, backlog batch"),
+    ("2.8 Scope Freeze", ["Phase-1 exit, after the spike", "follow-up", "CRITICAL or HIGH **security** finding is admitted",
+                          "Only the operator classifies"], "P3 scope freeze"),
+    ("2.7 Spike Before Architecture", ["STANDARD and MAJOR workflows run a spike before architecture",
+                                       "read-only and non-destructive", "secret-scanned", "untrusted content"],
+     "P4 spike before architecture"),
+    ("2.6 Review Wave", ["in parallel", "same revision", "Merge their findings into one list before any re-dispatch",
+                         "highest severity", "own review-budget round"], "P5 parallel review wave"),
+    ("2.4 Gemini Validation Protocol", ["Reviewer dispatches, an enumerated allowlist", "conductor-kernel:critic",
+                                        "conductor-kernel:ciso", "Every agent not on this list that produces file artifacts is validated",
+                                        "validation is not skipped"], "P6 Gemini only after producing agents"),
+    ("2.9 Interface-Level Architecture and Tests as Plan", ["interface level", "Security and failure modes",
+                                                            "tests-as-plan", "fail-closed test for every security rule",
+                                                            "fails when its rule is removed"], "P7 interface-level architecture, tests as plan"),
+]
+for title, needles, what in rules:
+    body = section(title)
+    missing = [n for n in needles if n not in body]
+    check(body and not missing, f"prose: {what} (§{title.split()[0]})", f"missing: {missing}" if body else "no section")
+check("phase_history[]" in flat and "started_at" in flat and "completed_at" in flat and "Phase timeline (P8)" in flat,
+      "prose: P8 phase timeline in State Persistence")
+check("SPIKE before architecture" in flat and "REVIEW-WAVE" in flat and "SCOPE-FREEZE" in flat,
+      "prose: the STANDARD template names the spike, the scope freeze and the review wave")
+for gone, what in (("After EVERY agent dispatch returns", "Gemini after every agent dispatch"),
+                   ("**MAX 2 RETRIES**", "the unqualified MAX 2 RETRIES rule"),
+                   ("If `DRIFT` → re-dispatch architect with specific corrections.", "the unbounded DRIFT re-dispatch")):
+    check(gone not in core, f"prose: superseded wording is gone ({what})")
+
+# 2. Schema ----------------------------------------------------------------------------------
+try:
+    import jsonschema
+except ImportError:
+    jsonschema = None
+if jsonschema is None:
+    print("skip schema cases: python module jsonschema not installed")
+else:
+    with open(SCHEMA) as f:
+        v = jsonschema.Draft202012Validator(json.load(f), format_checker=jsonschema.FormatChecker())
+    good = {
+        "project_name": "fixture", "tier": "STANDARD",
+        "spike": {"status": "completed", "evidence_path": "docs/spike/evidence.md",
+                  "completed_at": "2026-12-20T10:00:00Z"},
+        "scope_freeze": {"status": "frozen", "frozen_at": "2026-12-20T10:30:00Z", "frozen_requirement_count": 12,
+                         "admitted_after_freeze": [{"id": "CISO-H1", "severity": "HIGH", "category": "security"}],
+                         "follow_ups": [{"id": "FU-1", "origin_finding_id": "CRITIC-M2", "origin_severity": "MEDIUM"}]},
+        "review_waves": [{"wave_id": "W1", "revision_sha": "a1b2c3d", "gates": ["post_ciso", "spec_alignment", "post_qa"]}],
+        "phase_history": [{"phase": 1, "name": "Requirements", "started_at": "2026-12-20T09:00:00Z",
+                           "completed_at": "2026-12-20T10:30:00Z"},
+                          {"phase": 2, "name": "Architecture", "started_at": "2026-12-20T10:30:00Z", "completed_at": None}],
+    }
+    errs = [e.message for e in v.iter_errors(good)]
+    check(not errs, "schema: a state with spike, scope_freeze, review_waves and phase_history validates", "; ".join(errs[:3]))
+    bad_cases = [
+        ("spike", {"status": "completed"}, "a completed spike without evidence_path and completed_at"),
+        ("spike", {"status": "done"}, "an unknown spike status"),
+        ("scope_freeze", {"status": "frozen"}, "a scope freeze without frozen_at"),
+        ("scope_freeze", {"status": "open", "frozen_at": "2026-12-20T10:30:00Z"}, "a scope freeze that is not frozen"),
+        ("review_waves", [{"wave_id": "W1", "revision_sha": "HEAD", "gates": ["post_ciso"]}], "a review wave whose revision is not a commit"),
+        ("review_waves", [{"wave_id": "W1", "revision_sha": "a1b2c3d", "gates": []}], "a review wave with no gate"),
+        ("phase_history", [{"phase": 1, "started_at": 1734688800}], "a timeline entry whose started_at is not a string"),
+    ]
+    for key, value, what in bad_cases:
+        doc = dict(good, **{key: value})
+        check(any(True for _ in v.iter_errors(doc)), f"schema: refuses {what}")
+
+print(f"\n{PASS} passed, {FAIL} failed")
+sys.exit(1 if FAIL else 0)

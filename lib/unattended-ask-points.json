@@ -198,10 +198,18 @@
     {
       "id": "max-retries",
       "file": "lib/dispatcher-core.md",
-      "anchor": "**MAX 2 RETRIES** — Then escalate to operator.",
-      "asks": "A decision after two retries.",
+      "anchor": "**BOUNDED LOOPS**",
+      "asks": "A decision after two retries of a failed dispatch or a Gemini remediation loop.",
       "unattended": "default",
       "behaviour": "Move the task to failed_tasks with its history (the retry policy's dead-letter path), continue independent work and report it."
+    },
+    {
+      "id": "review-budget-escalation",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**Escalation (P1).**",
+      "asks": "The operator's answer to a review-budget escalation (accept the open items, authorize one more round, or stop).",
+      "unattended": "default",
+      "behaviour": "Ask nobody: the review-budget decision line stands (CARRY_FORWARD continues with the findings as open items, STOP ends the run), and review-budget.py answer refuses in an unattended run."
     },
     {
       "id": "recovery-unclassifiable",
