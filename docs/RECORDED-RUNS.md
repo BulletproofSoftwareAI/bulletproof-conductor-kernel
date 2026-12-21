@@ -1,0 +1,86 @@
+# Recorded check runs and code gates (W4-9)
+
+A gate that concerns code is satisfied only by a recorded run of the project's declared check commands, never by a status string written into the state file. This page says how a project opts in, what a recorded run is, and what the kernel refuses.
+
+## The pieces
+
+| File | What it is |
+|---|---|
+| `gates.yaml` | Which gates are code gates and which checks each needs: `post_implementation` and `pre_release` need `test`, and `lint` and `type` when the project declares them |
+| `.conductor/checks.json` (in the project) | The project's declared commands, format `bulletproof.checks.v1` |
+| `scripts/record-run.py` | Runs the declared commands and records each run; judges a gate; the hook logic |
+| `.conductor/runs/<check>.json` and `.out` (in the project) | One recorded run, format `bulletproof.recorded-run.v1` (`schemas/recorded-run.v1.schema.json`), and its output |
+| `hooks/scripts/code-gate-runs.sh` | The hook, registered in `hooks/hooks.json` on PreToolUse (`--pre`, Write, Edit, MultiEdit) and PostToolUse (Write, Edit, MultiEdit) |
+
+## Declaring checks
+
+```json
+{
+  "format": "bulletproof.checks.v1",
+  "checks": {
+    "test": {"argv": ["python3", "-m", "pytest", "-q"], "timeout_s": 1800},
+    "lint": {"argv": ["ruff", "check", "."]},
+    "type": {"argv": ["mypy", "src"]}
+  }
+}
+```
+
+Each command is an argv list, run without a shell in the project directory. Names start with a lower-case letter, are at most 32 characters of lower-case letters, digits, `-` and `_`, and `gate-status` is reserved. `timeout_s` (1 to 86400) defaults to 1800.
+
+## Recording runs
+
+```
+python3 <kernel>/scripts/record-run.py record --project .
+RECORDED test: passed (exit 0), output sha256 3b7f0c9e1d2a4b5c..., 2.41s -> .conductor/runs/test.json
+```
+
+Exit 0 when every check passed, 1 when one did not, 2 when nothing could be recorded (no checks declared, not a git repository). A record holds the command, its exit code, the SHA-256 of its output, and a fingerprint of the code it ran on: the project as git would commit it now (every file at HEAD with every uncommitted change git does not ignore applied, by mode and object id, so the same content committed later keeps the same fingerprint), leaving out the build's own bookkeeping (`.conductor/runs/`, `.conductor/change-log.jsonl`, `.conductor/change-log-archive/`, `.conductor-cache/`, `conductor-state.json`, `workflow-state.json`, `BRD-tracker.json`, `claude_progress.txt`). Everything else under `.conductor/`, `checks.json` and any script a check runs included, is code; do not point a check at a script in one of the left-out paths. A check that writes or edits files git does not ignore (a JUnit file, a cache, an auto-fix) changes the code it ran on, and that run never satisfies a gate, even if the change is undone later; gitignore what it writes.
+
+`record-run.py exec --name NAME [--hook --stdin FILE] -- COMMAND...` records any one command the same way (`--timeout` seconds, default 1800), marked `"declared": false`: it is evidence, and never backs a gate, which needs a `record` run of the declared command under its declared timeout. With `--hook` the command is a Claude Code hook given a recorded input, and a deny or block is its refusal. That is how a guard's refusal becomes a recorded run, for example to cite it in a proof dossier.
+
+## Judging a gate
+
+```
+python3 <kernel>/scripts/record-run.py gate --project . --gate post_implementation
+REFUSED post_implementation: the recorded run of `test` exited 1 (output sha256 9c1e..., .conductor/runs/test.out)
+```
+
+A gate is satisfied when every check it needs has a `record` run of the declared command and timeout, whose output still has its recorded hash, that exited 0, did not change the project while it ran, and whose code fingerprint is the code as it is now. Exit 0 (SATISFIED) or 1 (REFUSED).
+
+## What the hook refuses
+
+When a Write, Edit or MultiEdit of `conductor-state.json` or `workflow-state.json` newly sets a code gate to `pass` or `advisory_pass_with_findings` (or `skipped` on an advisory tier), the hook judges that gate. It runs twice: as a PreToolUse hook (`code-gate-runs.sh --pre`) on the text the write would leave, and as a PostToolUse hook on the file written, for a write the first pass could not work out.
+
+- **Blocking tiers** (STANDARD, MAJOR, CRITICAL, and an unknown or absent tier; read from `tier`, else `governance.conductor_tier`, as `post-state-write.sh` reads it): before the write, a refusal denies it (`permissionDecision: deny`), so the gate never reaches the file; after the write, it is `{"decision": "block", "reason": ...}` and exit 2, the same contract as `post-state-write.sh`.
+- **Advisory tiers** (MINOR, TRIVIAL): the refusal is a system message.
+- **A project with no `.conductor/checks.json`**: a system message saying the gate is backed by no recorded run. It is not blocked: declaring checks is how a project opts in. Making the check mandatory for every project is a separate decision.
+- **Every domain**: `post_implementation` and `pre_release` apply always (`schemas/gate-contract.json`), so a project in any domain that declares checks is judged.
+- **A write cannot relax the tier the hook already saw** for that state file: a blocking tier stays blocking when a write changes it to MINOR or TRIVIAL, whatever workflow identity the write gives.
+- **An Edit or MultiEdit whose result cannot be worked out before it runs**, in a project that has opted in: denied, with a request to write the whole file.
+- **A state file that is not a JSON object this check can parse** (a leading byte-order mark is read past, as jq reads it), in a project that has opted in: refused, since the kernel's jq-based checks might still read it.
+- **A symbolic link**: a state file reached through a link is judged as the file it points to; a runs folder that is or sits under a link backs no gate.
+- **Files git cannot attest**: a tracked file marked assume-unchanged or skip-worktree makes the fingerprint, and so the gate, refuse. Git is run with `core.fsmonitor` off; a repository's own clean filters (`.gitattributes`) can still run while git reads the tree, as they do for any `git status`.
+- **State file names in another letter case** (`Conductor-State.json` on a case-insensitive file system) are the state file. A status is read as the kernel's jq reads it (a trailing newline dropped).
+- **A Write, Edit or MultiEdit of a file under a project's `.conductor/runs/`** (one beside a `.conductor/checks.json` or a state file, or holding `gate-status.json`) (a record, an output, `gate-status.json`): denied before the write; a write that got past that is blocked and the file moved aside (`<name>.tampered-<time>`) so it backs no gate. Records are written by `record-run.py` only.
+
+"Newly" is tracked in `.conductor/runs/gate-status.json`, per state file and workflow (`workflow_id`, else `initiated_at`, `session_started_at`, `started_at` or `created_at`), so one workflow's judgement never vouches for the next; a state with none of these is judged on every write. Only the PostToolUse pass stores a gate as judged (the PreToolUse pass cannot know the write will land). A project that has not opted in gets no such file, so when it opts in, the next state write judges every code gate already set to pass. If the file cannot be written it is deleted, so every gate is judged again. The whole check has a 25 s budget inside the harness's 30 s hook timeout; over it, the write passes with a note. A refused gate is removed from it, so every later write that sets it is judged again until a passing run backs it, whatever status it had before. A gate judged when it was set is not judged again on later writes, so editing docs after `post_implementation` passed does not block the build; `pre_release` judges the code again at its own transition.
+
+Like the kernel's other state hook, the hook passes a write it cannot judge (no Python 3.9+, unreadable state, a broken `gates.yaml`, a git call over its 20 s limit, any internal error) with a note saying the gates were not checked. `record` and `gate` fail closed.
+
+`.conductor/runs/` holds a `.gitignore` of `*`, written by `record-run.py`: records are evidence kept beside the code, not part of it, so they leave `git status` clean and do not trip `post-state-write.sh`'s uncommitted-changes check on a phase move. A check that runs past its timeout is killed with everything it started (its own process group).
+
+## What this does not close
+
+- **Weakening the declarations.** `.conductor/checks.json` is the project's own file: deleting `lint` from it drops that requirement, replacing the `test` command with `true` satisfies the gate, and deleting the file turns refusals into notes. Review it like code (CODEOWNERS); CI as arbiter (below) runs the declared commands from the reviewed branch.
+- **What ran in between.** A run counts as having changed the code only when the change is still there when it exits; a wrapper that swaps a file and restores it is not seen.
+- **Line-ending normalisation.** A tracked file that `.gitattributes` normalises (`text`, `eol`) counts by its normalised content: a CRLF that only the working copy has is not seen.
+- **The tier pin outlives a workflow.** The blocking tier the hook saw stays pinned for the state file across workflows; a later MINOR workflow in the same file is judged as blocking until `.conductor/runs/gate-status.json` is removed by a person.
+- **Output size.** A check's output is held in memory before the 64 MiB cut; a check that prints gigabytes can exhaust it.
+- **What git does not see.** Ignored files (`.env`, a virtualenv) are outside the fingerprint by design; a nested repository or submodule counts by its checked-out commit, not its uncommitted changes. A project in a subfolder of a repository (a monorepo) is fingerprinted by its own folder: a change to a shared file outside it does not make its runs stale.
+- **The first write.** A workflow whose very first state write the hook sees declares an advisory tier is taken at its word.
+- **Symlinks.** A tracked symlink counts by its target's name, as git stores it: a change to a file it points to outside the repository does not make a run stale.
+- **Git filters and linked state files.** The fingerprint is git's view of the files, so a configured clean filter runs and decides what counts as content. A state file that is a symlink is judged in the project of the file it points to.
+- **Hard links and concurrent hooks.** A hard link to the state file under another name is not a state file; two state-file writes whose hooks overlap can race on `gate-status.json`.
+- **Writes the hooks do not see.** A shell command or another tool that writes the state file or `.conductor/runs/` fires neither hook (below).
+
+A shell command that rewrites the state file fires no hook (`schemas/gate-contract.json`, KNOWN-UNENFORCED, REQ-E-13). Closing that needs CI as the arbiter (W2-4, planned, not part of this change): CI that re-runs `record-run.py record` and `gate` on the pull request. The recorded run's own bytes are evidence of what ran; who ran it is vouched for by whoever signs the evidence (for example bulletproof-compliance's proof dossier).
