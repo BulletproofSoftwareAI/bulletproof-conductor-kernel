@@ -50,9 +50,9 @@ review_budget:
   # gate reaches its cap with blocking findings left, the findings become open
   # items in the final report and the phase continues, unless one of them is
   # stop-level (below), in which case the run stops with that reason. Both are
-  # escalated to the operator (review_budget.escalations); one operator
-  # authorization (review-budget.py authorize) gives a carried-forward gate exactly
-  # one more round, and nothing else raises a gate's cap.
+  # escalated to the operator (review_budget.escalations); an operator answer
+  # (review-budget.py answer --decision authorize_extra_round) gives a
+  # carried-forward gate exactly one more round, and nothing else raises a gate's cap.
   # Env overrides (settings.json "env" block or the shell):
   #   CONDUCTOR_REVIEW_MAX_ROUNDS            every phase
   #   CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>   one phase ("." -> "_": _P3, _P2_5)
@@ -69,6 +69,10 @@ review_budget:
   # 570 s (agy-print.sh) and 1380 s (gemini-review.sh).
   # Env override: CONDUCTOR_VALIDATION_BUDGET_SECONDS
   validation_budget_seconds: 300
+
+  # Extra review rounds the operator may authorize per gate, one per answer (0-5).
+  # 0 turns the authorize_extra_round answer off.
+  max_authorized_extra_rounds: 2
 
   # A blocking finding with a severity listed here stops the run at the cap,
   # whatever its category: an unresolved CRITICAL bug never counts as passed.
