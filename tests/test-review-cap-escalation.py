@@ -31,7 +31,7 @@ fixture tests of scripts/review-budget.py:
      extra round.
 
 REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
-the released 0.2.15 script fails 51 of the 62 checks (jsonschema installed); the ones it passes
+the released 0.2.15 script fails 55 of the 66 checks (jsonschema installed); the ones it passes
 are behaviour it already had (the cap ends the loop, a stopped run stays stopped), the under-cap
 control, and refusals it gets right only because it has no `answer` subcommand.
 
@@ -434,6 +434,36 @@ with open(state, "w") as f:
 before = sha(state)
 refused(answer(state, esc_id), state, before, "a state whose stop record is gone but a stop cap hit survives",
         "stopped is empty")
+
+# A state written by 0.2.15 (an over-cap review recorded as round 3 with over_cap, no escalation or
+# authorization records) loads, escalates and can be given its extra round.
+d, state = project()
+with open(state) as f:
+    doc = json.load(f)
+digest = hashlib.sha256(b"HIGH-1").hexdigest()
+doc["review_budget"] = {
+    "gates": {"2:post_architect": {
+        "phase": "2", "gate": "post_architect", "rounds_used": 2, "status": "carried_forward", "max_rounds": 2,
+        "over_cap_attempts": 1,
+        "history": [{"round": 1, "at": "2026-12-14T10:00:00Z", "reviewer": "conductor-kernel:critic", "blocking": 1, "ids": ["HIGH-1"]},
+                    {"round": 2, "at": "2026-12-14T10:10:00Z", "reviewer": "conductor-kernel:critic", "blocking": 1, "ids": ["HIGH-1"]},
+                    {"round": 3, "at": "2026-12-14T10:20:00Z", "reviewer": "conductor-kernel:critic", "blocking": 0, "ids": [], "over_cap": True}],
+        "findings": [{"id": "HIGH-1", "id_key": digest, "severity": "HIGH", "stop_level": False, "round": 1}]}},
+    "open_items": [{"id": "HIGH-1", "id_key": digest, "severity": "HIGH", "category": "design", "title": "error table missing",
+                    "phase": "2", "gate": "post_architect", "round": 2, "reviewer": "conductor-kernel:critic",
+                    "recorded_at": "2026-12-14T10:10:00Z", "status": "open"}],
+    "cap_hits": [{"at": "2026-12-14T10:10:00Z", "kind": "review_rounds", "phase": "2", "gate": "post_architect",
+                  "limit": 2, "used": 2, "action": "carry_forward", "finding_ids": ["HIGH-1"]}],
+    "stopped": None}
+with open(state, "w") as f:
+    json.dump(doc, f)
+rc, out, err = review(state, write(d, HIGH, "legacy.json"))
+esc_legacy = line(out, "ESCALATION-ID: ")
+rc2, out2, err2 = answer(state, esc_legacy)
+rc3, out3, err3 = review(state, write(d, {"findings": [], "resolved": ["HIGH-1"]}, "legacy-resolved.json"))
+check(rc == 11 and esc_legacy == "ESC-1" and rc2 == 0 and rc3 == 0 and "round 3 of 3" in out3,
+      "C: a 0.2.15 state loads, escalates, and its authorized round is round 3",
+      f"{rc} {out}{err} | {rc2} {out2}{err2} | {rc3} {out3}{err3}")
 
 # E. accept_open_items and stop_run ----------------------------------------------------------
 d, state, ff, esc_id = capped()

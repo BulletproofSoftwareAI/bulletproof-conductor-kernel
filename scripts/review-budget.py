@@ -986,9 +986,9 @@ def cmd_round(a):
                                  "source": str(i.get("source") or ""), "security": i.get("security") is True,
                                  "reopened": True})
         if over_cap:
-            # The same unresolved finding reported again is already an open item. Ids come from
-            # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
-            # category, and a stop-level finding is never set aside as a re-report.
+            # The same unresolved finding reported again is already an open item. A re-report
+            # matches on the finding identity (id digest and severity, as everywhere else in this
+            # script), and a stop-level finding is never set aside as a re-report.
             known = {(_key_of(i), i.get("severity")) for i in rb["open_items"]
                      if i.get("phase") == a.phase and i.get("gate") == a.gate
                      and i.get("status") in ("open", "blocks_run")}
@@ -1572,12 +1572,12 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
     if timed_out:
         print("VALIDATION-STATUS: TIMEOUT")
         print("VERDICT: ERROR")
-        print(f"SUMMARY: {reason}")
+        print(f"SUMMARY: {_one_line(reason)}")
         print(f"BUDGET: validation exceeded its wall-clock budget of {budget} s")
     if state_error is not None and not stop:
         print("VERDICT: ERROR")
-        print(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
-              f"{state_error}")
+        print(_one_line(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
+                        f"{state_error}"))
         sys.stdout.flush()
         print(f"review-budget: ERROR: state not written ({a.state}): {state_error}; the budget hit "
               f"was NOT recorded (exit 2)", file=sys.stderr)
