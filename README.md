@@ -165,13 +165,13 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 **v0.2.16** — the release after v0.2.15. It ports the efficiency proposals and adds recorded runs for code gates:
 
 - A review loop over its cap escalates. `review-budget.py answer` records an attended operator's answer, and an unattended run asks nobody.
-- Only CRITICAL, HIGH and stop-level review findings are re-dispatched. Other MEDIUM, LOW and INFO findings wait in a review backlog that is fixed in one batch (`review-budget.py backlog`).
+- Only CRITICAL, HIGH, stop-level and still-tracked review findings are re-dispatched. Other MEDIUM, LOW and INFO findings wait in a review backlog that is fixed in one batch (`review-budget.py backlog`).
 - The canonical dispatcher prose carries the review wave, spike, scope freeze, tests-as-plan, Gemini reviewer allowlist and phase timeline rules.
-- Projects that declare `.conductor/checks.json` get a hook. It refuses a state write that sets a code gate to pass without a recorded run of the declared checks (`scripts/record-run.py`). It blocks on STANDARD tiers and above, warns on MINOR and TRIVIAL, and does not see shell writes.
+- In a project that declares `.conductor/checks.json`, a hook refuses a state write that sets a code gate to pass without a recorded run of the declared checks (`scripts/record-run.py`). It blocks on STANDARD tiers and above, warns on MINOR and TRIVIAL, and does not see shell writes.
 
 Main behaviour changes:
 
-- With the default `backlog_severities`, a round whose only findings are MEDIUM, LOW or INFO (none stop-level) passes. `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=none` restores the 0.2.15 re-dispatch of every finding.
+- With the default `backlog_severities`, a round whose only findings are MEDIUM, LOW or INFO (none stop-level or still tracked) passes. `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=none` restores the 0.2.15 re-dispatch of every finding.
 - Duplicate findings count once.
 - Past the cap, re-reported items match by id and severity.
 - A finding's stop level sticks until a round resolves it.
