@@ -3,7 +3,7 @@
 
 Efficiency proposal P2: a review round re-dispatches the producing agent only for CRITICAL and HIGH
 findings (and any stop-level one). MEDIUM, LOW and INFO findings go to review_budget.backlog, cost
-no review round, and are fixed in one batch before the Phase-4 exit, which waits on
+no re-dispatch, and are fixed in one batch before the Phase-4 exit, which waits on
 `review-budget.py backlog check`. The cases:
 
   A. A round with only MEDIUM/LOW/INFO findings passes, records each one in the backlog once and
@@ -17,7 +17,15 @@ no review round, and are fixed in one batch before the Phase-4 exit, which waits
      an item already closed.
   F. Configuration: CRITICAL or HIGH in backlog_severities is refused; "none" restores the
      pre-P2 behaviour (every finding re-dispatches).
-  G. Every state written validates against the kernel schema (when jsonschema is installed).
+  G. Every state written validates against the kernel schema (when jsonschema is installed;
+     required when CI is set).
+  H. The default path keeps what must stay with the round: an unknown severity counts as CRITICAL;
+     an alias (med) is backlogged as MEDIUM; a HIGH the operator reopened stays with the round when
+     re-reported as MEDIUM; a finding an earlier round recorded as stop-level stays stop-level when
+     re-reported as a plain MEDIUM; a gap in the backlog ids never makes a duplicate id; closing
+     an item reads no configuration.
+  I. backlog check refuses (exit 2, never CLEAR) a state with a CRITICAL backlog item, a closure
+     without text evidence or closed_at, or a backlog the round history names but the state lost.
 
 REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
 the released 0.2.15 script fails most of them (it re-dispatches for every severity and has no
@@ -188,6 +196,7 @@ rc1, out1, err1 = backlog(state, "close", "--id", "BL-2", "--resolution", "accep
                           "--operator-verbatim", "Leave the typo, it is in a quoted log line.")
 rc2, out2, err2 = backlog(state, "check")
 bl = items(state)
+STATE_FIXED = state
 check(rc1 == 0 and rc2 == 0 and out2.startswith("REVIEW-BACKLOG: CLEAR")
       and [b.get("status") for b in bl] == ["fixed", "accepted"] and bl[1].get("operator_verbatim"),
       "D: backlog check is CLEAR (exit 0) once each item is fixed or accepted", f"{rc1} {err1} {rc2} {out2} {bl}")
@@ -205,12 +214,94 @@ rc, out, err = review(state, write(d, LOW3[:1]), CONDUCTOR_REVIEW_BACKLOG_SEVERI
 check(rc == 10 and not items(state), "F: backlog_severities none re-dispatches every finding (pre-P2 behaviour)",
       f"rc={rc} {out}{err}")
 
+# H. --------------------------------------------------------------------------------------------
+d, state = project()
+rc, out, err = review(state, write(d, [{"id": "U-1", "severity": "weird", "category": "design"}]))
+check(rc == 10 and not items(state), "H: an unknown severity counts as CRITICAL and is never backlogged",
+      f"rc={rc} {out}{err} {items(state)}")
+d, state = project()
+rc, out, err = review(state, write(d, [{"id": "A-1", "severity": "med", "category": "design"}]))
+check(rc == 0 and [b.get("severity") for b in items(state)] == ["MEDIUM"],
+      "H: the alias med is backlogged as MEDIUM", f"rc={rc} {out}{err} {items(state)}")
+
+d, state = project()
+review(state, write(d, [HIGH1]))
+rc, out, err = review(state, write(d, [HIGH1], "r2.json"))
+esc = line(out, "ESCALATION-ID: ")
+rc_a, out_a, err_a = rb("answer", "--state", state, "--escalation", esc or "ESC-1", "--decision", "authorize_extra_round",
+                        "--operator-verbatim", "One more round.", "--question", "Authorize one more review round?")
+rc, out, err = review(state, write(d, [dict(HIGH1, severity="MEDIUM")], "r3.json"))
+check(rc_a == 0 and rc != 0 and not items(state),
+      "H: a HIGH the operator reopened stays with the round when re-reported as MEDIUM",
+      f"answer rc={rc_a} {err_a} round rc={rc} {out}{err} {items(state)}")
+
+d, state = project()
+SEC = {"id": "S-2", "severity": "HIGH", "category": "security", "title": "token in log"}
+review(state, write(d, [SEC]), reviewer="conductor-kernel:ciso")
+rc, out, err = review(state, write(d, [dict(SEC, severity="MEDIUM", category="design")], "r2.json"),
+                      reviewer="conductor-kernel:ciso")
+check(rc == 20 and not items(state),
+      "H: a finding recorded as stop-level stays stop-level (and out of the backlog) when re-reported as MEDIUM",
+      f"rc={rc} {out}{err} {items(state)}")
+
+d, state = project()
+review(state, write(d, LOW3[:2]))
+with open(state) as f:
+    doc = json.load(f)
+bl = (doc.get("review_budget") or {}).get("backlog") or []
+if len(bl) == 2:
+    bl[1]["id"] = "BL-3"
+    for h in doc["review_budget"]["gates"]["2:post_architect"]["history"]:
+        h["backlogged"] = ["BL-3" if x == "BL-2" else x for x in h.get("backlogged", [])]
+    with open(state, "w") as f:
+        json.dump(doc, f, indent=2)
+rc, out, err = review(state, write(d, [{"id": "M-9", "severity": "MEDIUM", "category": "design"}], "gap.json"))
+rc2, out2, err2 = backlog(state, "check")
+check(rc == 0 and [b.get("id") for b in items(state)] == ["BL-1", "BL-3", "BL-4"] and rc2 == 10,
+      "H: a gap in the backlog ids never makes a duplicate id", f"rc={rc} {err} {items(state)} {rc2} {err2}")
+rc, out, err = backlog(state, "close", "--id", "BL-4", "--resolution", "fixed", "--evidence", "abc1234: test passes",
+                       CONDUCTOR_REVIEW_BACKLOG_SEVERITIES="HIGH")
+check(rc == 0 and out.startswith("REVIEW-BACKLOG: CLOSED"),
+      "H: closing an item reads no configuration (a bad backlog setting does not block it)", f"rc={rc} {out}{err}")
+
+# I. state refusals ----------------------------------------------------------------------------
+def tamper(state, fn):
+    with open(state) as f:
+        doc = json.load(f)
+    doc.setdefault("review_budget", {}).setdefault("backlog", [])
+    if not doc["review_budget"]["backlog"]:
+        doc["review_budget"]["backlog"].append({})  # a script without a backlog: tamper a stand-in
+    fn(doc)
+    with open(state, "w") as f:
+        json.dump(doc, f, indent=2)
+
+
+for what, fn, needle in (
+        ("a CRITICAL backlog item", lambda doc: doc["review_budget"]["backlog"][0].update(severity="CRITICAL"),
+         "never backlogged"),
+        ("a fixed item whose evidence is not text", lambda doc: doc["review_budget"]["backlog"][0].update(
+            status="fixed", evidence=True, closed_at="2026-12-21T00:00:00Z"), "without evidence"),
+        ("a fixed item without closed_at", lambda doc: doc["review_budget"]["backlog"][0].update(
+            status="fixed", evidence="abc1234: test passes"), "without closed_at"),
+        ("a backlog the round history names but the state lost", lambda doc: doc["review_budget"].update(backlog=[]),
+         "does not hold")):
+    d, state = project()
+    review(state, write(d, LOW3[:1]))
+    STATES.remove(state)  # deliberately invalid: kept out of the schema pass in G
+    tamper(state, fn)
+    before = sha(state)
+    rc, out, err = backlog(state, "check")
+    check(rc == 2 and needle in err and sha(state) == before,
+          f"I: backlog check refuses {what} (exit 2, never CLEAR)", f"rc={rc} {out}{err}")
+
 # G. --------------------------------------------------------------------------------------------
 try:
     import jsonschema
 except ImportError:
     jsonschema = None
-if jsonschema is None:
+if jsonschema is None and os.environ.get("CI"):
+    check(False, "G: python module jsonschema is required in CI")
+elif jsonschema is None:
     print("skip G: python module jsonschema not installed")
 else:
     with open(SCHEMA) as f:
@@ -223,11 +314,13 @@ else:
         if errs:
             bad.append(f"{st}: {errs[0].message}")
     check(not bad, f"G: all {len(STATES)} fixture states validate against the kernel schema", "; ".join(bad[:3]))
-    with open(STATES[-2]) as f:  # the state with a fixed and an accepted item
+    with open(STATE_FIXED) as f:  # the state with a fixed and an accepted item
         doc = json.load(f)
     entries = (doc.get("review_budget") or {}).get("backlog") or [{}]
     entries[0].pop("evidence", None)
-    check(any(True for _ in validator.iter_errors(doc)), "G: the schema refuses a fixed backlog item without evidence")
+    errs = [e for e in validator.iter_errors(doc) if "evidence" in e.message]
+    check(bool(errs), "G: the schema refuses a fixed backlog item without evidence",
+          "; ".join(e.message for e in validator.iter_errors(doc))[:300])
 
 for t in TMP:
     shutil.rmtree(t, ignore_errors=True)

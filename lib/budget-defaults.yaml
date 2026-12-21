@@ -76,7 +76,7 @@ review_budget:
   max_authorized_extra_rounds: 1
 
   # Findings with these severities never cause a re-dispatch: review-budget.py round
-  # records them in review_budget.backlog, they never cost a review round, and they
+  # records them in review_budget.backlog, they never cost a re-dispatch, and they
   # are fixed in one batch before the Phase-4 exit (review-budget.py backlog check).
   # CRITICAL and HIGH can never be listed; a stop-level finding is never backlogged.
   # Env override: CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=MEDIUM,LOW,INFO (or "none").

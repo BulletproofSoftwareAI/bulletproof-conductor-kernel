@@ -503,16 +503,24 @@ def check_budget_block(state, state_path):
             raise UsageError(f"{where}.{key} is not a JSON {name}")
     backlog_ids = set()
     for n, b in enumerate(rb.get("backlog", []), 1):
-        if not isinstance(b, dict) or not all(isinstance(b.get(k), str) for k in ("id", "phase", "gate", "status")):
-            raise UsageError(f"{where}.backlog entry {n} is not an object with string id, phase, gate and status")
+        if not isinstance(b, dict) or not all(isinstance(b.get(k), str)
+                                              for k in ("id", "finding_id", DIGEST_FIELD, "phase", "gate", "status")):
+            raise UsageError(f"{where}.backlog entry {n} is not an object with string id, finding_id, "
+                             f"{DIGEST_FIELD}, phase, gate and status")
         if not re.fullmatch(r"BL-[1-9][0-9]*", b["id"]) or b["id"] in backlog_ids:
             raise UsageError(f"{where}.backlog entry {n}: id {b['id']!r} is malformed or not unique")
         backlog_ids.add(b["id"])
         if b["status"] not in BACKLOG_STATUSES or b.get("severity") not in SEVERITIES:
             raise UsageError(f"{where}.backlog entry {n}: unknown status or severity")
-        if b["status"] == "fixed" and not str(b.get("evidence") or "").strip():
+        if b["severity"] in NEVER_BACKLOG:
+            raise UsageError(f"{where}.backlog entry {n} is {b['severity']}: CRITICAL and HIGH findings are "
+                             f"never backlogged")
+        text = lambda k: isinstance(b.get(k), str) and bool(b[k].strip())
+        if b["status"] in BACKLOG_RESOLUTIONS and not text("closed_at"):
+            raise UsageError(f"{where}.backlog entry {n} is {b['status']} without closed_at")
+        if b["status"] == "fixed" and not text("evidence"):
             raise UsageError(f"{where}.backlog entry {n} is fixed without evidence")
-        if b["status"] == "accepted" and not str(b.get("operator_verbatim") or "").strip():
+        if b["status"] == "accepted" and not text("operator_verbatim"):
             raise UsageError(f"{where}.backlog entry {n} is accepted without the operator's words")
     for key in ("escalations", "authorizations"):
         for n, entry in enumerate(rb.get(key, []), 1):
@@ -603,6 +611,13 @@ def check_budget_block(state, state_path):
         if counted and int(g.get("rounds_used") or 0) < max(counted):
             raise UsageError(f"{where}.gates[{name!r}].rounds_used ({g.get('rounds_used')!r}) is below "
                              f"round {max(counted)} its history records")
+        for h in g.get("history", []):
+            named = h.get("backlogged") if isinstance(h, dict) else None
+            if named is not None and (not isinstance(named, list) or any(x not in backlog_ids for x in named)):
+                # A round that backlogged a finding proves the item exists: a state that lost it
+                # would let backlog check say CLEAR for a finding nobody fixed.
+                raise UsageError(f"{where}.gates[{name!r}].history names backlog item(s) {named!r} "
+                                 f"that review_budget.backlog does not hold")
         if int(g.get("extra_rounds") or 0) != auth_count.get(name, 0):
             # The counter is a cache of the recorded authorizations; a counter without its
             # records (or records without the counter) would let a state edit buy rounds.
@@ -972,7 +987,8 @@ def add_to_backlog(rb, a, round_no, findings):
             same["last_seen_round"] = round_no
             ids.append(same["id"])
             continue
-        item = {"id": f"BL-{len(rb['backlog']) + 1}", "finding_id": f["id"], DIGEST_FIELD: f[DIGEST_FIELD],
+        taken = [int(b["id"][3:]) for b in rb["backlog"] if re.fullmatch(r"BL-[1-9][0-9]*", str(b.get("id")))]
+        item = {"id": f"BL-{max(taken, default=0) + 1}", "finding_id": f["id"], DIGEST_FIELD: f[DIGEST_FIELD],
                 "severity": f["severity"], "category": f.get("category") or "", "title": f.get("title") or "",
                 "phase": a.phase, "gate": a.gate, "round": round_no, "reviewer": a.reviewer,
                 "recorded_at": now(), "status": "open"}
@@ -1011,25 +1027,26 @@ def cmd_backlog(a):
     # close
     if not re.fullmatch(r"BL-[1-9][0-9]*", a.id or ""):
         raise UsageError(f"--id must look like BL-1, got {a.id!r}")
-    evidence = (a.evidence or "").strip()
-    verbatim = (a.operator_verbatim or "").strip()
-    if len(evidence) > TEXT_MAX or len(verbatim) > TEXT_MAX:
-        raise UsageError(f"--evidence and --operator-verbatim are limited to {TEXT_MAX} characters")
-    if a.resolution == "fixed" and not evidence:
+    if a.resolution == "fixed" and not (a.evidence or "").strip():
         raise UsageError("a fixed backlog item needs --evidence (the fixing commit and how it was verified)")
+    if a.resolution == "accepted" and not (a.operator_verbatim or "").strip():
+        raise UsageError("an accepted backlog item needs --operator-verbatim (the operator's own words)")
+    evidence = _operator_text(a.evidence, "--evidence") if (a.evidence or "").strip() else ""
+    verbatim = _operator_text(a.operator_verbatim, "--operator-verbatim") if (a.operator_verbatim or "").strip() else ""
     fd = None
     try:
-        fd = _lock(a.state)
+        try:
+            fd = _lock(a.state)
+        except OSError as e:
+            raise UsageError(f"cannot take the review-budget lock next to {a.state}: {e}; {a.id} was NOT closed")
         state = load_state(a.state)
         check_budget_block(state, a.state)
-        if a.resolution == "accepted":
-            if not verbatim:
-                raise UsageError("an accepted backlog item needs --operator-verbatim (the operator's own words)")
-            if _unattended(state):
-                raise UsageError("this is an unattended run: no operator can accept a backlog item; fix it")
-        cfg, _ = load_config()
-        rb = budget_block(state, cfg)
-        item = next((b for b in rb["backlog"] if b.get("id") == a.id), None)
+        if a.resolution == "accepted" and _unattended(state):
+            raise UsageError("this is an unattended run: no operator can accept a backlog item; fix it")
+        # No config is read here: closing an item needs no budget setting, and the config snapshot
+        # in the state stays the one the rounds were recorded under.
+        rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+        item = next((b for b in rb.get("backlog") or [] if b.get("id") == a.id), None)
         if item is None:
             raise UsageError(f"no backlog item {a.id} in {a.state}")
         if item.get("status") != "open":
@@ -1111,15 +1128,14 @@ def cmd_round(a):
         findings = [f for f in findings if unique.get((f[DIGEST_FIELD], f["severity"])) is f]
         # P2: only CRITICAL and HIGH findings (and any stop-level one) go back to the producing
         # agent. MEDIUM, LOW and INFO go to the review backlog, fixed in one batch before the
-        # Phase-4 exit; they never cost a review round. An item the operator reopened stays
-        # with the round, whatever its severity.
-        reopened_keys = {(_key_of(i), i.get("severity")) for i in rb["open_items"]
-                         if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") == "reopened"}
-        stored_stop = {(_key_of(e), e.get("severity")) for e in gate.get("findings", [])
-                       if e.get("stop_level") and not e.get("resolved")}
+        # Phase-4 exit; they never cost a re-dispatch. A finding this gate still tracks (an item the
+        # operator reopened, or any unresolved finding of an earlier round, at whatever severity)
+        # stays with the round: re-reporting it at a lower severity never moves it to the backlog.
+        tracked = {_key_of(i) for i in rb["open_items"]
+                   if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") == "reopened"}
+        tracked |= {_key_of(e) for e in gate.get("findings", []) if not e.get("resolved")}
         to_backlog = [f for f in findings if f["severity"] in cfg["backlog_severities"]
-                      and not stops_run(f, cfg, a.reviewer)
-                      and (f[DIGEST_FIELD], f["severity"]) not in reopened_keys | stored_stop]
+                      and not stops_run(f, cfg, a.reviewer) and f[DIGEST_FIELD] not in tracked]
         findings = [f for f in findings if not any(f is b for b in to_backlog)]
         backlogged = add_to_backlog(rb, a, round_no, to_backlog)
         resolved_keys = {k for k, _ in resolved}
