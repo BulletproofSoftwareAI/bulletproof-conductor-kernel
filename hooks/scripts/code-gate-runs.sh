@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PostToolUse(Write|Edit) launcher for the code-gate check (W4-9): a code gate set to a
+# PreToolUse (--pre) and PostToolUse (Write|Edit) launcher for the code-gate check (W4-9): a code gate set to a
 # satisfying status in conductor-state.json / workflow-state.json must be backed by a
 # recorded run of the project's declared checks. The logic is scripts/record-run.py hook;
 # see docs/RECORDED-RUNS.md.
@@ -20,7 +20,10 @@ for c in python3 /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/pytho
     fi
 done
 if [ -z "$PY" ] || [ ! -f "$RECORDER" ]; then
-    printf 'conductor-kernel code-gate-runs: no Python 3.9+ or no recorder; code gates not checked\n' >&2
+    printf '{"systemMessage": "CODE GATES NOT CHECKED (W4-9): no Python 3.9+ or no scripts/record-run.py"}\n'
     exit 0
 fi
-exec "$PY" -I "$RECORDER" hook
+case "${1:-}" in
+    --pre) exec "$PY" -I "$RECORDER" hook --pre ;;
+    *) exec "$PY" -I "$RECORDER" hook ;;
+esac

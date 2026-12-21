@@ -158,7 +158,7 @@ def test_failing_run_and_tampering():
         checks["checks"]["test"]["argv"] = [sys.executable, "-c", "pass"]
         (p / ".conductor" / "checks.json").write_text(json.dumps(checks))
         rc, out, _ = gate(p)
-        check("a run of another command than the declared one is refused", rc == 1 and "another command" in out, out)
+        check("a run of another command than the declared one is refused", rc == 1 and "not a run of the declared check" in out, out)
         record(p)
         rc, out, _ = gate(p)
         check("control: re-recorded after the command change, satisfied", rc == 0, out)
@@ -229,7 +229,7 @@ def test_hook_scope():
         check("advisory tier: refusal is a system message", rc == 0 and "NOT BACKED (advisory tier)" in out, out)
         write_state(p, {"post_implementation": "pass"}, tier="STANDARD", domain="soc")
         rc, out, _ = hook(p)
-        check("known non-dev domain: not judged", rc == 0 and out == "", f"rc={rc} {out}")
+        check("a dev build switched to a non-dev domain is still judged", rc == 2, f"rc={rc} {out}")
         write_state(p, {"post_implementation": "pass"}, tier="SOMETHING")
         rc, out, _ = hook(p)
         check("unknown tier is treated as blocking", rc == 2, f"rc={rc}")
@@ -246,6 +246,181 @@ def test_hook_scope():
     reg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     cmds = [h["command"] for m in reg["hooks"]["PostToolUse"] if m["matcher"] == "Write|Edit" for h in m["hooks"]]
     check("hooks.json registers the launcher on Write|Edit", any("code-gate-runs.sh" in c for c in cmds), str(cmds))
+
+
+def test_review_round_1():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        write_state(p, {"post_implementation": "pass"}, domain="soc")
+        rc, out, _ = hook(p)
+        check("an opted-in build in a non-dev domain is judged too (gate-contract: applicability always)", rc == 2,
+              f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # A, B, A: a refused status does not fall back to an older one
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"})
+        rc1, _, _ = hook(p)
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return a - b\n")
+        write_state(p, {"post_implementation": "advisory_pass_with_findings"})
+        rc2, _, _ = hook(p)
+        write_state(p, {"post_implementation": "pass"})
+        rc3, out, _ = hook(p)
+        check("pass, then a refused status, then pass again on stale code is refused", (rc1, rc2, rc3) == (0, 2, 2),
+              f"{(rc1, rc2, rc3)} {out}")
+        record(p)
+        rc4, _, _ = hook(p)
+        check("control: after a fresh passing run the same write is accepted", rc4 == 0, f"rc={rc4}")
+    with tempfile.TemporaryDirectory() as tmp:  # a record forged with the Write tool
+        p = project(tmp, test_exit=1)
+        record(p)
+        runs = p / ".conductor" / "runs"
+        rec = json.loads((runs / "test.json").read_text())
+        rec.update(exit_code=0, verdict="passed")
+        (runs / "test.json").write_text(json.dumps(rec))
+        payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(runs / "test.json")}})
+        rc, out, err = sh(sys.executable, str(RECORDER), "hook", stdin=payload)
+        check("a run record edited with a tool is refused and set aside", rc == 2 and "BOOKKEEPING REFUSED" in err
+              and not (runs / "test.json").exists() and any(runs.glob("test.json.tampered-*")), f"rc={rc} {err}")
+        write_state(p, {"post_implementation": "pass"})
+        rc, out, _ = hook(p)
+        check("and the gate it was meant to back is refused", rc == 2 and "no recorded run" in out, out)
+        (runs / "gate-status.json").write_text(json.dumps({"conductor-state.json": {"post_implementation": "pass"}}))
+        payload = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(runs / "gate-status.json")}})
+        rc, _, _ = sh(sys.executable, str(RECORDER), "hook", stdin=payload)
+        rc2, _, _ = hook(p)
+        check("forged gate bookkeeping is set aside and the gate is judged", rc == 2 and rc2 == 2, f"{rc} {rc2}")
+    with tempfile.TemporaryDirectory() as tmp:  # runs leave git status clean (post-state-write.sh's ratchet)
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"})
+        hook(p)
+        git(p, "add", "conductor-state.json")
+        git(p, "commit", "-q", "-m", "state")
+        st = subprocess.run(["git", "-C", str(p), "status", "--porcelain"], capture_output=True, text=True).stdout
+        check("recorded runs and gate bookkeeping leave git status clean", st == "", repr(st))
+    with tempfile.TemporaryDirectory() as tmp:  # a write cannot relax the tier
+        p = project(tmp)
+        write_state(p, {})
+        hook(p)
+        write_state(p, {"post_implementation": "pass"}, tier="MINOR")
+        rc, out, _ = hook(p)
+        check("a blocking build rewritten as MINOR is still blocked", rc == 2, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # the same content committed keeps the fingerprint
+        p = project(tmp)
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return b + a\n")
+        (p / "src" / "new.py").write_text("X = 1\n")
+        before = rr.code_fingerprint(p)["fingerprint"]
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "same content")
+        check("the same content committed has the same fingerprint", rr.code_fingerprint(p)["fingerprint"] == before)
+        os.chmod(p / "src" / "new.py", 0o755)
+        check("an executable bit changes the fingerprint", rr.code_fingerprint(p)["fingerprint"] != before)
+    with tempfile.TemporaryDirectory() as tmp:  # a timeout ends with a grandchild holding the pipes
+        p = project(tmp)
+        slow = [sys.executable, "-c", "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
+                "'import time; time.sleep(60)']); import time; time.sleep(60)"]
+        import time as _t
+        t0 = _t.monotonic()
+        rec = rr.run_and_record(p, ".conductor/runs", "slow", slow, 2)
+        check("a timed-out check returns although its child holds the pipes", rec["timed_out"] is True and
+              _t.monotonic() - t0 < 30, f"{_t.monotonic() - t0:.1f}s")
+        rc, out, err = sh(sys.executable, str(RECORDER), "exec", "--project", str(p), "--name", "gate-status", "--",
+                          "true")
+        check("the name gate-status is reserved", rc == 2 and "reserved" in err, err)
+    with tempfile.TemporaryDirectory() as tmp:  # a crash in the hook says so
+        p = project(tmp)
+        write_state(p, {"post_implementation": "pass"})
+        (p / ".conductor" / "runs").mkdir()
+        (p / ".conductor" / "runs" / "gate-status.json").mkdir()  # unreadable as a file, unwritable as one
+        rc, out, _ = hook(p)
+        check("the hook never fails silently", rc in (0, 2) and out.strip() != "", f"rc={rc} {out!r}")
+
+
+def pre_hook(p, tool_input, tool="Write"):
+    payload = json.dumps({"tool_name": tool, "tool_input": tool_input})
+    return sh("bash", str(LAUNCHER), "--pre", stdin=payload)
+
+
+def test_review_round_2():
+    with tempfile.TemporaryDirectory() as tmp:  # PreToolUse: the write does not happen
+        p = project(tmp)
+        state = p / "conductor-state.json"
+        before = state.read_text()
+        new = json.dumps({"project_name": "fixture", "tier": "STANDARD", "current_phase": 3,
+                          "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(state), "content": new})
+        denied = rc == 0 and json.loads(out or "{}").get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+        check("PreToolUse: a Write setting an unbacked code gate is denied before it happens", denied and
+              state.read_text() == before, out)
+        rc, out, _ = pre_hook(p, {"file_path": str(state), "old_string": '"verification_status": {}',
+                                  "new_string": '"verification_status": {"post_implementation": "pass"}'}, tool="Edit")
+        check("PreToolUse: an Edit setting it is denied too", '"deny"' in out, out)
+        record(p)
+        rc, out, _ = pre_hook(p, {"file_path": str(state), "content": new})
+        check("control: with a passing recorded run the Write is allowed", rc == 0 and out.strip() == "", out)
+        rc, out, _ = pre_hook(p, {"file_path": str(p / ".conductor" / "runs" / "test.json"), "content": "{}"})
+        check("PreToolUse: a Write to a run record is denied", '"deny"' in out and "BOOKKEEPING" in out, out)
+    reg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
+    pre_cmds = [h["command"] for m in reg["hooks"].get("PreToolUse", []) for h in m["hooks"]]
+    check("hooks.json registers the launcher on PreToolUse with --pre",
+          any("code-gate-runs.sh\" --pre" in c for c in pre_cmds), str(pre_cmds))
+    with tempfile.TemporaryDirectory() as tmp:  # exec cannot stand in for the declared check
+        p = project(tmp)
+        argv = json.loads((p / ".conductor" / "checks.json").read_text())["checks"]["test"]["argv"]
+        sh(sys.executable, str(RECORDER), "exec", "--project", str(p), "--name", "test", "--timeout", "86400", "--",
+           *argv)
+        rc, out, _ = gate(p)
+        check("a run recorded by exec does not back a gate", rc == 1 and "not a run of the declared check" in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # a change during the run refuses, even when reverted
+        changer = {"test": {"argv": [sys.executable, "-c", "open('src/app.py', 'a').write('# fixed\\n')"]}}
+        p = project(tmp, extra_checks=changer)
+        record(p)
+        git(p, "checkout", "--", "src/app.py")
+        rc, out, _ = gate(p)
+        check("a run that changed the code is refused even after the change is reverted", rc == 1 and
+              "changed the project while it ran" in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # a tracked script under .conductor/ is code
+        helper = {"test": {"argv": [sys.executable, ".conductor/helper.py"]}}
+        p = project(tmp, extra_checks=helper)
+        (p / ".conductor" / "helper.py").write_text("print('ok')\n")
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "helper")
+        record(p)
+        (p / ".conductor" / "helper.py").write_text("print('changed')\n")
+        rc, out, _ = gate(p)
+        check("editing a check script under .conductor/ invalidates its run", rc == 1 and "other code" in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # governance.conductor_tier, as post-state-write.sh reads it
+        p = project(tmp)
+        state = {"project_name": "fixture", "governance": {"conductor_tier": "MINOR"},
+                 "verification_status": {"post_implementation": "pass"}}
+        (p / "conductor-state.json").write_text(json.dumps(state))
+        rc, out, _ = hook(p)
+        check("governance.conductor_tier MINOR is advisory", rc == 0 and "advisory tier" in out, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # another workflow's bookkeeping does not vouch
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"}, initiated_at="2026-01-01T00:00:00Z")
+        rc1, _, _ = hook(p)
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return 0\n")
+        write_state(p, {"post_implementation": "pass"}, initiated_at="2026-02-02T00:00:00Z")
+        rc2, out, _ = hook(p)
+        check("a new workflow's first passing gate is judged, not taken from the last one", (rc1, rc2) == (0, 2),
+              f"{(rc1, rc2)} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # no bookkeeping in a project that has not opted in
+        p = project(tmp)
+        (p / ".conductor" / "checks.json").unlink()
+        write_state(p, {"post_implementation": "pass"})
+        hook(p)
+        check("a project that has not opted in gets no .conductor/runs/", not (p / ".conductor" / "runs").exists())
+    with tempfile.TemporaryDirectory() as tmp:  # exit_code false is not 0
+        p = project(tmp)
+        record(p)
+        rec_path = p / ".conductor" / "runs" / "test.json"
+        rec = json.loads(rec_path.read_text())
+        rec["exit_code"] = False
+        rec_path.write_text(json.dumps(rec))
+        rc, out, _ = gate(p)
+        check("a record whose exit_code is false is refused", rc == 1, out)
 
 
 def test_exec_hook():
@@ -275,7 +450,7 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

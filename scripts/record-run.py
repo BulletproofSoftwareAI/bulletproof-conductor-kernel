@@ -27,23 +27,25 @@ exit 2), `passed` otherwise. This is how a guard's refusal becomes a recorded ru
 
 `gate` judges one code gate from `gates.yaml` (shipped beside this script's directory):
 every check the gate needs must have a record whose command is the declared one, whose
-output still has its recorded hash, that exited 0, and whose code fingerprint is the code
-as it is now. Prints SATISFIED or REFUSED with the reasons; exit 0 or 1.
+output still has its recorded hash, that exited 0, did not change the project while it ran,
+and whose code fingerprint is the code as it is now; `exec` runs never back a gate. Prints SATISFIED or REFUSED with the reasons; exit 0 or 1.
 
-`hook` is the PostToolUse handler. On a Write or Edit of `conductor-state.json` or
-`workflow-state.json` it reads the state, and for each code gate whose status this write
-newly sets to a satisfying value (`pass`, `advisory_pass_with_findings`, and `skipped` on
-an advisory tier) it runs the `gate` check. A refusal on a blocking tier (STANDARD, MAJOR,
-CRITICAL, or an unknown tier) prints {"decision": "block", "reason": ...} and exits 2, as
-`post-state-write.sh` does; on an advisory tier (MINOR, TRIVIAL) it is a system message.
-A project that declares no checks gets a system message saying its code gates are backed
-by no recorded run; it is not blocked (declaring checks is how a project opts in). Gates
-of a build in a known non-dev domain are not judged. "Newly" is tracked in
-`.conductor/runs/gate-status.json`: a refused status is never stored as seen, so every
-later write is judged again until a passing run backs it or the status is changed.
+`hook` is the Write/Edit handler: PostToolUse, and PreToolUse with `--pre`. On a write of
+`conductor-state.json` or `workflow-state.json` it reads the state (with `--pre`, the text
+the write would leave), and for each code gate whose status this write newly sets to a
+satisfying value (`pass`, `advisory_pass_with_findings`, and `skipped` on an advisory tier)
+it runs the `gate` check. A refusal on a blocking tier (STANDARD, MAJOR, CRITICAL, or an
+unknown tier; `tier`, else governance.conductor_tier) denies the write with `--pre`, and
+otherwise prints {"decision": "block", "reason": ...} and exits 2, as `post-state-write.sh`
+does; on an advisory tier (MINOR, TRIVIAL) it is a system message. A project that declares
+no checks gets a system message saying its code gates are backed by no recorded run; it is
+not blocked (declaring checks is how a project opts in). A write under the runs folder is
+refused (records are written by this script only). "Newly" is tracked per state file and
+workflow in `.conductor/runs/gate-status.json`: a refused gate is removed from it, so every
+later write that sets it is judged again until a passing run backs it.
 
 Fail-open posture: like the kernel's other state hook, `hook` passes the write with a
-system message when it cannot run (unreadable state, a broken gates.yaml). `gate` and
+system message when it cannot run (unreadable state, a broken gates.yaml, any internal error). `gate` and
 `record` fail closed: a check they cannot judge is a refusal.
 
 Standard library only; Python 3.9+.
@@ -57,6 +59,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,14 +73,16 @@ KERNEL_ROOT = Path(__file__).resolve().parent.parent
 GATES_FILE = KERNEL_ROOT / "gates.yaml"
 STATE_FILES = ("conductor-state.json", "workflow-state.json")
 # The build's own bookkeeping changes during a build without changing the code a check ran on.
-FINGERPRINT_EXCLUDE = (".conductor/", ".conductor-cache/", "conductor-state.json", "workflow-state.json",
-                       "BRD-tracker.json", "claude_progress.txt")
+FINGERPRINT_EXCLUDE = (".conductor/runs/", ".conductor/change-log.jsonl", ".conductor/change-log-archive/",
+                       ".conductor-cache/", "conductor-state.json", "workflow-state.json", "BRD-tracker.json",
+                       "claude_progress.txt")
 NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800
+GIT_TIMEOUT = [120]  # seconds per git call; the hook lowers it to stay inside its own 30 s budget
+RESERVED_NAMES = {"gate-status"}
 BLOCKING_TIERS = {"STANDARD", "MAJOR", "CRITICAL"}
 ADVISORY_TIERS = {"MINOR", "TRIVIAL"}
-KNOWN_NON_DEV_DOMAINS = {"soc", "clue", "clue-soc"}
 
 
 class RunError(Exception):
@@ -151,7 +156,7 @@ def load_gates(path: Path = GATES_FILE) -> dict[str, Any]:
 def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | None:
     """The declared checks, or None when the project declares none. A malformed file is an error."""
     path = project / checks_file
-    if not path.exists():
+    if not os.path.lexists(path):
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -176,7 +181,7 @@ def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | 
 # ---------- the code fingerprint ----------
 
 def _git(project: Path, *args: str) -> bytes:
-    proc = subprocess.run(["git", "-C", str(project), *args], capture_output=True, timeout=120)
+    proc = subprocess.run(["git", "-C", str(project), *args], capture_output=True, timeout=GIT_TIMEOUT[0])
     if proc.returncode != 0:
         raise RunError(f"git {args[0]} failed: {proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
     return proc.stdout
@@ -186,21 +191,37 @@ def _excluded(rel: str) -> bool:
     return any(rel == p.rstrip("/") or (p.endswith("/") and rel.startswith(p)) for p in FINGERPRINT_EXCLUDE)
 
 
-def _file_digest(full: Path) -> str:
-    if full.is_symlink():
-        return "link:" + os.readlink(full)
-    if not full.is_file():
-        return "deleted"
-    h = hashlib.sha256()
-    with open(full, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
+def _blob_id(raw_len: int, chunks, algo: str) -> str:
+    h = hashlib.new(algo)
+    h.update(b"blob %d\0" % raw_len)
+    for chunk in chunks:
+        h.update(chunk)
     return h.hexdigest()
 
 
+def _worktree_entry(full: Path, algo: str) -> str | None:
+    """'<mode> <object id>' for a file as git would store it, so a run recorded on uncommitted changes keeps its
+    fingerprint once the same content is committed. None for a deleted file."""
+    if full.is_symlink():
+        target = os.fsencode(os.readlink(full))
+        return f"120000 {_blob_id(len(target), [target], algo)}"
+    if full.is_dir():  # a submodule or a nested repository: its checked-out commit
+        try:
+            return f"160000 {_git(full, 'rev-parse', 'HEAD').decode().strip()}"
+        except (RunError, OSError, subprocess.TimeoutExpired):
+            return "160000 unknown"
+    if not full.is_file():
+        return None
+    mode = "100755" if os.access(full, os.X_OK) else "100644"
+    size = full.stat().st_size
+    with open(full, "rb") as fh:
+        return f"{mode} {_blob_id(size, iter(lambda: fh.read(1 << 20), b''), algo)}"
+
+
 def code_fingerprint(project: Path) -> dict[str, Any]:
-    """{"commit", "fingerprint"}: every file of the project at HEAD plus every uncommitted change git does not
-    ignore, leaving out the build's own bookkeeping (FINGERPRINT_EXCLUDE)."""
+    """{"commit", "fingerprint"}: the project as git would commit it now (every file at HEAD with every
+    uncommitted change git does not ignore applied, by mode and object id), leaving out the build's own
+    bookkeeping (FINGERPRINT_EXCLUDE). The same content gives the same fingerprint committed or not."""
     project = project.resolve()
     try:
         top = Path(_git(project, "rev-parse", "--show-toplevel").decode().strip()).resolve()
@@ -211,23 +232,33 @@ def code_fingerprint(project: Path) -> dict[str, Any]:
         commit = _git(project, "rev-parse", "--verify", "-q", "HEAD").decode().strip()
     except RunError:
         commit = None
-    tracked = []
+    try:
+        algo = _git(project, "rev-parse", "--show-object-format").decode().strip() or "sha1"
+    except RunError:
+        algo = "sha1"
+    algo = algo if algo in ("sha1", "sha256") else "sha1"
+    tree: dict[str, str] = {}
     if commit:  # ls-tree from inside the project lists paths relative to it
         for item in [e for e in _git(project, "ls-tree", "-r", "-z", "HEAD", "--", ".").split(b"\0") if e]:
             meta, _, path = item.partition(b"\t")
             rel = path.decode("utf-8", "surrogateescape")
             if not _excluded(rel):
-                tracked.append(f"{rel}\0{meta.decode()}")
-    changes = []  # status lists paths relative to the repository's top
+                mode, _kind, oid = meta.decode().split(" ")
+                tree[rel] = f"{mode} {oid}"
+    # status lists paths relative to the repository's top
     status = _git(project, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", ".")
     for item in [e for e in status.split(b"\0") if e]:
         path = item[3:].decode("utf-8", "surrogateescape")
         if prefix and not path.startswith(prefix):
             continue
-        rel = path[len(prefix):]
+        rel = path[len(prefix):].rstrip("/")
         if not _excluded(rel):
-            changes.append(f"{rel}\0{_file_digest(top / path)}")
-    digest = hashlib.sha256(("tree\n" + "\n".join(sorted(tracked)) + "\nchanges\n" + "\n".join(sorted(changes)))
+            entry = _worktree_entry(top / path, algo)
+            if entry is None:
+                tree.pop(rel, None)
+            else:
+                tree[rel] = entry
+    digest = hashlib.sha256(("tree\n" + "\n".join(f"{k}\0{v}" for k, v in sorted(tree.items())))
                             .encode("utf-8", "surrogateescape"))
     return {"commit": commit, "fingerprint": "sha256:" + digest.hexdigest()}
 
@@ -254,6 +285,15 @@ def _atomic_write(path: Path, raw: bytes) -> None:
         raise
 
 
+def ensure_runs_dir(out_dir: Path) -> None:
+    """Create the runs folder with a .gitignore of `*`: records are evidence kept beside the code, never part of
+    it, so they leave `git status` clean (post-state-write.sh refuses a phase move on a dirty tree)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ignore = out_dir / ".gitignore"
+    if not ignore.is_file():
+        _atomic_write(ignore, b"# recorded runs (scripts/record-run.py): evidence, not code\n*\n")
+
+
 def hook_decision(stdout: bytes, exit_code: int | None) -> str | None:
     """'deny' / 'block' when a Claude Code hook's output refuses the call, else None."""
     if exit_code == 2:
@@ -273,18 +313,30 @@ def hook_decision(stdout: bytes, exit_code: int | None) -> str | None:
 
 
 def run_and_record(project: Path, runs_dir: str, name: str, argv: list[str], timeout: int, *,
-                   stdin_raw: bytes | None = None, hook: bool = False) -> dict[str, Any]:
-    if not NAME_RE.fullmatch(name):
-        raise RunError(f"check name {name!r} is not lower-case letters, digits, - or _")
+                   stdin_raw: bytes | None = None, hook: bool = False, declared: bool = False) -> dict[str, Any]:
+    if not NAME_RE.fullmatch(name) or name in RESERVED_NAMES:
+        raise RunError(f"check name {name!r} is reserved or not lower-case letters, digits, - or _")
     code = code_fingerprint(project)  # before the run: the code the command was given
     started, t0 = _now(), time.monotonic()
     timed_out = False
     try:
-        proc = subprocess.run(argv, cwd=str(project), input=stdin_raw if stdin_raw is not None else b"",
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
-        stdout, stderr, exit_code = proc.stdout, proc.stderr, proc.returncode
-    except subprocess.TimeoutExpired as exc:
-        stdout, stderr, exit_code, timed_out = exc.stdout or b"", exc.stderr or b"", None, True
+        # its own process group, so a timeout kills what it started too (a grandchild holding the pipes open
+        # would otherwise keep communicate() waiting after the timeout)
+        proc = subprocess.Popen(argv, cwd=str(project), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = proc.communicate(stdin_raw if stdin_raw is not None else b"", timeout=timeout)
+            exit_code = proc.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                stdout, stderr = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                stdout, stderr = b"", b""
+            stdout, stderr, exit_code, timed_out = stdout or b"", stderr or b"", None, True
     except OSError as exc:
         stdout, stderr, exit_code = b"", f"record-run: cannot start {argv[0]}: {exc}\n".encode(), 127
     duration = round(time.monotonic() - t0, 3)
@@ -311,11 +363,14 @@ def run_and_record(project: Path, runs_dir: str, name: str, argv: list[str], tim
         "code": code,
         "code_changed_during_run": after["fingerprint"] != code["fingerprint"],
         "recorder": "bulletproof-conductor-kernel scripts/record-run.py",
+        "declared": declared,
+        "timeout_s": timeout,
     }
     if hook:
         record["hook_decision"] = decision
         record["stdin_sha256"] = hashlib.sha256(stdin_raw or b"").hexdigest()
     out_dir = project / runs_dir
+    ensure_runs_dir(out_dir)
     _atomic_write(out_dir / f"{name}.out", output)
     _atomic_write(out_dir / f"{name}.json", (json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
     return record
@@ -344,10 +399,13 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
     for name in spec.get("required", []):
         if name not in checks:
             reasons.append(f"the project declares no `{name}` command in {gates['checks_file']}")
-    try:
-        now = code_fingerprint(project)
-    except RunError as exc:
-        return False, [str(exc)], []
+    now_cache: list[dict[str, Any]] = []
+
+    def now() -> dict[str, Any]:  # the fingerprint only when a record needs it: a missing record is cheap to report
+        if not now_cache:
+            now_cache.append(code_fingerprint(project))
+        return now_cache[0]
+
     runs = project / gates["runs_dir"]
     for name in dict.fromkeys(needed):
         if name not in checks:
@@ -364,8 +422,10 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
         if not isinstance(rec, dict) or rec.get("format") != RUN_FORMAT or rec.get("check") != name:
             reasons.append(f"{gates['runs_dir']}/{name}.json is not a {RUN_FORMAT} record of `{name}`")
             continue
-        if rec.get("argv") != checks[name]["argv"] or rec.get("kind") != "command":
-            reasons.append(f"the recorded run of `{name}` is of another command than the one declared")
+        if rec.get("argv") != checks[name]["argv"] or rec.get("kind") != "command" or rec.get("declared") is not True \
+                or rec.get("timeout_s") != checks[name]["timeout_s"]:
+            reasons.append(f"the recorded run of `{name}` is not a run of the declared check (record it with "
+                           f"`record-run.py record`, not `exec`)")
             continue
         try:
             out = (runs / f"{name}.out").read_bytes()
@@ -375,18 +435,22 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
         if hashlib.sha256(out).hexdigest() != rec.get("output_sha256"):
             reasons.append(f"the recorded output of `{name}` no longer matches its recorded SHA-256")
             continue
-        if rec.get("exit_code") != 0 or rec.get("verdict") != "passed" or rec.get("timed_out") is not False:
+        if type(rec.get("exit_code")) is not int or rec.get("exit_code") != 0 or rec.get("verdict") != "passed" \
+                or rec.get("timed_out") is not False:
             how = "timed out" if rec.get("timed_out") else f"exited {rec.get('exit_code')}"
             reasons.append(f"the recorded run of `{name}` {how} (output sha256 {str(rec.get('output_sha256'))[:16]}"
                            f"..., {gates['runs_dir']}/{name}.out)")
             continue
         code = rec.get("code") if isinstance(rec.get("code"), dict) else {}
-        if rec.get("code_changed_during_run") and code.get("fingerprint") != now["fingerprint"]:
+        if rec.get("code_changed_during_run") is not False:
             reasons.append(f"`{name}` changed the project while it ran (it wrote or edited a file git does not "
-                           f"ignore), so its run is of other code than is here now; gitignore what it writes, or "
-                           f"write it under .conductor/")
+                           f"ignore), so what it checked is not known; gitignore what it writes and record it again")
             continue
-        if code.get("fingerprint") != now["fingerprint"]:
+        try:
+            here = now()["fingerprint"]
+        except RunError as exc:
+            return False, [str(exc)], []
+        if code.get("fingerprint") != here:
             reasons.append(f"the recorded run of `{name}` is of other code than is here now (the code changed "
                            f"after it ran); record it again")
             continue
@@ -423,7 +487,8 @@ def cmd_record(args: argparse.Namespace) -> int:
             raise RunError(f"not declared in {gates['checks_file']}: {', '.join(unknown)}")
         all_ok = True
         for name in names:
-            rec = run_and_record(project, gates["runs_dir"], name, checks[name]["argv"], checks[name]["timeout_s"])
+            rec = run_and_record(project, gates["runs_dir"], name, checks[name]["argv"], checks[name]["timeout_s"],
+                                 declared=True)
             print(_say_record(rec, gates["runs_dir"]))
             all_ok = all_ok and rec["verdict"] == "passed"
     except RunError as exc:
@@ -435,8 +500,11 @@ def cmd_record(args: argparse.Namespace) -> int:
 def cmd_exec(args: argparse.Namespace) -> int:
     project = Path(args.project)
     argv = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not argv:
-        print("record-run: exec needs a command after --", file=sys.stderr)
+    if not argv or not all(argv):
+        print("record-run: exec needs a command after --, with no empty argument", file=sys.stderr)
+        return 2
+    if not 1 <= args.timeout <= 86400:
+        print("record-run: --timeout must be 1 to 86400 seconds", file=sys.stderr)
         return 2
     try:
         gates = load_gates()
@@ -454,47 +522,136 @@ def _satisfying(status: Any, advisory: bool) -> bool:
     return status in ("pass", "advisory_pass_with_findings") or (advisory and status == "skipped")
 
 
-def cmd_hook(_args: argparse.Namespace) -> int:
+def cmd_hook(args: argparse.Namespace) -> int:
+    GIT_TIMEOUT[0] = 20  # inside the hook's 30 s budget
+    try:
+        return _hook(args)
+    except Exception as exc:  # a crash must not pass silently: say the gates were not checked
+        print(json.dumps({"systemMessage": f"CODE GATES NOT CHECKED (W4-9): the check failed: "
+                                           f"{type(exc).__name__}: {str(exc)[:200]}"}))
+        return 0
+
+
+def _block(reason: str) -> int:
+    print(json.dumps({"decision": "block", "reason": reason}))
+    print(reason, file=sys.stderr)
+    return 2
+
+
+def _after_edit(path: Path, ti: dict[str, Any], tool: str) -> str | None:
+    """The file's text once this Write / Edit / MultiEdit is applied, or None when that cannot be worked out."""
+    if tool == "Write":
+        content = ti.get("content")
+        return content if isinstance(content, str) else None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    edits = ti.get("edits") if tool == "MultiEdit" else [ti]
+    if not isinstance(edits, list):
+        return None
+    for e in edits:
+        old, new = (e.get("old_string"), e.get("new_string")) if isinstance(e, dict) else (None, None)
+        if not (isinstance(old, str) and isinstance(new, str)) or old not in text:
+            return None
+        text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+def _tier_of(state: dict[str, Any]) -> str:
+    """As post-state-write.sh reads it: `tier`, else governance.conductor_tier; unknown or absent is MAJOR."""
+    tier = state.get("tier")
+    if tier is None and isinstance(state.get("governance"), dict):
+        tier = state["governance"].get("conductor_tier")
+    return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else "MAJOR"
+
+
+def _hook(args: argparse.Namespace) -> int:
+    pre = bool(getattr(args, "pre", False))
+
     def note(msg: str) -> int:
         print(json.dumps({"systemMessage": msg}))
         return 0
 
+    def refuse(reason: str) -> int:
+        if pre:  # before the write: it does not happen
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": reason}}))
+            return 0
+        return _block(reason)
+
     try:
         payload = json.loads(sys.stdin.read() or "{}")
+        tool = payload.get("tool_name") if isinstance(payload, dict) else None
         ti = payload.get("tool_input") if isinstance(payload, dict) else None
         file_path = (ti or {}).get("file_path") or (ti or {}).get("filePath") if isinstance(ti, dict) else None
     except ValueError:
         return 0
-    if not isinstance(file_path, str) or os.path.basename(file_path) not in STATE_FILES:
-        return 0
-    state_path = Path(file_path)
-    if not state_path.is_file():
+    if not isinstance(file_path, str):
         return 0
     try:
-        gates = load_gates()
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        if not isinstance(state, dict):
-            return 0
-    except (RunError, OSError, ValueError) as exc:
+        gates_cfg = load_gates()
+    except RunError as exc:
         return note(f"CODE GATES NOT CHECKED (W4-9): {exc}")
-    domain = state.get("domain")
-    if isinstance(domain, str) and domain.strip().lower() in KNOWN_NON_DEV_DOMAINS:
+    runs_parts = tuple(Path(gates_cfg["runs_dir"]).parts)
+    written = Path(file_path).resolve().parts
+    n = len(runs_parts)
+    if any(written[i:i + n] == runs_parts for i in range(len(written) - n)):
+        # a recorded run or the gate bookkeeping written by a tool, not by record-run.py: set it aside so it
+        # cannot back a gate (the gate is judged again against what record-run.py writes)
+        target = Path(file_path)
+        if pre:
+            return refuse(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
+                          f"written by scripts/record-run.py only. Record a run with `scripts/record-run.py record`.")
+        aside = target.with_name(f"{target.name}.tampered-{int(time.time())}")
+        try:
+            if target.exists():
+                os.replace(target, aside)
+        except OSError:
+            pass
+        return _block(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
+                      f"written by scripts/record-run.py only; the written file was moved to {aside.name} and does "
+                      f"not count. Record a run with `scripts/record-run.py record`.")
+    if os.path.basename(file_path) not in STATE_FILES:
         return 0
-    tier = state.get("tier")
-    if not isinstance(tier, str) or tier not in BLOCKING_TIERS | ADVISORY_TIERS:
-        tier = "MAJOR"  # unknown or absent tier: fail closed, as post-state-write.sh does
-    advisory = tier in ADVISORY_TIERS
+    state_path = Path(file_path)
+    gates = gates_cfg
+    if pre:
+        text = _after_edit(state_path, ti, tool if isinstance(tool, str) else "")
+        if text is None:
+            return 0  # cannot tell what the write leaves: the PostToolUse pass judges the file it wrote
+    else:
+        if not state_path.is_file():
+            return 0
+        try:
+            text = state_path.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            return note(f"CODE GATES NOT CHECKED (W4-9): {exc}")
+    try:
+        state = json.loads(text)
+    except ValueError:
+        return 0  # not JSON: post-state-write.sh reports a broken state file
+    if not isinstance(state, dict):
+        return 0
     project = state_path.parent
-    vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     seen_path = project / gates["runs_dir"] / "gate-status.json"
     try:
         seen = json.loads(seen_path.read_text(encoding="utf-8"))
         seen = seen if isinstance(seen, dict) else {}
     except (OSError, ValueError):
         seen = {}
-    key = state_path.name
+    # one workflow's bookkeeping never vouches for another's: keyed by the state file and the workflow's identity
+    ident = state.get("workflow_id") or state.get("initiated_at") or ""
+    key = state_path.name + (f"#{ident}" if isinstance(ident, str) and ident else "")
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
+    # a write cannot relax the tier this hook already saw for the workflow
+    tier = _tier_of(state)
+    if tier in ADVISORY_TIERS and seen_here.get("_tier") in BLOCKING_TIERS:
+        tier = seen_here["_tier"]
+    advisory = tier in ADVISORY_TIERS
+    new_seen["_tier"] = tier
+    vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
     checks_error = None
     try:
@@ -522,22 +679,25 @@ def cmd_hook(_args: argparse.Namespace) -> int:
         if ok:
             new_seen[gate] = status
         else:
+            new_seen.pop(gate, None)  # judged again on every later write, whatever it was before
             refusals.append(f"{gate} is set to {status}, but {'; '.join(reasons)}")
-    if new_seen != seen_here:
+    if new_seen != seen_here and checks is not None:  # a project that has not opted in gets no bookkeeping
         seen[key] = new_seen
         try:
+            ensure_runs_dir(seen_path.parent)
             _atomic_write(seen_path, (json.dumps(seen, indent=2, sort_keys=True) + "\n").encode())
         except OSError:
-            pass
+            try:  # stale bookkeeping must not vouch for a later write: without it every gate is judged again
+                seen_path.unlink()
+            except OSError:
+                pass
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "
                   "declared checks. " + " | ".join(refusals) + ". Run `scripts/record-run.py record` in the "
                   "project and fix what fails, or set the gate back.")
         if advisory:
             return note(reason.replace("REFUSED", "NOT BACKED (advisory tier)", 1))
-        print(json.dumps({"decision": "block", "reason": reason}))
-        print(reason, file=sys.stderr)
-        return 2
+        return refuse(reason)
     if notes:
         return note("CODE GATES NOT BACKED (W4-9): " + " | ".join(notes))
     return 0
@@ -562,7 +722,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--project", default=".")
     g.add_argument("--gate", required=True)
     g.set_defaults(func=cmd_gate)
-    h = sub.add_parser("hook", help="PostToolUse handler for conductor-state.json writes")
+    h = sub.add_parser("hook", help="Write/Edit hook for conductor-state.json writes (PostToolUse; --pre: PreToolUse)")
+    h.add_argument("--pre", action="store_true", help="judge the write before it happens and deny it")
     h.set_defaults(func=cmd_hook)
     args = ap.parse_args(argv)
     return args.func(args)
