@@ -31,9 +31,9 @@ fixture tests of scripts/review-budget.py:
      extra round.
 
 REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
-the released 0.2.15 script fails 42 of the 52 checks; the ones it passes are behaviour it already
-had (the cap ends the loop, a stopped run stays stopped), the under-cap control, and refusals it
-gets right only because it has no `answer` subcommand.
+the released 0.2.15 script fails 48 of the 57 checks (jsonschema installed); the ones it passes
+are behaviour it already had (the cap ends the loop, a stopped run stays stopped), the under-cap
+control, and refusals it gets right only because it has no `answer` subcommand.
 
 Every case works on a temp copy of a state file; nothing outside temp dirs is written.
 Usage: python3 tests/test-review-cap-escalation.py      Exit 0 = all pass.
@@ -242,14 +242,22 @@ check(rc == 11 and line(out, "ESCALATE: ") is not None and "HIGH-1" in (line(out
       "the item open once", f"rc={rc} {out} {items}")
 
 d, state, ff, esc_id = capped()
-answer(state, esc_id)
-review(state, write(d, {"findings": [], "resolved": ["HIGH-1"]}, "resolved.json"))  # PASS at 3 of 3
-rc, out, err = review(state, ff)  # the passed gate is reviewed again and finds HIGH-1 again
-check(rc == 11 and "ERROR" not in err and line(out, "ESCALATION-ID: ") is not None,
-      "C: a passed authorized gate reviewed again is not a new REVISE and the state stays loadable",
+rc1, _, _ = answer(state, esc_id)
+empty = write(d, [], "empty.json")
+rc2, out2, _ = review(state, write(d, {"findings": [], "resolved": ["HIGH-1"]}, "resolved.json"))
+codes = [review(state, empty)[0] for _ in range(3)]  # clean re-reviews of the passed gate
+gate = budget(state).get("gates", {}).get("2:post_architect", {})
+check(rc1 == 0 and rc2 == 0 and out2.startswith("REVIEW-BUDGET: PASS") and codes == [0, 0, 0]
+      and gate.get("rounds_used") == 3 and gate.get("over_cap_attempts") == 3,
+      "C: clean re-reviews of a gate that passed its last allowed round never count past its ceiling",
+      f"rc1={rc1} rc2={rc2} codes={codes} {json.dumps(gate)[:300]}")
+rc, out, err = review(state, ff)  # and a re-review that finds HIGH-1 again
+check(rc == 11 and line(out, "ESCALATION-ID: ") is not None
+      and line(out, "OPTIONS: ") == "accept_open_items, stop_run",
+      "C: a finding after the last allowed round escalates without offering another extra round",
       f"rc={rc} {out}{err}")
-rc, out, err = rb("report", "--state", state)
-check(rc == 0, "C: report still reads that state", err)
+rc, out, err = review(state, empty)  # the state is still accepted by the full state check
+check(rc == 11 and "ERROR" not in err, "C: the state stays loadable by the next round", f"rc={rc} {err}")
 
 # D. refusals leave the state byte-identical --------------------------------------------------
 def refused(cmd_result, state, before, what, needle=""):
@@ -294,10 +302,34 @@ answer(state, esc_id)
 rc, out, _ = review(state, ff)  # the extra round fails again: a new escalation
 esc_id = line(out, "ESCALATION-ID: ")
 before = sha(state)
+refused(answer(state, esc_id, verbatim="Yes, another one."), state, before,
+        "a second extra round (max_authorized_extra_rounds 1: no longer offered)", "does not offer")
+
+# With max_authorized_extra_rounds 2 (a copy of the script beside an edited defaults file), the
+# second round is offered, but the same operator words cannot authorize it.
+kcopy = tempfile.mkdtemp(prefix="review-cap-escalation-kernel.")
+TMP.append(kcopy)
+os.makedirs(os.path.join(kcopy, "scripts"))
+os.makedirs(os.path.join(kcopy, "lib"))
+shutil.copy(SCRIPT, os.path.join(kcopy, "scripts", "review-budget.py"))
+src_defaults = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(SCRIPT))), "lib", "budget-defaults.yaml")
+with open(src_defaults) as f:
+    text = f.read()
+with open(os.path.join(kcopy, "lib", "budget-defaults.yaml"), "w") as f:
+    f.write(text.replace("max_authorized_extra_rounds: 1", "max_authorized_extra_rounds: 2"))
+saved_script, SCRIPT = SCRIPT, os.path.join(kcopy, "scripts", "review-budget.py")
+d, state, ff, esc_id = capped()
+answer(state, esc_id)
+rc, out, _ = review(state, ff)
+esc_id = line(out, "ESCALATION-ID: ")
+check("authorize_extra_round" in (line(out, "OPTIONS: ") or ""),
+      "D: with max_authorized_extra_rounds 2 a second extra round is offered", out)
+before = sha(state)
 refused(answer(state, esc_id), state, before, "the same operator words for a second authorization",
         "already authorized")
-refused(answer(state, esc_id, verbatim="Yes, another one."), state, before,
-        "a second extra round (max_authorized_extra_rounds 1)", "limit")
+rc, out, err = answer(state, esc_id, verbatim="Yes, a second one.")
+check(rc == 0 and "round 4 of 4" in out, "D: new operator words buy the second extra round", f"rc={rc} {out}{err}")
+SCRIPT = saved_script
 
 d, state, ff, esc_a = capped()  # gate A carried forward, its escalation pending
 fc = write(d, CRIT, "crit.json")
@@ -326,6 +358,18 @@ with open(state, "w") as f:
 before = sha(state)
 refused(review(state, ff), state, before, "a round on a state whose extra_rounds has no authorization record",
         "extra_rounds")
+
+d, state, ff, esc_id = capped()
+answer(state, esc_id)
+with open(state) as f:
+    doc = json.load(f)
+doc["review_budget"]["authorizations"] = []
+doc["review_budget"]["gates"]["2:post_architect"].pop("extra_rounds", None)
+with open(state, "w") as f:
+    json.dump(doc, f)
+before = sha(state)
+refused(review(state, ff), state, before, "a state that dropped an authorization record its escalation needs",
+        "no authorization record")
 
 # E. accept_open_items and stop_run ----------------------------------------------------------
 d, state, ff, esc_id = capped()
@@ -427,6 +471,11 @@ else:
                                                     "options": ["authorize_extra_round", "stop_run"]})
     check(any(True for _ in validator.iter_errors(doc)),
           "I: the schema refuses a STOP escalation that offers an extra round")
+    e0 = (doc.get("review_budget", {}).get("escalations") or [{}])[0]
+    e0.update({"options": ["stop_run"], "status": "answered", "answer": "authorize_extra_round",
+               "answered_at": "x", "operator_verbatim": "x", "question_asked": "x"})
+    check(any(True for _ in validator.iter_errors(doc)),
+          "I: the schema refuses a STOP escalation answered authorize_extra_round")
 
 for t in TMP:
     shutil.rmtree(t, ignore_errors=True)

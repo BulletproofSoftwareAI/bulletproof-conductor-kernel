@@ -658,6 +658,9 @@
                       "const": [
                         "stop_run"
                       ]
+                    },
+                    "answer": {
+                      "const": "stop_run"
                     }
                   }
                 }
