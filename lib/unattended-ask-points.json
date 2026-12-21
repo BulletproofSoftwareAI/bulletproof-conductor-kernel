@@ -337,7 +337,7 @@
       "anchor": "an acceptance where the operator decides",
       "asks": "The operator's acceptance of a review-backlog item instead of a fix.",
       "unattended": "default",
-      "behaviour": "No acceptance (review-budget.py backlog close refuses it): the item is fixed in the batch; one still open at the exit keeps the exit waiting and is listed in the final report."
+      "behaviour": "No acceptance (review-budget.py backlog close refuses it): the item is fixed in the one batch; an item still open after it is an open item in the final report and the exit proceeds."
     },
     {
       "id": "budget-verdict-exit",
