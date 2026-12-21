@@ -27,6 +27,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "PreToolUse": [

@@ -59,7 +59,9 @@ def project(tmp, test_exit=0, extra_checks=None):
 
 
 def write_state(p, vs, tier="STANDARD", **extra):
-    state = {"project_name": "fixture", "tier": tier, "current_phase": 3, "verification_status": vs, **extra}
+    state = {"project_name": "fixture", "tier": tier, "current_phase": 3, "verification_status": vs,
+             "initiated_at": "2026-12-21T00:00:00Z", **extra}
+    state = {k: v for k, v in state.items() if v is not None}  # initiated_at=None: a state with no identity
     (p / "conductor-state.json").write_text(json.dumps(state))
 
 
@@ -423,6 +425,79 @@ def test_review_round_2():
         check("a record whose exit_code is false is refused", rc == 1, out)
 
 
+def test_review_round_3():
+    with tempfile.TemporaryDirectory() as tmp:  # a new workflow identity does not reset the tier pin
+        p = project(tmp)
+        write_state(p, {}, initiated_at="A")
+        hook(p)
+        write_state(p, {"post_implementation": "pass"}, tier="MINOR", initiated_at="B")
+        rc, out, _ = hook(p)
+        check("renaming the workflow in the same write does not relax the tier", rc == 2, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # the pre pass stores no acceptance
+        p = project(tmp)
+        record(p)
+        state = p / "conductor-state.json"
+        new = json.dumps({"project_name": "fixture", "tier": "STANDARD", "current_phase": 3,
+                          "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(state), "content": new})  # allowed, but the write never lands
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return 0\n")
+        state.write_text(new)
+        rc, out, _ = hook(p)
+        check("an allowed write that never landed does not vouch for a later one", rc == 2, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # case-insensitive runs folder
+        p = project(tmp)
+        rc, out, _ = pre_hook(p, {"file_path": str(p / ".Conductor" / "RUNS" / "test.json"), "content": "{}"})
+        check("a write to the runs folder in other letter case is denied", '"deny"' in out, out)
+    reg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
+    multi = [h["command"] for m in reg["hooks"]["PostToolUse"] if m["matcher"] == "MultiEdit" for h in m["hooks"]]
+    check("MultiEdit gets the PostToolUse pass", any("code-gate-runs.sh" in c for c in multi), str(multi))
+
+
+def test_review_round_4():
+    with tempfile.TemporaryDirectory() as tmp:  # no workflow identity: judged on every write
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"}, initiated_at=None)
+        rc1, _, _ = hook(p)
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return 0\n")
+        rc2, out, _ = hook(p)
+        check("a state with no workflow identity is judged on every write", (rc1, rc2) == (0, 2), f"{(rc1, rc2)}")
+    with tempfile.TemporaryDirectory() as tmp:  # assume-unchanged hides a change from git status
+        p = project(tmp)
+        record(p)
+        git(p, "update-index", "--assume-unchanged", "src/app.py")
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return 0\n")
+        rc, out, _ = gate(p)
+        check("a file marked assume-unchanged makes the gate refuse", rc == 1 and "assume-unchanged" in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # a symlinked runs folder backs no gate
+        p = project(tmp)
+        record(p)
+        real = Path(tmp) / "elsewhere"
+        os.replace(p / ".conductor" / "runs", real)
+        os.symlink(real, p / ".conductor" / "runs")
+        rc, out, _ = gate(p)
+        check("a runs folder that is a symbolic link backs no gate", rc == 1 and "symbolic link" in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # a state file reached through a link
+        p = project(tmp)
+        os.symlink(p / "conductor-state.json", p / "active.json")
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "active.json"), "content": json.dumps(
+            {"project_name": "fixture", "tier": "STANDARD", "initiated_at": "x",
+             "verification_status": {"post_implementation": "pass"}})})
+        check("a Write through a link to the state file is judged", '"deny"' in out, out)
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "old_string": "no such text",
+                                  "new_string": "x"}, tool="Edit")
+        check("an Edit whose result cannot be worked out is denied in an opted-in project", '"deny"' in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # core.fsmonitor is never run
+        p = project(tmp)
+        marker = Path(tmp) / "ran"
+        hookscript = Path(tmp) / "fsmon.sh"
+        hookscript.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        os.chmod(hookscript, 0o755)
+        git(p, "config", "core.fsmonitor", str(hookscript))
+        rr.code_fingerprint(p)
+        check("fingerprinting never runs a configured core.fsmonitor", not marker.exists())
+
+
 def test_exec_hook():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
@@ -450,7 +525,7 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

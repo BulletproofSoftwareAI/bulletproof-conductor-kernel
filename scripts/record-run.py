@@ -181,13 +181,21 @@ def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | 
 # ---------- the code fingerprint ----------
 
 def _git(project: Path, *args: str) -> bytes:
-    proc = subprocess.run(["git", "-C", str(project), *args], capture_output=True, timeout=GIT_TIMEOUT[0])
+    # no repository-configured helper runs while the code is only being read (core.fsmonitor is a command)
+    proc = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-C",
+                           str(project), *args], capture_output=True, timeout=GIT_TIMEOUT[0])
     if proc.returncode != 0:
         raise RunError(f"git {args[0]} failed: {proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
     return proc.stdout
 
 
+_OUTBOX = re.compile(r"^\.conductor-audit-outbox\.(?:json|lock|spill-[0-9a-f]{32}\.json)"
+                     r"(?:\.(?:[a-z0-9_]{8}\.tmp|corrupt-[0-9]+-[0-9]+))?$")
+
+
 def _excluded(rel: str) -> bool:
+    if _OUTBOX.match(rel):
+        return True
     return any(rel == p.rstrip("/") or (p.endswith("/") and rel.startswith(p)) for p in FINGERPRINT_EXCLUDE)
 
 
@@ -237,6 +245,12 @@ def code_fingerprint(project: Path) -> dict[str, Any]:
     except RunError:
         algo = "sha1"
     algo = algo if algo in ("sha1", "sha256") else "sha1"
+    hidden = [e[2:].decode("utf-8", "surrogateescape") for e in _git(project, "ls-files", "-v", "-z", "--", ".")
+              .split(b"\0") if e and (e[:1].islower() or e[:1] == b"S")]
+    if hidden:
+        raise RunError(f"{len(hidden)} tracked file(s) are marked assume-unchanged or skip-worktree (e.g. "
+                       f"{hidden[0]}), so git cannot say whether they changed; clear the mark "
+                       f"(git update-index --no-assume-unchanged --no-skip-worktree)")
     tree: dict[str, str] = {}
     if commit:  # ls-tree from inside the project lists paths relative to it
         for item in [e for e in _git(project, "ls-tree", "-r", "-z", "HEAD", "--", ".").split(b"\0") if e]:
@@ -407,6 +421,10 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
         return now_cache[0]
 
     runs = project / gates["runs_dir"]
+    rel_parts = Path(gates["runs_dir"]).parts
+    if any((project.joinpath(*rel_parts[:i + 1])).is_symlink() for i in range(len(rel_parts))):
+        return False, [f"{gates['runs_dir']} is or sits under a symbolic link; recorded runs must be a real folder of "
+                       f"the project"], []
     for name in dict.fromkeys(needed):
         if name not in checks:
             continue
@@ -524,6 +542,12 @@ def _satisfying(status: Any, advisory: bool) -> bool:
 
 def cmd_hook(args: argparse.Namespace) -> int:
     GIT_TIMEOUT[0] = 20  # inside the hook's 30 s budget
+
+    def _deadline(_sig, _frm):
+        raise TimeoutError("the check took longer than its 25 s budget")
+    if hasattr(signal, "SIGALRM"):  # say so before the harness's 30 s timeout passes the write in silence
+        signal.signal(signal.SIGALRM, _deadline)
+        signal.alarm(25)
     try:
         return _hook(args)
     except Exception as exc:  # a crash must not pass silently: say the gates were not checked
@@ -593,10 +617,11 @@ def _hook(args: argparse.Namespace) -> int:
         gates_cfg = load_gates()
     except RunError as exc:
         return note(f"CODE GATES NOT CHECKED (W4-9): {exc}")
-    runs_parts = tuple(Path(gates_cfg["runs_dir"]).parts)
-    written = Path(file_path).resolve().parts
+    runs_parts = tuple(x.casefold() for x in Path(gates_cfg["runs_dir"]).parts)
     n = len(runs_parts)
-    if any(written[i:i + n] == runs_parts for i in range(len(written) - n)):
+    forms = {tuple(x.casefold() for x in Path(os.path.abspath(file_path)).parts),  # as named, and as resolved
+             tuple(x.casefold() for x in Path(file_path).resolve().parts)}  # (case-insensitive file systems)
+    if any(w[i:i + n] == runs_parts for w in forms for i in range(len(w) - n)):
         # a recorded run or the gate bookkeeping written by a tool, not by record-run.py: set it aside so it
         # cannot back a gate (the gate is judged again against what record-run.py writes)
         target = Path(file_path)
@@ -612,14 +637,23 @@ def _hook(args: argparse.Namespace) -> int:
         return _block(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
                       f"written by scripts/record-run.py only; the written file was moved to {aside.name} and does "
                       f"not count. Record a run with `scripts/record-run.py record`.")
-    if os.path.basename(file_path) not in STATE_FILES:
+    real = Path(file_path).resolve()  # a link is judged as the file it points to, in that file's project
+    if os.path.basename(file_path) not in STATE_FILES and real.name not in STATE_FILES:
         return 0
-    state_path = Path(file_path)
+    state_path = real if real.name in STATE_FILES else Path(os.path.abspath(file_path))
     gates = gates_cfg
     if pre:
         text = _after_edit(state_path, ti, tool if isinstance(tool, str) else "")
         if text is None:
-            return 0  # cannot tell what the write leaves: the PostToolUse pass judges the file it wrote
+            try:
+                opted_in = load_checks(state_path.parent, gates["checks_file"]) is not None
+            except RunError:
+                opted_in = True
+            if opted_in:  # cannot tell what the write leaves, and a PostToolUse refusal cannot undo it
+                return refuse("CODE GATE CHECK CANNOT JUDGE THIS EDIT (W4-9): the text it would leave in "
+                              f"{state_path.name} cannot be worked out before it runs; write the whole file "
+                              "with Write instead")
+            return 0
     else:
         if not state_path.is_file():
             return 0
@@ -641,16 +675,19 @@ def _hook(args: argparse.Namespace) -> int:
     except (OSError, ValueError):
         seen = {}
     # one workflow's bookkeeping never vouches for another's: keyed by the state file and the workflow's identity
-    ident = state.get("workflow_id") or state.get("initiated_at") or ""
-    key = state_path.name + (f"#{ident}" if isinstance(ident, str) and ident else "")
+    ident = next((v for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
+                  for v in [state.get(k)] if isinstance(v, str) and v), "")
+    key = state_path.name + (f"#{ident}" if ident else "")
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
     # a write cannot relax the tier this hook already saw for the workflow
     tier = _tier_of(state)
-    if tier in ADVISORY_TIERS and seen_here.get("_tier") in BLOCKING_TIERS:
-        tier = seen_here["_tier"]
+    pin_key = f"_tier:{state_path.name}"  # per state file: a write that renames the workflow keeps the pin
+    if tier in ADVISORY_TIERS and seen.get(pin_key) in BLOCKING_TIERS:
+        tier = seen[pin_key]
     advisory = tier in ADVISORY_TIERS
-    new_seen["_tier"] = tier
+    pin_changed = seen.get(pin_key) != tier
+    seen[pin_key] = tier
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
     checks_error = None
@@ -681,7 +718,9 @@ def _hook(args: argparse.Namespace) -> int:
         else:
             new_seen.pop(gate, None)  # judged again on every later write, whatever it was before
             refusals.append(f"{gate} is set to {status}, but {'; '.join(reasons)}")
-    if new_seen != seen_here and checks is not None:  # a project that has not opted in gets no bookkeeping
+    if pre or not ident:  # the write may never land / no workflow to tie it to: store no acceptance
+        new_seen = {k: v for k, v in seen_here.items() if k in new_seen}
+    if (new_seen != seen_here or pin_changed) and checks is not None:  # no bookkeeping before a project opts in
         seen[key] = new_seen
         try:
             ensure_runs_dir(seen_path.parent)
