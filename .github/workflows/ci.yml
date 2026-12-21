@@ -104,6 +104,8 @@ jobs:
         run: python3 tests/test-review-budget.py
       - name: A review loop over its cap stops and escalates; a recorded operator answer buys at most one more round
         run: python3 tests/test-review-cap-escalation.py
+      - name: Only CRITICAL and HIGH review findings re-dispatch; the rest wait in the review backlog
+        run: python3 tests/test-review-backlog.py
       - name: Skill-promote numbered headings
         run: tests/test-skill-promote-headings.sh
       - name: Skill-promote prompt through a same-user pseudo-terminal (known limit, asserted as it is; W4-8 replaces the prompt)

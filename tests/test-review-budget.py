@@ -70,6 +70,9 @@ def clean_env(**extra):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("CONDUCTOR_REVIEW_MAX_ROUNDS")
            and k != "CONDUCTOR_VALIDATION_BUDGET_SECONDS"}
+    # These cases pin the round mechanics with every severity re-dispatched, the behaviour before
+    # the review backlog (P2); tests/test-review-backlog.py covers the backlog default.
+    env["CONDUCTOR_REVIEW_BACKLOG_SEVERITIES"] = "none"
     # The emitter must never read the operator's real audit config.
     env["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = os.path.join(tempfile.gettempdir(), "no-such-audit-config.json")
     env.update(extra)

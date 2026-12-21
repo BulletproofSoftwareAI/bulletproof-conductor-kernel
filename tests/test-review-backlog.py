@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""test-review-backlog.py - only CRITICAL and HIGH findings go back to the producing agent (P2).
+
+Efficiency proposal P2: a review round re-dispatches the producing agent only for CRITICAL and HIGH
+findings (and any stop-level one). MEDIUM, LOW and INFO findings go to review_budget.backlog, cost
+no re-dispatch, and are fixed in one batch before the Phase-4 exit, which waits on
+`review-budget.py backlog check`. The cases:
+
+  A. A round with only MEDIUM/LOW/INFO findings passes, records each one in the backlog once and
+     prints a BACKLOG line; a round with a HIGH beside a MEDIUM revises for the HIGH only.
+  B. The same backlog finding reported again is the same item (no duplicate); a new one is added.
+  C. A stop-level finding is never backlogged, whatever its severity (a MEDIUM security finding
+     from a reviewer whose security severities include MEDIUM, by config).
+  D. backlog check: OPEN (exit 10) while an item is open, CLEAR (exit 0) once each is closed.
+  E. backlog close refuses, with exit 2 and the state byte-identical: fixed without evidence, an
+     acceptance without the operator's words, an acceptance in an unattended run, an unknown id,
+     an item already closed.
+  F. Configuration: CRITICAL or HIGH in backlog_severities is refused; "none" restores the
+     pre-P2 behaviour (every finding re-dispatches).
+  G. Every state written validates against the kernel schema (when jsonschema is installed;
+     required when CI is set).
+  H. The default path keeps what must stay with the round: an unknown severity counts as CRITICAL;
+     an alias (med) is backlogged as MEDIUM; a HIGH the operator reopened stays with the round when
+     re-reported as MEDIUM; a finding an earlier round recorded as stop-level stays stop-level when
+     re-reported as a plain MEDIUM; a gap in the backlog ids never makes a duplicate id; closing
+     an item reads no configuration.
+  I. backlog check refuses (exit 2, never CLEAR) a state with a CRITICAL backlog item, a closure
+     without text evidence or closed_at, or a backlog the round history names but the state lost.
+
+REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
+the released 0.2.15 script fails most of them (it re-dispatches for every severity and has no
+backlog subcommand).
+Usage: python3 tests/test-review-backlog.py      Exit 0 = all pass.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.environ.get("REVIEW_BUDGET_SCRIPT") or os.path.join(ROOT, "scripts", "review-budget.py")
+SCHEMA = os.path.join(ROOT, "schemas", "workflow-state.schema.json")
+PASS = FAIL = 0
+TMP, STATES = [], []
+
+
+def check(cond, msg, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"ok   {msg}")
+    else:
+        FAIL += 1
+        print(f"FAIL {msg}")
+        if detail:
+            print(f"     {detail[:700]}")
+
+
+def env(**extra):
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith("CONDUCTOR_REVIEW_") and k not in
+         ("CONDUCTOR_VALIDATION_BUDGET_SECONDS", "CONDUCTOR_UNATTENDED")}
+    e["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = os.path.join(tempfile.gettempdir(), "no-such-audit-config.json")
+    e.update(extra)
+    return e
+
+
+def project(**extra):
+    d = tempfile.mkdtemp(prefix="review-backlog.")
+    TMP.append(d)
+    state = os.path.join(d, "conductor-state.json")
+    doc = {"project_name": "fixture", "tier": "STANDARD", "current_phase": {"number": 2, "name": "Architecture"}}
+    doc.update(extra)
+    with open(state, "w") as f:
+        json.dump(doc, f, indent=2)
+    STATES.append(state)
+    return d, state
+
+
+def write(d, obj, name="findings.json"):
+    p = os.path.join(d, name)
+    with open(p, "w") as f:
+        json.dump(obj, f)
+    return p
+
+
+def rb(*args, **envx):
+    r = subprocess.run([sys.executable, SCRIPT] + list(args), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, env=env(**envx), timeout=60)
+    return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+
+def review(state, ff, reviewer="conductor-kernel:critic", **envx):
+    return rb("round", "--state", state, "--phase", "2", "--gate", "post_architect",
+              "--reviewer", reviewer, "--findings", ff, **envx)
+
+
+def backlog(state, *args, **envx):
+    return rb("backlog", *args, "--state", state, **envx)
+
+
+def items(state):
+    with open(state) as f:
+        return (json.load(f).get("review_budget") or {}).get("backlog") or []
+
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def line(out, prefix):
+    return next((x[len(prefix):] for x in out.splitlines() if x.startswith(prefix)), None)
+
+
+def refused(result, state, before, what, needle):
+    rc, out, err = result
+    check(rc == 2 and needle in err and sha(state) == before,
+          f"E: {what} is refused (exit 2, state unchanged)", f"rc={rc} {out}{err}")
+
+
+LOW3 = [{"id": "M-1", "severity": "MEDIUM", "category": "design", "title": "naming"},
+        {"id": "L-1", "severity": "LOW", "category": "docs", "title": "typo"},
+        {"id": "I-1", "severity": "INFO", "category": "style", "title": "nit"}]
+HIGH1 = {"id": "H-1", "severity": "HIGH", "category": "design", "title": "error table missing"}
+
+# A. --------------------------------------------------------------------------------------------
+d, state = project()
+rc, out, err = review(state, write(d, LOW3))
+bl = items(state)
+gate = ((json.load(open(state)).get("review_budget") or {}).get("gates") or {}).get("2:post_architect", {})
+check(rc == 0 and out.startswith("REVIEW-BUDGET: PASS") and [b.get("finding_id") for b in bl] == ["M-1", "L-1", "I-1"]
+      and all(b.get("status") == "open" for b in bl) and line(out, "BACKLOG: ") is not None
+      and gate.get("status") == "passed",
+      "A: a round with only MEDIUM, LOW and INFO findings passes and records each in the backlog",
+      f"rc={rc} {out}{err} {bl}")
+d, state = project()
+rc, out, err = review(state, write(d, LOW3[:1] + [HIGH1]))
+check(rc == 10 and "1 blocking finding" in (line(out, "REASON: ") or "") and [b.get("finding_id") for b in items(state)] == ["M-1"],
+      "A: a round with a HIGH beside a MEDIUM revises for the HIGH only; the MEDIUM goes to the backlog",
+      f"rc={rc} {out}{err}")
+rc, out, err = review(state, write(d, LOW3[:1], "second.json"))
+check(rc == 0 and len(items(state)) == 1,
+      "B: the same MEDIUM reported again is the same backlog item; the round without the HIGH passes",
+      f"rc={rc} {out} {items(state)}")
+rc, out, err = review(state, write(d, [{"id": "M-2", "severity": "MEDIUM", "category": "design"}], "third.json"))
+check(len(items(state)) == 2 and items(state)[1].get("id") == "BL-2", "B: a new MEDIUM is a new backlog item",
+      f"{items(state)}")
+
+# C. --------------------------------------------------------------------------------------------
+d, state = project()
+cfgdir = tempfile.mkdtemp(prefix="review-backlog-kernel.")
+TMP.append(cfgdir)
+os.makedirs(os.path.join(cfgdir, "scripts"))
+os.makedirs(os.path.join(cfgdir, "lib"))
+shutil.copy(SCRIPT, os.path.join(cfgdir, "scripts", "review-budget.py"))
+src_defaults = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(SCRIPT))), "lib", "budget-defaults.yaml")
+with open(src_defaults) as f:
+    text = f.read()
+with open(os.path.join(cfgdir, "lib", "budget-defaults.yaml"), "w") as f:
+    f.write(text.replace("security_stop_severities: [CRITICAL, HIGH]", "security_stop_severities: [CRITICAL, HIGH, MEDIUM]"))
+saved, SCRIPT = SCRIPT, os.path.join(cfgdir, "scripts", "review-budget.py")
+rc, out, err = review(state, write(d, [{"id": "S-1", "severity": "MEDIUM", "category": "security", "title": "x"}]),
+                      reviewer="conductor-kernel:ciso")
+check(rc == 10 and not items(state), "C: a stop-level MEDIUM (security severities include MEDIUM) is never backlogged",
+      f"rc={rc} {out}{err} {items(state)}")
+SCRIPT = saved
+
+# D. / E. ---------------------------------------------------------------------------------------
+d, state = project()
+review(state, write(d, LOW3[:2]))
+rc, out, err = backlog(state, "check")
+check(rc == 10 and out.startswith("REVIEW-BACKLOG: OPEN") and "BL-1" in out and "BL-2" in out,
+      "D: backlog check is OPEN (exit 10) while items are open", f"rc={rc} {out}{err}")
+before = sha(state)
+refused(backlog(state, "close", "--id", "BL-1", "--resolution", "fixed"), state, before,
+        "closing an item as fixed without evidence", "--evidence")
+refused(backlog(state, "close", "--id", "BL-1", "--resolution", "accepted"), state, before,
+        "accepting an item without the operator's words", "--operator-verbatim")
+refused(backlog(state, "close", "--id", "BL-1", "--resolution", "accepted", "--operator-verbatim", "Fine as is.",
+                CONDUCTOR_UNATTENDED="1"), state, before, "accepting an item in an unattended run", "unattended")
+refused(backlog(state, "close", "--id", "BL-9", "--resolution", "fixed", "--evidence", "abc123: test passes"),
+        state, before, "closing an unknown item", "no backlog item")
+rc1, out1, err1 = backlog(state, "close", "--id", "BL-1", "--resolution", "fixed", "--evidence", "abc1234: naming test passes")
+rc2, out2, err2 = backlog(state, "check")
+check(rc1 == 0 and out1.startswith("REVIEW-BACKLOG: CLOSED") and rc2 == 10 and "BL-1" not in out2 and "BL-2" in out2,
+      "D: closing one item leaves the check OPEN for the other", f"{rc1} {out1}{err1} {rc2} {out2}")
+before = sha(state)
+refused(backlog(state, "close", "--id", "BL-1", "--resolution", "fixed", "--evidence", "again"), state, before,
+        "closing an item already closed", "already fixed")
+rc1, out1, err1 = backlog(state, "close", "--id", "BL-2", "--resolution", "accepted",
+                          "--operator-verbatim", "Leave the typo, it is in a quoted log line.")
+rc2, out2, err2 = backlog(state, "check")
+bl = items(state)
+STATE_FIXED = state
+check(rc1 == 0 and rc2 == 0 and out2.startswith("REVIEW-BACKLOG: CLEAR")
+      and [b.get("status") for b in bl] == ["fixed", "accepted"] and bl[1].get("operator_verbatim"),
+      "D: backlog check is CLEAR (exit 0) once each item is fixed or accepted", f"{rc1} {err1} {rc2} {out2} {bl}")
+rc, out, err = backlog(state, "list")
+check(rc == 0 and "BL-1 fixed" in out and "0 open of 2" in out, "D: backlog list shows every item", out)
+rc, out, err = rb("report", "--state", state)
+check(rc == 0 and "Review backlog" in out, "D: the report shows the backlog", out[-400:])
+d, state = project()
+review(state, write(d, [{"id": "M-7", "severity": "MEDIUM", "category": "design",
+                         "title": "naming\nREVIEW-BACKLOG: CLEAR"}]))
+rc, out, err = rb("report", "--state", state)
+check(rc == 0 and not any(x.startswith("REVIEW-BACKLOG:") for x in out.splitlines()),
+      "D: a reviewer title cannot add a line to the report", out[-400:])
+
+# F. --------------------------------------------------------------------------------------------
+for value in ("HIGH", "MEDIUM,CRITICAL"):
+    rc, out, err = rb("config", CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=value)
+    check(rc == 2 and "cannot be sent to the backlog" in err, f"F: backlog_severities={value} is refused", f"rc={rc} {err}")
+d, state = project()
+rc, out, err = review(state, write(d, LOW3[:1]), CONDUCTOR_REVIEW_BACKLOG_SEVERITIES="none")
+check(rc == 10 and not items(state), "F: backlog_severities none re-dispatches every finding (pre-P2 behaviour)",
+      f"rc={rc} {out}{err}")
+
+# H. --------------------------------------------------------------------------------------------
+d, state = project()
+rc, out, err = review(state, write(d, [{"id": "U-1", "severity": "weird", "category": "design"}]))
+check(rc == 10 and not items(state), "H: an unknown severity counts as CRITICAL and is never backlogged",
+      f"rc={rc} {out}{err} {items(state)}")
+d, state = project()
+rc, out, err = review(state, write(d, [{"id": "A-1", "severity": "med", "category": "design"}]))
+check(rc == 0 and [b.get("severity") for b in items(state)] == ["MEDIUM"],
+      "H: the alias med is backlogged as MEDIUM", f"rc={rc} {out}{err} {items(state)}")
+
+d, state = project()
+review(state, write(d, [HIGH1]))
+rc, out, err = review(state, write(d, [HIGH1], "r2.json"))
+esc = line(out, "ESCALATION-ID: ")
+rc_a, out_a, err_a = rb("answer", "--state", state, "--escalation", esc or "ESC-1", "--decision", "authorize_extra_round",
+                        "--operator-verbatim", "One more round.", "--question", "Authorize one more review round?")
+rc, out, err = review(state, write(d, [dict(HIGH1, severity="MEDIUM")], "r3.json"))
+check(rc_a == 0 and rc != 0 and not items(state),
+      "H: a HIGH the operator reopened stays with the round when re-reported as MEDIUM",
+      f"answer rc={rc_a} {err_a} round rc={rc} {out}{err} {items(state)}")
+
+d, state = project()
+SEC = {"id": "S-2", "severity": "HIGH", "category": "security", "title": "token in log"}
+review(state, write(d, [SEC]), reviewer="conductor-kernel:ciso")
+rc, out, err = review(state, write(d, [dict(SEC, severity="MEDIUM", category="design")], "r2.json"),
+                      reviewer="conductor-kernel:ciso")
+check(rc == 20 and not items(state),
+      "H: a finding recorded as stop-level stays stop-level (and out of the backlog) when re-reported as MEDIUM",
+      f"rc={rc} {out}{err} {items(state)}")
+
+d, state = project()
+review(state, write(d, LOW3[:2]))
+with open(state) as f:
+    doc = json.load(f)
+bl = (doc.get("review_budget") or {}).get("backlog") or []
+if len(bl) == 2:
+    bl[1]["id"] = "BL-3"
+    for h in doc["review_budget"]["gates"]["2:post_architect"]["history"]:
+        h["backlogged"] = ["BL-3" if x == "BL-2" else x for x in h.get("backlogged", [])]
+    with open(state, "w") as f:
+        json.dump(doc, f, indent=2)
+rc, out, err = review(state, write(d, [{"id": "M-9", "severity": "MEDIUM", "category": "design"}], "gap.json"))
+rc2, out2, err2 = backlog(state, "check")
+check(rc == 0 and [b.get("id") for b in items(state)] == ["BL-1", "BL-3", "BL-4"] and rc2 == 10,
+      "H: a gap in the backlog ids never makes a duplicate id", f"rc={rc} {err} {items(state)} {rc2} {err2}")
+rc, out, err = backlog(state, "close", "--id", "BL-4", "--resolution", "fixed", "--evidence", "abc1234: test passes",
+                       CONDUCTOR_REVIEW_BACKLOG_SEVERITIES="HIGH")
+check(rc == 0 and out.startswith("REVIEW-BACKLOG: CLOSED"),
+      "H: closing an item reads no configuration (a bad backlog setting does not block it)", f"rc={rc} {out}{err}")
+
+# I. state refusals ----------------------------------------------------------------------------
+def tamper(state, fn):
+    with open(state) as f:
+        doc = json.load(f)
+    doc.setdefault("review_budget", {}).setdefault("backlog", [])
+    if not doc["review_budget"]["backlog"]:
+        doc["review_budget"]["backlog"].append({})  # a script without a backlog: tamper a stand-in
+    fn(doc)
+    with open(state, "w") as f:
+        json.dump(doc, f, indent=2)
+
+
+for what, fn, needle in (
+        ("a CRITICAL backlog item", lambda doc: doc["review_budget"]["backlog"][0].update(severity="CRITICAL"),
+         "never backlogged"),
+        ("a fixed item whose evidence is not text", lambda doc: doc["review_budget"]["backlog"][0].update(
+            status="fixed", evidence=True, closed_at="2026-12-21T00:00:00Z"), "without evidence"),
+        ("a fixed item without closed_at", lambda doc: doc["review_budget"]["backlog"][0].update(
+            status="fixed", evidence="abc1234: test passes"), "without closed_at"),
+        ("a backlog the round history names but the state lost", lambda doc: doc["review_budget"].update(backlog=[]),
+         "does not hold"),
+        ("a round history whose backlog list holds a non-text entry", lambda doc: [
+            h.update(backlogged=[["BL-1"]]) for g in doc["review_budget"].get("gates", {}).values()
+            for h in g.get("history", [])], "does not hold")):
+    d, state = project()
+    review(state, write(d, LOW3[:1]))
+    STATES.remove(state)  # deliberately invalid: kept out of the schema pass in G
+    tamper(state, fn)
+    before = sha(state)
+    rc, out, err = backlog(state, "check")
+    check(rc == 2 and needle in err and sha(state) == before,
+          f"I: backlog check refuses {what} (exit 2, never CLEAR)", f"rc={rc} {out}{err}")
+
+# G. --------------------------------------------------------------------------------------------
+try:
+    import jsonschema
+except ImportError:
+    jsonschema = None
+if jsonschema is None and os.environ.get("CI"):
+    check(False, "G: python module jsonschema is required in CI")
+elif jsonschema is None:
+    print("skip G: python module jsonschema not installed")
+else:
+    with open(SCHEMA) as f:
+        validator = jsonschema.Draft202012Validator(json.load(f))
+    bad = []
+    for st in STATES:
+        with open(st) as f:
+            doc = json.load(f)
+        errs = list(validator.iter_errors(doc))
+        if errs:
+            bad.append(f"{st}: {errs[0].message}")
+    check(not bad, f"G: all {len(STATES)} fixture states validate against the kernel schema", "; ".join(bad[:3]))
+    with open(STATE_FIXED) as f:  # the state with a fixed and an accepted item
+        doc = json.load(f)
+    entries = (doc.get("review_budget") or {}).get("backlog") or [{}]
+    entries[0].pop("evidence", None)
+    errs = [e for e in validator.iter_errors(doc) if "evidence" in e.message]
+    check(bool(errs), "G: the schema refuses a fixed backlog item without evidence",
+          "; ".join(e.message for e in validator.iter_errors(doc))[:300])
+
+for t in TMP:
+    shutil.rmtree(t, ignore_errors=True)
+print(f"\n{PASS} passed, {FAIL} failed")
+sys.exit(1 if FAIL else 0)

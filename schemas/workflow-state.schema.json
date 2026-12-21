@@ -754,6 +754,39 @@
             }
           }
         },
+        "backlog": {
+          "type": "array",
+          "description": "P2: MEDIUM, LOW and INFO review findings (review_budget.config.backlog_severities). They never cause a re-dispatch; they are fixed in one batch before the Phase-4 exit, which waits until review-budget.py backlog check is CLEAR. Closed with review-budget.py backlog close: fixed with evidence, or accepted in the operator's words (never in an unattended run).",
+          "items": {
+            "type": "object",
+            "required": ["id", "finding_id", "id_digest", "severity", "phase", "gate", "round", "status"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^BL-[1-9][0-9]*$" },
+              "finding_id": { "type": "string" },
+              "id_digest": { "type": "string" },
+              "severity": { "enum": [  "MEDIUM", "LOW", "INFO"] },
+              "category": { "type": "string" },
+              "title": { "type": "string" },
+              "phase": { "type": "string" },
+              "gate": { "type": "string" },
+              "round": { "type": "integer", "minimum": 1 },
+              "last_seen_round": { "type": "integer", "minimum": 1 },
+              "reviewer": { "type": "string" },
+              "recorded_at": { "type": "string", "format": "date-time" },
+              "status": { "enum": ["open", "fixed", "accepted"] },
+              "closed_at": { "type": "string", "format": "date-time" },
+              "evidence": { "type": "string", "minLength": 1 },
+              "operator_verbatim": { "type": "string", "minLength": 1 },
+              "recorded_by": { "type": "string" }
+            },
+            "allOf": [
+              { "if": { "properties": { "status": { "const": "fixed" } } },
+                "then": { "required": ["closed_at", "evidence"] } },
+              { "if": { "properties": { "status": { "const": "accepted" } } },
+                "then": { "required": ["closed_at", "operator_verbatim"] } }
+            ]
+          }
+        },
         "stopped": {
           "type": [
             "object",

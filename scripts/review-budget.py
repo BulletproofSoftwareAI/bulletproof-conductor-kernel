@@ -15,6 +15,12 @@ Subcommands
           The findings file is a JSON list (or {"findings": [...], "resolved": [...]}) of the
           BLOCKING findings of this round: objects with any of id, severity, category, title,
           source, security. An empty list means the reviewer found nothing blocking.
+          Review backlog (P2): a finding whose severity is in backlog_severities (default
+          MEDIUM, LOW, INFO) and that is not stop-level goes to review_budget.backlog instead:
+          it is not a blocking finding of the round (no REVISE; the round still counts), and a
+          "BACKLOG: BL-n, ..." line follows REASON. The same id and severity still open at the
+          gate is the same item. A finding the gate still tracks (reopened, carried, or
+          unresolved from an earlier round) stays with the round.
           Severity: the key is matched case-insensitively ("Severity", "SEVERITY"); the value is
           stripped of whitespace (newlines included) and case-folded, and the aliases CRIT, MED
           and INFORMATIONAL are accepted. A missing or unrecognised severity counts as CRITICAL
@@ -124,6 +130,17 @@ Subcommands
 
   config  Print the effective caps and where each value came from.
 
+  backlog List, check or close the review backlog (P2).
+            review-budget.py backlog list  --state conductor-state.json [--json]
+            review-budget.py backlog check --state conductor-state.json
+            review-budget.py backlog close --state conductor-state.json --id BL-3 \
+                --resolution fixed --evidence "<commit>: <how it was verified>"
+            review-budget.py backlog close ... --resolution accepted --operator-verbatim "<words>"
+          check prints REVIEW-BACKLOG: CLEAR (exit 0) or REVIEW-BACKLOG: OPEN (exit 10) with
+          the open ids; the Phase-4 exit waits until it is CLEAR. close refuses (exit 2,
+          nothing written) a fixed item without evidence, an accepted one without the
+          operator's words or in an unattended run, an unknown id and an item already closed.
+
 Configuration (no new mechanism: the kernel's lib/budget-defaults.yaml holds the defaults, and
 environment variables - set in the "env" block of a Claude Code settings.json, like every other
 CONDUCTOR_* setting - override them):
@@ -133,14 +150,18 @@ CONDUCTOR_* setting - override them):
                                         (CONDUCTOR_REVIEW_MAX_ROUNDS_P3, ..._P2_5)
   CONDUCTOR_VALIDATION_BUDGET_SECONDS   wall-clock budget of one external validation (1-3600)
   (file only) max_authorized_extra_rounds  extra rounds the operator may authorize per gate (0-5)
+  CONDUCTOR_REVIEW_BACKLOG_SEVERITIES   severities sent to the backlog: a comma list from MEDIUM,
+                                        LOW, INFO, or "none" (every finding re-dispatches);
+                                        CRITICAL and HIGH are refused
 
 Precedence for a phase: per-phase env, then global env, then the per-phase file value, then the
 file's global value. An invalid value is an error (exit 2), never silently replaced by a default.
 
 Audit trail: every decision lands in conductor-state.json under "review_budget" (gates, open_items,
-cap_hits, escalations, authorizations, stopped). Every cap hit is appended to review_budget.cap_hits, which the kernel's
+cap_hits, escalations, authorizations, backlog, stopped). Every cap hit is appended to review_budget.cap_hits, which the kernel's
 audit_emitter.py turns into review_cap_hit / review_cap_stop events; the emitter is run right
-after each write so an enabled audit sink receives the event at once.
+after each write, still under the review-budget lock (it can hold the lock for up to its 60 s
+timeout), so an enabled audit sink receives the event at once.
 
 Exit status contract (what the conductor acts on):
 
@@ -151,7 +172,11 @@ Exit status contract (what the conductor acts on):
           2  usage, configuration or state error: the state file is unreadable, not valid JSON,
              nested too deeply to read, or its review_budget block is not the shape this script
              writes (a block, gate entry, list, flag or count of the wrong type, a gate without
-             rounds_used or status, a "stopped" record without a reason), or a decision other
+             rounds_used or status, a "stopped" record without a reason; extra_rounds that do not
+             match the authorization records, an authorization not bound to its answered
+             escalation, an empty "stopped" while an escalation, cap hit or gate records a
+             STOP, a round count below its history or its latest authorization; a backlog
+             entry of the wrong shape), or a decision other
              than STOP could not be written. Nothing is recorded and no decision line is
              printed; the conductor must not proceed as if the gate passed. A corrupt block is never repaired or reset (a
              reset would give a capped gate fresh rounds).
@@ -160,6 +185,7 @@ Exit status contract (what the conductor acts on):
              stopped run, a gate that is
              not carried forward or out of extra rounds, empty operator text, an unattended run)
              or not written: nothing recorded.
+  backlog check 0 CLEAR, 10 OPEN; close 0 CLOSED, 2 refused (nothing written); list 0.
   run     the validator's own exit status (0: it answered), except:
           124 a budget hit, and only that: the runner killed the validator at the budget, the
               runner itself was signalled, or the validator reported its own budget timeout
@@ -211,7 +237,12 @@ BUILTIN = {
     "security_sources": ["ciso", "security", "pentest", "pentest-coordinator", "llm-security",
                          "supply-chain-security", "secrets-lifecycle"],
     "max_authorized_extra_rounds": 1,
+    "backlog_severities": ["MEDIUM", "LOW", "INFO"],
 }
+# P2: severities that always re-dispatch; no configuration can send them to the backlog.
+NEVER_BACKLOG = ("CRITICAL", "HIGH")
+BACKLOG_STATUSES = ("open", "fixed", "accepted")
+BACKLOG_RESOLUTIONS = ("fixed", "accepted")
 
 ROUNDS_RANGE = (1, 20)
 EXTRA_ROUNDS_RANGE = (0, 5)
@@ -352,7 +383,8 @@ def load_config():
         if not PHASE_RE.match(phase):
             raise UsageError(f"review_budget.max_review_rounds_by_phase: bad phase {phase!r}")
         _int_in(v, ROUNDS_RANGE, f"review_budget.max_review_rounds_by_phase.{phase}")
-    for key in ("stop_severities", "security_stop_severities", "security_categories", "security_sources"):
+    for key in ("stop_severities", "security_stop_severities", "security_categories", "security_sources",
+                "backlog_severities"):
         if not isinstance(cfg[key], list) or not all(isinstance(x, str) for x in cfg[key]):
             raise UsageError(f"review_budget.{key} must be a list of strings")
     for key in ("stop_severities", "security_stop_severities"):
@@ -366,6 +398,20 @@ def load_config():
     if "CRITICAL" not in cfg["stop_severities"]:
         cfg["stop_severities"] = ["CRITICAL"] + cfg["stop_severities"]
     cfg["security_categories"] = [s.lower() for s in cfg["security_categories"]]
+    src_backlog = "review_budget.backlog_severities"
+    env_backlog = os.environ.get("CONDUCTOR_REVIEW_BACKLOG_SEVERITIES")
+    if env_backlog is not None:
+        raw = env_backlog.strip()
+        cfg["backlog_severities"] = [] if raw.lower() in ("", "none") else [x for x in raw.split(",") if x.strip()]
+        src["backlog_severities"] = src_backlog = "env CONDUCTOR_REVIEW_BACKLOG_SEVERITIES"
+    names = [str(x).strip().upper() for x in cfg["backlog_severities"]]
+    for n in names:
+        if n not in SEVERITIES:
+            raise UsageError(f"{src_backlog}: unknown severity {n!r}; use {', '.join(SEVERITIES)}")
+        if n in NEVER_BACKLOG:
+            raise UsageError(f"{src_backlog}: {n} findings always go back to the producing agent and "
+                             f"cannot be sent to the backlog")
+    cfg["backlog_severities"] = names
     cfg["security_sources"] = [s.lower() for s in cfg["security_sources"]]
 
     env_rounds = _env_int("CONDUCTOR_REVIEW_MAX_ROUNDS", ROUNDS_RANGE)
@@ -453,9 +499,30 @@ def check_budget_block(state, state_path):
         raise UsageError(f"{where} is not a JSON object")
     for key, kind, name in (("gates", dict, "object"), ("open_items", list, "list"),
                             ("cap_hits", list, "list"), ("escalations", list, "list"),
-                            ("authorizations", list, "list")):
+                            ("authorizations", list, "list"), ("backlog", list, "list")):
         if key in rb and not isinstance(rb[key], kind):
             raise UsageError(f"{where}.{key} is not a JSON {name}")
+    backlog_ids = set()
+    for n, b in enumerate(rb.get("backlog", []), 1):
+        if not isinstance(b, dict) or not all(isinstance(b.get(k), str)
+                                              for k in ("id", "finding_id", DIGEST_FIELD, "phase", "gate", "status")):
+            raise UsageError(f"{where}.backlog entry {n} is not an object with string id, finding_id, "
+                             f"{DIGEST_FIELD}, phase, gate and status")
+        if not re.fullmatch(r"BL-[1-9][0-9]*", b["id"]) or b["id"] in backlog_ids:
+            raise UsageError(f"{where}.backlog entry {n}: id {b['id']!r} is malformed or not unique")
+        backlog_ids.add(b["id"])
+        if b["status"] not in BACKLOG_STATUSES or b.get("severity") not in SEVERITIES:
+            raise UsageError(f"{where}.backlog entry {n}: unknown status or severity")
+        if b["severity"] in NEVER_BACKLOG:
+            raise UsageError(f"{where}.backlog entry {n} is {b['severity']}: CRITICAL and HIGH findings are "
+                             f"never backlogged")
+        text = lambda k: isinstance(b.get(k), str) and bool(b[k].strip())
+        if b["status"] in BACKLOG_RESOLUTIONS and not text("closed_at"):
+            raise UsageError(f"{where}.backlog entry {n} is {b['status']} without closed_at")
+        if b["status"] == "fixed" and not text("evidence"):
+            raise UsageError(f"{where}.backlog entry {n} is fixed without evidence")
+        if b["status"] == "accepted" and not text("operator_verbatim"):
+            raise UsageError(f"{where}.backlog entry {n} is accepted without the operator's words")
     for key in ("escalations", "authorizations"):
         for n, entry in enumerate(rb.get(key, []), 1):
             if not isinstance(entry, dict):
@@ -545,6 +612,14 @@ def check_budget_block(state, state_path):
         if counted and int(g.get("rounds_used") or 0) < max(counted):
             raise UsageError(f"{where}.gates[{name!r}].rounds_used ({g.get('rounds_used')!r}) is below "
                              f"round {max(counted)} its history records")
+        for h in g.get("history", []):
+            named = h.get("backlogged") if isinstance(h, dict) else None
+            if named is not None and (not isinstance(named, list)
+                                      or any(not isinstance(x, str) or x not in backlog_ids for x in named)):
+                # A round that backlogged a finding proves the item exists: a state that lost it
+                # would let backlog check say CLEAR for a finding nobody fixed.
+                raise UsageError(f"{where}.gates[{name!r}].history names backlog item(s) {named!r} "
+                                 f"that review_budget.backlog does not hold")
         if int(g.get("extra_rounds") or 0) != auth_count.get(name, 0):
             # The counter is a cache of the recorded authorizations; a counter without its
             # records (or records without the counter) would let a state edit buy rounds.
@@ -660,6 +735,7 @@ def budget_block(state, cfg):
     rb.setdefault("cap_hits", [])
     rb.setdefault("escalations", [])
     rb.setdefault("authorizations", [])
+    rb.setdefault("backlog", [])
     rb.setdefault("stopped", None)
     # Read either identity field name, write only the new one.
     for g in rb["gates"].values():
@@ -674,6 +750,7 @@ def budget_block(state, cfg):
         "stop_severities": list(cfg["stop_severities"]),
         "security_stop_severities": list(cfg["security_stop_severities"]),
         "max_authorized_extra_rounds": cfg["max_authorized_extra_rounds"],
+        "backlog_severities": list(cfg["backlog_severities"]),
     }
     return rb
 
@@ -900,6 +977,105 @@ def _stop_even_unwritten(state_path, reason, write_error):
     return EXIT["STOP"]
 
 
+def add_to_backlog(rb, a, round_no, findings):
+    """P2: record each finding in review_budget.backlog once (the same id and severity still open
+    at this gate is the same item, seen again); return the backlog ids of this round's findings."""
+    ids = []
+    for f in findings:
+        same = next((b for b in rb["backlog"] if b.get("phase") == a.phase and b.get("gate") == a.gate
+                     and b.get("status") == "open" and _key_of(b) == f[DIGEST_FIELD]
+                     and b.get("severity") == f["severity"]), None)
+        if same is not None:
+            same["last_seen_round"] = round_no
+            ids.append(same["id"])
+            continue
+        taken = [int(b["id"][3:]) for b in rb["backlog"] if re.fullmatch(r"BL-[1-9][0-9]*", str(b.get("id")))]
+        item = {"id": f"BL-{max(taken, default=0) + 1}", "finding_id": f["id"], DIGEST_FIELD: f[DIGEST_FIELD],
+                "severity": f["severity"], "category": f.get("category") or "", "title": f.get("title") or "",
+                "phase": a.phase, "gate": a.gate, "round": round_no, "reviewer": a.reviewer,
+                "recorded_at": now(), "status": "open"}
+        rb["backlog"].append(item)
+        ids.append(item["id"])
+    return ids
+
+
+def cmd_backlog(a):
+    """P2: list, close or check the review backlog."""
+    if a.action in ("list", "check"):
+        # Read under the writer lock, so a round recording its first backlog item is never missed
+        # (a read-only directory, where no round can write either, reads without it).
+        fd, _ = try_lock(a.state)
+        try:
+            state = load_state(a.state)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        check_budget_block(state, a.state)
+        rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+        items = rb.get("backlog") or []
+        still_open = [b for b in items if b.get("status") == "open"]
+        if a.action == "list":
+            if a.json:
+                print(json.dumps(items, indent=2))
+                return 0
+            for b in items:
+                print(_one_line(f"{b['id']} {b['status']} {b.get('severity')} {b['phase']}:{b['gate']} "
+                                f"{b.get('finding_id')} {b.get('title') or ''}".rstrip()))
+            print(f"{len(still_open)} open of {len(items)}")
+            return 0
+        if not still_open:
+            print("REVIEW-BACKLOG: CLEAR")
+            print(f"REASON: no open backlog item ({len(items)} recorded, all fixed or accepted)")
+            return 0
+        shown = ", ".join(b["id"] for b in still_open[:ESCALATION_IDS_SHOWN])
+        more = f" and {len(still_open) - ESCALATION_IDS_SHOWN} more" if len(still_open) > ESCALATION_IDS_SHOWN else ""
+        print("REVIEW-BACKLOG: OPEN")
+        print(_one_line(f"REASON: {len(still_open)} open backlog item(s) ({shown}{more}): fix them in one batch "
+                        f"(or record an operator acceptance) and close each before the Phase-4 exit"))
+        return 10
+    # close
+    if not re.fullmatch(r"BL-[1-9][0-9]*", a.id or ""):
+        raise UsageError(f"--id must look like BL-1, got {a.id!r}")
+    if a.resolution == "fixed" and not (a.evidence or "").strip():
+        raise UsageError("a fixed backlog item needs --evidence (the fixing commit and how it was verified)")
+    if a.resolution == "accepted" and not (a.operator_verbatim or "").strip():
+        raise UsageError("an accepted backlog item needs --operator-verbatim (the operator's own words)")
+    evidence = _operator_text(a.evidence, "--evidence") if (a.evidence or "").strip() else ""
+    verbatim = _operator_text(a.operator_verbatim, "--operator-verbatim") if (a.operator_verbatim or "").strip() else ""
+    fd = None
+    try:
+        try:
+            fd = _lock(a.state)
+        except OSError as e:
+            raise UsageError(f"cannot take the review-budget lock next to {a.state}: {e}; {a.id} was NOT closed")
+        state = load_state(a.state)
+        check_budget_block(state, a.state)
+        if a.resolution == "accepted" and _unattended(state):
+            raise UsageError("this is an unattended run: no operator can accept a backlog item; fix it")
+        # No config is read here: closing an item needs no budget setting, and the config snapshot
+        # in the state stays the one the rounds were recorded under.
+        rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+        item = next((b for b in rb.get("backlog") or [] if b.get("id") == a.id), None)
+        if item is None:
+            raise UsageError(f"no backlog item {a.id} in {a.state}")
+        if item.get("status") != "open":
+            raise UsageError(f"backlog item {a.id} is already {item.get('status')}")
+        item.update({"status": a.resolution, "closed_at": now(), "recorded_by": a.recorded_by})
+        if evidence:
+            item["evidence"] = evidence
+        if a.resolution == "accepted":
+            item["operator_verbatim"] = verbatim
+        write_error = try_save(a.state, state, None)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if write_error:
+        raise UsageError(f"state not written ({a.state}): {write_error}; {a.id} was NOT closed")
+    print("REVIEW-BACKLOG: CLOSED")
+    print(f"REASON: {a.id} {a.resolution}")
+    return 0
+
+
 def cmd_round(a):
     cfg, _ = load_config()
     for value, what in ((a.phase, "--phase"), (a.gate, "--gate"), (a.reviewer, "--reviewer")):
@@ -959,6 +1135,18 @@ def cmd_round(a):
             if k not in unique or (stops_run(f, cfg, a.reviewer) and not stops_run(unique[k], cfg, a.reviewer)):
                 unique[k] = f
         findings = [f for f in findings if unique.get((f[DIGEST_FIELD], f["severity"])) is f]
+        # P2: only CRITICAL and HIGH findings (and any stop-level one) go back to the producing
+        # agent. MEDIUM, LOW and INFO go to the review backlog, fixed in one batch before the
+        # Phase-4 exit; they never cost a re-dispatch. A finding this gate still tracks (an item the
+        # operator reopened, or any unresolved finding of an earlier round, at whatever severity)
+        # stays with the round: re-reporting it at a lower severity never moves it to the backlog.
+        tracked = {_key_of(i) for i in rb["open_items"]
+                   if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") in ("open", "reopened", "blocks_run")}
+        tracked |= {_key_of(e) for e in gate.get("findings", []) if not e.get("resolved")}
+        to_backlog = [f for f in findings if f["severity"] in cfg["backlog_severities"]
+                      and not stops_run(f, cfg, a.reviewer) and f[DIGEST_FIELD] not in tracked]
+        findings = [f for f in findings if not any(f is b for b in to_backlog)]
+        backlogged = add_to_backlog(rb, a, round_no, to_backlog)
         resolved_keys = {k for k, _ in resolved}
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
         # Stop level sticks to a finding until a round resolves it: the same id and severity
@@ -1000,7 +1188,8 @@ def cmd_round(a):
              "ids": [f["id"] for f in findings]},
             **({"over_cap": True, "over_cap_attempt": gate["over_cap_attempts"]} if over_cap else {}),
             **({"resolved": [d for _, d in resolved]} if resolved else {}),
-            **({"carried": [f["id"] for f in carried]} if carried else {})))
+            **({"carried": [f["id"] for f in carried]} if carried else {}),
+            **({"backlogged": backlogged} if backlogged else {})))
 
         escalation = None
         if over_cap and not findings and not was_carried:
@@ -1021,6 +1210,8 @@ def cmd_round(a):
         elif not findings:
             gate["status"] = "passed"
             decision, reason = "PASS", f"round {round_no} of {cap}: no blocking finding"
+            if backlogged:
+                reason += f" ({len(backlogged)} finding(s) to the review backlog)"
         elif round_no < cap and not over_cap:
             gate["status"] = "open"
             decision = "REVISE"
@@ -1094,6 +1285,9 @@ def cmd_round(a):
                          f"{key} was NOT recorded and its decision ({decision}) is withheld")
     print(f"REVIEW-BUDGET: {decision}")
     print(f"REASON: {_one_line(reason)}")
+    if backlogged:
+        print(_one_line(f"BACKLOG: {', '.join(backlogged)} (MEDIUM/LOW/INFO: fix in the batch before the "
+                        f"Phase-4 exit; not a reason to re-dispatch)"))
     if decision == "REVISE":
         print(f"ROUNDS-LEFT: {cap - round_no}")
     if escalation is not None:
@@ -1220,7 +1414,8 @@ def cmd_answer(a):
             if any(z.get("operator_verbatim") == verbatim for z in rb["authorizations"]
                    if z.get("phase") == phase and z.get("gate") == gate_name):
                 raise UsageError(f"these operator words already authorized a round of gate {key}: "
-                                 f"each authorization needs the operator's own answer to this escalation")
+                                 f"each authorization needs the operator's own answer to this escalation; ask again "
+                                 f"and record the operator's new words")
             given = int(gate.get("extra_rounds") or 0)
             if given >= cfg["max_authorized_extra_rounds"]:
                 raise UsageError(f"gate {key} already had {given} extra round(s) authorized, the "
@@ -1600,7 +1795,8 @@ def cmd_report(a):
     escalations, auths = rb.get("escalations") or [], rb.get("authorizations") or []
     if a.format == "json":
         print(json.dumps({"stopped": stopped, "open_items": items, "cap_hits": hits,
-                          "escalations": escalations, "authorizations": auths}, indent=2))
+                          "escalations": escalations, "authorizations": auths,
+                          "backlog": rb.get("backlog") or []}, indent=2))
         return 0
     print("## Open items carried forward by the review budget\n")
     if stopped:
@@ -1632,6 +1828,14 @@ def cmd_report(a):
             if isinstance(z, dict):
                 print(f"- {z.get('at')} phase {z.get('phase')} gate {z.get('gate')}: cap now "
                       f"{z.get('max_rounds')}; operator: {str(z.get('operator_verbatim'))[:200]!r}")
+    backlog = rb.get("backlog") or []
+    if backlog:
+        still_open = [b for b in backlog if isinstance(b, dict) and b.get("status") == "open"]
+        print(f"\nReview backlog (MEDIUM/LOW/INFO): {len(backlog)} item(s), {len(still_open)} open")
+        for b in backlog:
+            if isinstance(b, dict):
+                print(_one_line(f"- {b.get('id')} {b.get('status')} {b.get('severity')} phase {b.get('phase')} "
+                                f"gate {b.get('gate')}: {str(b.get('title') or b.get('finding_id'))[:200]}"))
     print()
     print(f"Cap hits recorded: {len(hits)}")
     for h in hits:
@@ -1648,7 +1852,7 @@ def cmd_config(a):
     print(f"defaults file: {DEFAULTS_FILE}")
     for k in ("max_review_rounds", "max_review_rounds_by_phase", "validation_budget_seconds",
               "stop_severities", "security_stop_severities", "security_categories", "security_sources",
-              "max_authorized_extra_rounds"):
+              "max_authorized_extra_rounds", "backlog_severities"):
         print(f"{k}: {json.dumps(cfg[k])}  ({src.get(k)})")
     for k in sorted(s for s in src if s.startswith("max_review_rounds_by_phase.")):
         print(f"{k}: {src[k]}")
@@ -1677,6 +1881,15 @@ def main(argv=None):
     o.add_argument("--format", choices=("md", "json"), default="md")
     c = sub.add_parser("config")
     c.add_argument("--json", action="store_true")
+    bl = sub.add_parser("backlog")
+    bl.add_argument("action", choices=("list", "check", "close"))
+    bl.add_argument("--state", required=True)
+    bl.add_argument("--json", action="store_true")
+    bl.add_argument("--id")
+    bl.add_argument("--resolution", choices=BACKLOG_RESOLUTIONS)
+    bl.add_argument("--evidence")
+    bl.add_argument("--operator-verbatim")
+    bl.add_argument("--recorded-by", default="orchestrator")
     z = sub.add_parser("answer")
     z.add_argument("--state", required=True)
     z.add_argument("--escalation", required=True)
@@ -1690,6 +1903,10 @@ def main(argv=None):
             return cmd_round(a)
         if a.cmd == "answer":
             return cmd_answer(a)
+        if a.cmd == "backlog":
+            if a.action == "close" and not a.resolution:
+                raise UsageError("backlog close needs --id and --resolution fixed|accepted")
+            return cmd_backlog(a)
         if a.cmd == "run":
             return cmd_run(a)
         if a.cmd == "report":
