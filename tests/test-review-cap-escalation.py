@@ -406,6 +406,35 @@ items = [i for i in budget(state).get("open_items", []) if i.get("id") == "HIGH-
 check(rc == 11 and len(items) == 1 and (line(out, "ESCALATE: ") or "").count("HIGH-1") == 1,
       "C: a findings file that lists the reopened item twice leaves one open item", f"rc={rc} {items} {out}")
 
+# Stop level sticks to a finding until it is resolved.
+d, state = project()
+review(state, write(d, [{"id": "S-1", "severity": "HIGH", "category": "security", "title": "token in log"}], "sec.json"))
+rc, out, err = review(state, write(d, [{"id": "S-1", "severity": "HIGH", "category": "design", "title": "token in log"}], "plain.json"))
+check(rc == 20 and line(out, "OPTIONS: ") == "stop_run",
+      "C: a security-critical HIGH re-reported at the cap without its classification still stops the run",
+      f"rc={rc} {out}")
+
+# A review past the cap that reports an open item again as stop-level updates it, never adds a copy.
+d, state, ff, esc_id = capped()
+rc, out, err = review(state, write(d, [{"id": "HIGH-1", "severity": "HIGH", "category": "security",
+                                        "title": "error table missing"}], "now-sec.json"))
+items = [i for i in budget(state).get("open_items", []) if i.get("id") == "HIGH-1"]
+check(rc == 20 and len(items) == 1 and items[0].get("status") == "blocks_run",
+      "C: an open item reported again past the cap as stop-level is that item, now blocking the run",
+      f"rc={rc} {items}")
+
+# The stop evidence of a validation timeout (a cap hit with action stop) also guards a lost stop record.
+d, state, ff, esc_id = capped()
+with open(state) as f:
+    doc = json.load(f)
+doc["review_budget"]["cap_hits"].append({"at": "2026-12-20T10:00:00Z", "kind": "validation_time", "phase": "2",
+                                         "gate": "gemini", "limit": 300, "used": 301, "action": "stop"})
+with open(state, "w") as f:
+    json.dump(doc, f)
+before = sha(state)
+refused(answer(state, esc_id), state, before, "a state whose stop record is gone but a stop cap hit survives",
+        "stopped is empty")
+
 # E. accept_open_items and stop_run ----------------------------------------------------------
 d, state, ff, esc_id = capped()
 rc, out, err = answer(state, esc_id, "accept_open_items", "Accept them.", "Accept the open items?")
