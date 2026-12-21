@@ -162,7 +162,21 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
-**v0.2.16** — a release on v0.2.15 that ports the efficiency proposals (one behaviour change: with the default `backlog_severities`, a round whose only findings are MEDIUM, LOW or INFO now passes; `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=none` restores 0.2.15): a review loop over its cap escalates (`review-budget.py answer` records an attended operator's answer; an unattended run asks nobody), only CRITICAL and HIGH review findings are re-dispatched while MEDIUM, LOW and INFO wait in a review backlog fixed in one batch (`review-budget.py backlog`), and the canonical dispatcher prose carries the review wave, spike, scope freeze, tests-as-plan, Gemini reviewer allowlist and phase timeline rules. See `CHANGELOG.md`.
+**v0.2.16** — the release after v0.2.15. It ports the efficiency proposals and adds recorded runs for code gates:
+
+- A review loop over its cap escalates. `review-budget.py answer` records an attended operator's answer, and an unattended run asks nobody.
+- Only CRITICAL and HIGH review findings are re-dispatched. MEDIUM, LOW and INFO findings wait in a review backlog that is fixed in one batch (`review-budget.py backlog`).
+- The canonical dispatcher prose carries the review wave, spike, scope freeze, tests-as-plan, Gemini reviewer allowlist and phase timeline rules.
+- An opt-in hook passes a code gate only on a recorded run of the project's declared checks (`scripts/record-run.py`).
+
+Behaviour changes:
+
+- With the default `backlog_severities`, a round whose only findings are MEDIUM, LOW or INFO passes. `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=none` restores the 0.2.15 re-dispatch of every finding.
+- Duplicate findings count once.
+- Past the cap, re-reported items match by id and severity.
+- New state refusals (exit 2) catch a hand-edited `review_budget`.
+
+See `CHANGELOG.md`.
 
 **v0.2.15** — a patch release on v0.2.14: the review budget records a finding's identity as `id_digest` instead of `id_key`, which gitleaks' default `generic-api-key` rule reported as an API key in every `conductor-state.json` (a state written by 0.2.14 still loads and is rewritten); and `post-state-write.sh` no longer demands `post_deployment` on a 5 -> 7 transition when optional Phase 6 was never entered, as `schemas/gate-contract.json` already said. v0.2.14 was a patch release on v0.2.13: review rounds are capped per gate and every external validation is time-boxed (`scripts/review-budget.py`, `review_budget` in `lib/budget-defaults.yaml`), and at the cap any open CRITICAL finding stops the run (rule D1); every kernel ask point has a documented unattended behaviour (`lib/unattended-ask-points.json`, `docs/UNATTENDED.md`), and the research agent stops asking in an unattended run; contract consumer tests pin bulletproof-memory's MCP tools manifest and event-router's events/v1. v0.2.13 was a docs-only patch release on v0.2.12: the `dashboard-integration` skill describes the shipped integration (the conductor writes `conductor-state.json`, and the BPS.ai Dashboard in the Bulletproof suite shows it) instead of a "conductor-dashboard" that was never published. v0.2.12 made skill mining find the Qdrant key file under `$HOME` (the old default quoted `~`, so it was never expanded), and the context-management skill names context-guard's tool and state folder as a plugin install exposes them (`mcp__plugin_context-guard_context-budget__context_budget`). v0.2.11 made the agents that use memory list each memory tool under both server registration names (`mcp__claude-memory__*` and `mcp__bulletproof-memory__*`), so they work with the bulletproof-memory server as its docs register it. v0.2.10 changed behaviour: `stream-init.sh` refuses an init config whose `n8n_url` differs from the `N8N_URL` environment variable, `stream-state-mutate.sh` refuses every mutation when the Python module `jsonschema` is not installed, and `skill-promote-patch.sh` only applies a patch to an existing `~/.claude/skills/<slug>/SKILL.md`. v0.2.0 added the gate-contract enforcement work, declared agent tool allow-lists, a fail-closed Gemini validator path, and the audit-emitter substrate-trust fix. See [`CHANGELOG.md`](CHANGELOG.md), including its **Known issues** section, before upgrading. Stream-mode primitives remain experimental.
 
