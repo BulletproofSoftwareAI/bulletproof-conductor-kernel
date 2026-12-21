@@ -602,7 +602,7 @@ def _after_edit(path: Path, ti: dict[str, Any], tool: str) -> str | None:
 def _tier_of(state: dict[str, Any]) -> str:
     """As post-state-write.sh reads it: `tier`, else governance.conductor_tier; unknown or absent is MAJOR."""
     tier = state.get("tier")
-    if tier in (None, False) and isinstance(state.get("governance"), dict):  # jq's `//` skips null and false
+    if (tier is None or tier is False) and isinstance(state.get("governance"), dict):  # jq's `//`: null, false only
         tier = state["governance"].get("conductor_tier")
     tier = _as_shell_reads(tier)
     return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else "MAJOR"

@@ -624,6 +624,13 @@ def test_review_round_9():
                            "initiated_at": "B", "verification_status": {"post_implementation": "pass"}})
         rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": fals})
         check("tier false falls back to governance.conductor_tier, as jq's // does", '"deny"' not in out, out)
+    for zero in (0, 0.0):  # jq's // keeps 0: a non-string tier is MAJOR, never the governance fallback
+        with tempfile.TemporaryDirectory() as tmp:
+            p = project(tmp)
+            z = json.dumps({"project_name": "fixture", "tier": zero, "governance": {"conductor_tier": "MINOR"},
+                            "initiated_at": "C", "verification_status": {"post_implementation": "pass"}})
+            rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": z})
+            check(f"tier {zero!r} stays blocking (no MINOR fallback)", '"deny"' in out, out)
 
 
 def test_exec_hook():
