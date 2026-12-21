@@ -1,0 +1,26 @@
+# Code gates (W4-9, R1): a gate that concerns code is satisfied only by a recorded run of
+# the project's declared check commands, never by a status string alone.
+#
+# A project declares its commands in .conductor/checks.json (format bulletproof.checks.v1).
+# scripts/record-run.py runs them and writes one record per check to .conductor/runs/
+# (format bulletproof.recorded-run.v1: the command, its exit code, the SHA-256 of its
+# output and a fingerprint of the code it ran on). When a state write sets one of the gates
+# below to a satisfying status, hooks/scripts/code-gate-runs.sh refuses it unless every
+# check the gate needs has a recorded run that exited 0 on the code as it is now.
+#
+#   required     checks the project must declare; a project without them cannot pass the gate
+#   if_declared  checks that must also have a passing run when the project declares them
+#
+# Read by scripts/record-run.py with a strict parser for exactly this shape (comments,
+# two-level mappings, scalar values and [a, b] lists). Docs: docs/RECORDED-RUNS.md.
+
+version: 1
+checks_file: .conductor/checks.json
+runs_dir: .conductor/runs
+code_gates:
+  post_implementation:
+    required: [test]
+    if_declared: [lint, type]
+  pre_release:
+    required: [test]
+    if_declared: [lint, type]

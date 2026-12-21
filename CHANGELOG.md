@@ -4,6 +4,10 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+### Added
+
+- **Code gates need recorded runs (W4-9).** A project declares its lint, type and test commands in `.conductor/checks.json`; `scripts/record-run.py record` runs them and writes one `bulletproof.recorded-run.v1` record per check to `.conductor/runs/` (command, exit code, output SHA-256, and a fingerprint of the code it ran on; `schemas/recorded-run.v1.schema.json`). `gates.yaml` names the code gates (`post_implementation`, `pre_release`: `test`, plus `lint` and `type` when declared). A new PostToolUse hook, `hooks/scripts/code-gate-runs.sh`, refuses a state write that newly sets a code gate to a passing status unless every check it needs has a recorded run that exited 0 on the code as it is now (blocking tiers: block, exit 2; advisory tiers: a system message). `record-run.py gate` judges one gate; `record-run.py exec [--hook]` records any command or hook run, so a guard's refusal can be cited as evidence. Opt-in: a project without `.conductor/checks.json` gets a system message, not a block. The shell-write bypass (REQ-E-13) stays open until CI arbitrates (W2-4). Docs: `docs/RECORDED-RUNS.md`. Tests: `tests/test-record-run.py` (CI), including the plan's check: a code gate set to `pass` by hand, with no recorded run, is refused.
+
 ## 0.2.15 — 2026-12-14
 
 ### Fixed

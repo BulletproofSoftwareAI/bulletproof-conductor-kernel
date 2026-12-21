@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/schemas/recorded-run.v1.schema.json",
+  "title": "bulletproof.recorded-run.v1",
+  "description": "One recorded run of a check command (W4-9), written by scripts/record-run.py to .conductor/runs/<check>.json beside its output, <check>.out. A code gate is satisfied only by records like this one (docs/RECORDED-RUNS.md); bulletproof-compliance's proof dossier cites them as recorded checks.",
+  "type": "object",
+  "required": ["format", "check", "argv", "kind", "started_at", "finished_at", "duration_s", "exit_code", "timed_out",
+               "verdict", "output_file", "output_sha256", "output_bytes", "code", "code_changed_during_run", "recorder"],
+  "properties": {
+    "format": {"const": "bulletproof.recorded-run.v1"},
+    "check": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "description": "the declared check's name, or the name given to `exec`"},
+    "argv": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "the command, run without a shell"},
+    "kind": {"enum": ["command", "hook"], "description": "hook: a Claude Code hook given a recorded input; a deny or block refuses"},
+    "started_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$"},
+    "finished_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$"},
+    "duration_s": {"type": "number", "minimum": 0},
+    "exit_code": {"type": ["integer", "null"], "description": "null when the command timed out"},
+    "timed_out": {"type": "boolean"},
+    "verdict": {"enum": ["passed", "refused"], "description": "passed: exit 0, not timed out and (for a hook) no deny or block"},
+    "output_file": {"type": "string", "description": "stdout, then stderr after a '--- stderr ---' line, beside the record"},
+    "output_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "output_bytes": {"type": "integer", "minimum": 0},
+    "code": {
+      "type": "object",
+      "required": ["commit", "fingerprint"],
+      "properties": {
+        "commit": {"type": ["string", "null"], "description": "git HEAD when the run started; null before the first commit"},
+        "fingerprint": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "the project's files at HEAD plus every uncommitted change git does not ignore, without the build's own state files"}
+      },
+      "additionalProperties": false
+    },
+    "code_changed_during_run": {"type": "boolean"},
+    "recorder": {"type": "string"},
+    "hook_decision": {"enum": ["deny", "block", null]},
+    "stdin_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  },
+  "additionalProperties": false
+}

@@ -156,3 +156,5 @@ jobs:
         run: python3 tests/test-context-guard-refs.py
       - name: Every ask point in the prompts has a classified unattended behaviour
         run: python3 tests/test-unattended-ask-points.py
+      - name: A code gate is satisfied only by a recorded run of the declared checks (W4-9)
+        run: python3 tests/test-record-run.py
