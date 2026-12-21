@@ -62,7 +62,8 @@ rules = [
     ("2.5 Review Budget and Escalation", ["MEDIUM, LOW and INFO findings never cause a re-dispatch",
                                           "review-budget.py backlog check", "Before the Phase-4 exit", "the exit proceeds",
                                           "severity is never lowered", "A finding backlogged after that exit is batched the same way",
-                                          "There is one batch per exit", "never write that block",
+                                          "There is one batch per exit", "never write that block", "has its backlog items fixed before that exit",
+                                          "For a state error never edit `review_budget`",
                                           "left out of the round's findings file, so it never enters the backlog"],
      "P2 CRITICAL/HIGH-only re-dispatch, backlog batch"),
     ("2.8 Scope Freeze", ["Phase-1 exit, after the spike", "follow-up", "CRITICAL or HIGH **security** finding is admitted",
@@ -75,7 +76,7 @@ rules = [
     ("2.6 Review Wave", ["in parallel", "on that one commit", "`review_waves[]`", "`revision_sha`",
                          "`security_impl`", "`spec_alignment_impl`", "`qa_tests`", "These are not the Phase 1-2 contract gates",
                          "a `STOP` from any gate ends the run",
-                         "Merge the findings of the gates whose decision is `REVISE` into one list", "Apply any escalation answers first",
+                         "Merge the counted findings", "Apply any escalation answers first",
                          "highest severity", "own review-budget round"], "P5 parallel review wave"),
     ("2.4 Gemini Validation Protocol", ["Reviewer dispatches, an enumerated allowlist", "conductor-kernel:critic",
                                         "conductor-kernel:ciso", "Every agent not on this list that produces file artifacts is validated",
@@ -91,6 +92,7 @@ for title, needles, what in rules:
 check("phase_history[]" in flat and "started_at" in flat and "completed_at" in flat and "Phase timeline (P8)" in flat,
       "prose: P8 phase timeline in State Persistence")
 check("SPIKE before architecture" in flat and "REVIEW-WAVE" in flat and "SCOPE-FREEZE" in flat
+      and "BUILDER-READBACK before implementer" in flat and "REVIEW-WAVE on the implementer's commit" in flat
       and flat.index("BUILDER-READBACK before implementer") < flat.index("REVIEW-WAVE on the implementer's commit"),
       "prose: the STANDARD template names the spike, the scope freeze and the review wave, readback before the wave")
 check("The Gemini remediation loop (§2.4) is not a review round: it keeps its own bound (at most 2 loops, then escalate)." in flat
