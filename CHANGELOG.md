@@ -4,6 +4,12 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+### Added
+
+- **A review loop over its cap stops and escalates (efficiency proposal P1).** `scripts/review-budget.py round` already ended a loop at the gate's cap with CARRY_FORWARD or STOP. Every such round, and every review run past the cap, now also escalates: two more stdout lines (`ESCALATE: <question for the operator>`, `OPTIONS: accept_open_items, authorize_extra_round, stop_run`, or only `stop_run` after a STOP) and a pending entry in the new `review_budget.escalations`. The new `authorize` subcommand records the operator's answer when it buys one more round: only for a carried-forward gate, never after a STOP (rule D1), with the operator's words and the question asked kept in `review_budget.authorizations`; one authorization raises that gate's cap by exactly one (`gates.*.extra_rounds`), reopens its carried-forward items, and is a cap hit with action `authorize_extra_round`, which the audit emitter reports as `review_cap_hit`. Decisions, exit codes and caps are unchanged. `report` lists escalations and authorizations.
+  - `tests/test-review-cap-escalation.py` (27 cases): a never-approving reviewer stops at the cap and escalates, a review past the cap escalates again without a new round, a CRITICAL at the cap stops with only `stop_run`, one authorization buys exactly one round, every refusal leaves the state file byte-identical, a round under the cap escalates nothing, and the state validates against the schema. Negative control: the same file against the 0.2.15 script fails 19 of 27.
+  - `schemas/workflow-state.schema.json`: `review_budget.escalations`, `review_budget.authorizations`, `gates.*.extra_rounds`, open-item status `reopened`, cap-hit action `authorize_extra_round`.
+
 ## 0.2.15 — 2026-12-14
 
 ### Fixed

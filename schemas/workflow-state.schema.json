@@ -380,6 +380,11 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "extra_rounds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Extra review rounds the operator authorized for this gate (review-budget.py authorize, one round each). The gate's cap is the configured cap plus this number."
+              },
               "findings": {
                 "type": "array",
                 "description": "Per-finding history of the gate: one entry per (id, normalised severity) reported, whether it was stop-level, the round it was first reported in, and resolved/resolved_round once a later findings file listed its id under \"resolved\". An unresolved stop-level entry counts in every later round of the gate.",
@@ -478,8 +483,10 @@
               "status": {
                 "enum": [
                   "open",
-                  "blocks_run"
-                ]
+                  "blocks_run",
+                  "reopened"
+                ],
+                "description": "open: carried forward into the final report. blocks_run: it stopped the run. reopened: the operator authorized another review round of its gate, which reports it again or resolves it."
               }
             }
           }
@@ -506,7 +513,8 @@
               "action": {
                 "enum": [
                   "carry_forward",
-                  "stop"
+                  "stop",
+                  "authorize_extra_round"
                 ]
               },
               "limit": {
@@ -520,6 +528,108 @@
                   "validator_report"
                 ],
                 "description": "validation_time only: the runner killed the validator at the budget, the runner itself was signalled, or the validator reported its own budget timeout with a non-zero exit."
+              }
+            }
+          }
+        },
+        "escalations": {
+          "type": "array",
+          "description": "P1: every review loop that reached its cap, or ran past it, escalated to the operator: what was decided (CARRY_FORWARD or STOP), the residual findings, the question and the options. status is pending until review-budget.py authorize answers it.",
+          "items": {
+            "type": "object",
+            "required": [
+              "at",
+              "phase",
+              "gate",
+              "trigger",
+              "decision",
+              "question",
+              "options",
+              "status"
+            ],
+            "properties": {
+              "trigger": {
+                "enum": [
+                  "cap_reached",
+                  "over_cap_review"
+                ]
+              },
+              "decision": {
+                "enum": [
+                  "CARRY_FORWARD",
+                  "STOP"
+                ]
+              },
+              "finding_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "question": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "accept_open_items",
+                    "authorize_extra_round",
+                    "stop_run"
+                  ]
+                }
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "answered"
+                ]
+              },
+              "answer": {
+                "enum": [
+                  "authorize_extra_round"
+                ]
+              }
+            }
+          }
+        },
+        "authorizations": {
+          "type": "array",
+          "description": "P1: operator authorizations of one extra review round each (review-budget.py authorize), with the operator's own words and the question asked.",
+          "items": {
+            "type": "object",
+            "required": [
+              "at",
+              "phase",
+              "gate",
+              "decision",
+              "question",
+              "operator_verbatim",
+              "recorded_by",
+              "max_rounds"
+            ],
+            "properties": {
+              "decision": {
+                "enum": [
+                  "authorize_extra_round"
+                ]
+              },
+              "question": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operator_verbatim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "recorded_by": {
+                "enum": [
+                  "orchestrator"
+                ]
+              },
+              "max_rounds": {
+                "type": "integer",
+                "minimum": 1
               }
             }
           }
