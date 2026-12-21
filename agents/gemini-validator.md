@@ -2,7 +2,7 @@
 name: gemini-validator
 description: >
   Independent Gemini-based validation agent that verifies Claude agent outputs against their assigned tasks.
-  Called after every agent dispatch to ensure the agent actually completed what it was supposed to do.
+  Called after every dispatch of an agent that produces file artifacts (reviewer dispatches are on the allowlist in lib/dispatcher-core.md §2.4 and are not validated again) to ensure the agent actually completed what it was supposed to do.
   Returns structured PASS/FAIL verdicts with evidence. Results are recorded in conductor-state.json
   for full accountability audit trail.
 model: sonnet

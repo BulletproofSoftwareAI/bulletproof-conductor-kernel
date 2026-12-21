@@ -162,3 +162,5 @@ jobs:
         run: python3 tests/test-unattended-ask-points.py
       - name: A code gate is satisfied only by a recorded run of the declared checks (W4-9)
         run: python3 tests/test-record-run.py
+      - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
+        run: python3 tests/test-orchestration-rules.py

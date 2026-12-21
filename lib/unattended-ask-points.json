@@ -198,10 +198,18 @@
     {
       "id": "max-retries",
       "file": "lib/dispatcher-core.md",
-      "anchor": "**MAX 2 RETRIES** — Then escalate to operator.",
-      "asks": "A decision after two retries.",
+      "anchor": "**BOUNDED LOOPS**",
+      "asks": "A decision after two retries of a failed dispatch or a Gemini remediation loop.",
       "unattended": "default",
       "behaviour": "Move the task to failed_tasks with its history (the retry policy's dead-letter path), continue independent work and report it."
+    },
+    {
+      "id": "review-budget-escalation",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**Escalation (P1).**",
+      "asks": "The operator's answer to a review-budget escalation (accept the open items, authorize one more round, or stop).",
+      "unattended": "default",
+      "behaviour": "Ask nobody: the review-budget decision line stands (CARRY_FORWARD continues with the findings as open items unless a phase exit needs the reviewer's passing verdict, where the run ends; STOP ends the run), and review-budget.py answer refuses."
     },
     {
       "id": "recovery-unclassifiable",
@@ -305,7 +313,39 @@
       "anchor": "# escalated to the operator (review_budget.escalations); an operator answer",
       "asks": "A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop).",
       "unattended": "default",
-      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items, STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
+      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
+    },
+    {
+      "id": "scope-freeze-classification",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**Freeze classification.**",
+      "asks": "Whether a CRITICAL or HIGH finding found after the scope freeze is new scope.",
+      "unattended": "default",
+      "behaviour": "Ask nobody: the finding is admitted and handled in this run; a finding below HIGH that is new scope becomes a follow-up."
+    },
+    {
+      "id": "spike-approval",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "anything remote or risky needs explicit operator approval",
+      "asks": "Approval for a spike probe that is remote or risky.",
+      "unattended": "default",
+      "behaviour": "The probe is not run: the spike evidence records it as not run with its reason, and the assumption stays unverified."
+    },
+    {
+      "id": "review-backlog-acceptance",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "an acceptance where the operator decides",
+      "asks": "The operator's acceptance of a review-backlog item instead of a fix.",
+      "unattended": "default",
+      "behaviour": "No acceptance (review-budget.py backlog close refuses it): the item is fixed in the one batch; an item still open after it is an open item in the final report and the exit proceeds."
+    },
+    {
+      "id": "budget-verdict-exit",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**A budget decision is not a gate verdict.**",
+      "asks": "Whether to accept open items as a gate's verdict when a phase exit needs the reviewer's passing verdict and the review loop ended without it.",
+      "unattended": "default",
+      "behaviour": "Ask nobody: the exit stays blocked and the run ends at that exit with the open items in its report."
     }
   ]
 }

@@ -1095,8 +1095,78 @@
     },
     "phase_history": {
       "type": "array",
-      "description": "Legacy v1.0 field — full phase progression history. REQ-CDV-002.",
-      "items": { "type": "object" }
+      "description": "Phase timeline (P8, lib/dispatcher-core.md §4): one entry per phase entered, started_at written on entry and completed_at in the write that leaves it. Also the legacy v1.0 progression history (REQ-CDV-002), whose entries may carry other fields.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "phase": { "type": ["number", "string"] },
+          "name": { "type": "string" },
+          "started_at": { "type": "string", "format": "date-time" },
+          "completed_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      }
+    },
+    "spike": {
+      "type": "object",
+      "description": "Spike before architecture (P4, lib/dispatcher-core.md §2.7): a time-boxed, read-only live probe of the design's risky assumptions. STANDARD and MAJOR record completed with the evidence file; TRIVIAL and MINOR may record skipped.",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["completed", "skipped"] },
+        "evidence_path": { "type": "string", "minLength": 1, "description": "Relative path of the redacted, secret-scanned evidence file." },
+        "completed_at": { "type": "string", "format": "date-time" }
+      },
+      "if": { "properties": { "status": { "const": "completed" } } },
+      "then": { "required": ["evidence_path", "completed_at"] }
+    },
+    "scope_freeze": {
+      "type": "object",
+      "description": "Scope freeze at the Phase-1 exit (P3, lib/dispatcher-core.md §2.8). After it, new scope becomes a follow-up; a CRITICAL or HIGH security finding is admitted.",
+      "required": ["status", "frozen_at"],
+      "properties": {
+        "status": { "const": "frozen" },
+        "frozen_at": { "type": "string", "format": "date-time" },
+        "frozen_requirement_count": { "type": "integer", "minimum": 0 },
+        "admitted_after_freeze": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "severity"],
+            "properties": {
+              "id": { "type": "string" },
+              "finding_ref": { "type": "string" },
+              "severity": { "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] },
+              "category": { "type": "string" }
+            }
+          }
+        },
+        "follow_ups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "origin_finding_id": { "type": "string" },
+              "origin_severity": { "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] },
+              "origin_category": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "review_waves": {
+      "type": "array",
+      "description": "Review waves (P5, lib/dispatcher-core.md §2.6): reviews dispatched in parallel on one revision; every review in a wave records the same revision commit.",
+      "items": {
+        "type": "object",
+        "required": ["wave_id", "revision_sha", "gates"],
+        "properties": {
+          "wave_id": { "type": "string" },
+          "revision_sha": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+          "gates": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "started_at": { "type": "string", "format": "date-time" }
+        }
+      }
     },
     "project_root": {
       "type": "string",

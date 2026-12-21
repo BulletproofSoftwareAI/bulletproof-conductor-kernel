@@ -502,6 +502,12 @@ IF mode == "advisory":
    - [ ] All data sources specified?
    - [ ] All acceptance criteria from BRD included?
 
+   Interface level (lib/dispatcher-core.md §2.9): judge the architecture by its contracts, data
+   shapes, module boundaries and acceptance criteria, not by implementation detail it leaves to
+   the implementer. Missing code-level design is not a finding; a missing interface is.
+   - [ ] Has a "Security and failure modes" section naming, for each new field or input, its
+         writer, reader, type, behaviour when absent or malformed, and the trust boundary it crosses?
+
 4. **Orphan Detection**
 
    ```bash
