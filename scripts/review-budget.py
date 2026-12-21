@@ -17,9 +17,10 @@ Subcommands
           source, security. An empty list means the reviewer found nothing blocking.
           Review backlog (P2): a finding whose severity is in backlog_severities (default
           MEDIUM, LOW, INFO) and that is not stop-level goes to review_budget.backlog instead:
-          it is not a blocking finding of the round (no REVISE, no round spent), and a
+          it is not a blocking finding of the round (no REVISE; the round still counts), and a
           "BACKLOG: BL-n, ..." line follows REASON. The same id and severity still open at the
-          gate is the same item. An item the operator reopened stays with the round.
+          gate is the same item. A finding the gate still tracks (reopened, carried, or
+          unresolved from an earlier round) stays with the round.
           Severity: the key is matched case-insensitively ("Severity", "SEVERITY"); the value is
           stripped of whitespace (newlines included) and case-folded, and the aliases CRIT, MED
           and INFORMATIONAL are accepted. A missing or unrecognised severity counts as CRITICAL
@@ -613,7 +614,8 @@ def check_budget_block(state, state_path):
                              f"round {max(counted)} its history records")
         for h in g.get("history", []):
             named = h.get("backlogged") if isinstance(h, dict) else None
-            if named is not None and (not isinstance(named, list) or any(x not in backlog_ids for x in named)):
+            if named is not None and (not isinstance(named, list)
+                                      or any(not isinstance(x, str) or x not in backlog_ids for x in named)):
                 # A round that backlogged a finding proves the item exists: a state that lost it
                 # would let backlog check say CLEAR for a finding nobody fixed.
                 raise UsageError(f"{where}.gates[{name!r}].history names backlog item(s) {named!r} "
@@ -1000,7 +1002,14 @@ def add_to_backlog(rb, a, round_no, findings):
 def cmd_backlog(a):
     """P2: list, close or check the review backlog."""
     if a.action in ("list", "check"):
-        state = load_state(a.state)
+        # Read under the writer lock, so a round recording its first backlog item is never missed
+        # (a read-only directory, where no round can write either, reads without it).
+        fd, _ = try_lock(a.state)
+        try:
+            state = load_state(a.state)
+        finally:
+            if fd is not None:
+                os.close(fd)
         check_budget_block(state, a.state)
         rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
         items = rb.get("backlog") or []
@@ -1132,7 +1141,7 @@ def cmd_round(a):
         # operator reopened, or any unresolved finding of an earlier round, at whatever severity)
         # stays with the round: re-reporting it at a lower severity never moves it to the backlog.
         tracked = {_key_of(i) for i in rb["open_items"]
-                   if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") == "reopened"}
+                   if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") in ("open", "reopened", "blocks_run")}
         tracked |= {_key_of(e) for e in gate.get("findings", []) if not e.get("resolved")}
         to_backlog = [f for f in findings if f["severity"] in cfg["backlog_severities"]
                       and not stops_run(f, cfg, a.reviewer) and f[DIGEST_FIELD] not in tracked]
@@ -1825,8 +1834,8 @@ def cmd_report(a):
         print(f"\nReview backlog (MEDIUM/LOW/INFO): {len(backlog)} item(s), {len(still_open)} open")
         for b in backlog:
             if isinstance(b, dict):
-                print(f"- {b.get('id')} {b.get('status')} {b.get('severity')} phase {b.get('phase')} gate "
-                      f"{b.get('gate')}: {str(b.get('title') or b.get('finding_id'))[:200]}")
+                print(_one_line(f"- {b.get('id')} {b.get('status')} {b.get('severity')} phase {b.get('phase')} "
+                                f"gate {b.get('gate')}: {str(b.get('title') or b.get('finding_id'))[:200]}"))
     print()
     print(f"Cap hits recorded: {len(hits)}")
     for h in hits:

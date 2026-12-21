@@ -20,7 +20,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   - Configuration: `review_budget.backlog_severities` (default `[MEDIUM, LOW, INFO]`) and `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES` (a comma list, or `none` for the earlier behaviour, every finding re-dispatched). CRITICAL and HIGH are refused; a stop-level finding (CRITICAL, or security-critical by `security_stop_severities`) is never backlogged, and neither is a finding the gate still tracks (an item the operator reopened, or an unresolved finding of an earlier round, whatever severity it is re-reported at).
   - **Behaviour change:** with the default, a round whose only findings are MEDIUM, LOW or INFO now PASSes where 0.2.15 said REVISE. `tests/test-review-budget.py` pins `none` so it keeps covering the round mechanics for every severity.
   - Schema: `review_budget.backlog` (a fixed item carries its evidence, an accepted one the operator's words). `report` lists the backlog.
-  - `tests/test-review-backlog.py` (30 checks, new CI step). Negative control: the 0.2.15 script fails 25 and the P1-only script 24.
+  - `tests/test-review-backlog.py` (32 checks, new CI step). Negative control: the 0.2.15 script fails 26 and the P1-only script 25.
   - **New state refusals (exit 2):** a CRITICAL or HIGH backlog item, a closed item without `closed_at` or without text evidence or operator words, an item without `finding_id` or `id_digest`, and a round history that names a backlog item the state no longer holds. Backlog ids are allocated past the highest one, so a gap never makes a duplicate; `backlog close` reads no configuration.
 
 ## 0.2.15 — 2026-12-14

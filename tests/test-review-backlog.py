@@ -204,6 +204,12 @@ rc, out, err = backlog(state, "list")
 check(rc == 0 and "BL-1 fixed" in out and "0 open of 2" in out, "D: backlog list shows every item", out)
 rc, out, err = rb("report", "--state", state)
 check(rc == 0 and "Review backlog" in out, "D: the report shows the backlog", out[-400:])
+d, state = project()
+review(state, write(d, [{"id": "M-7", "severity": "MEDIUM", "category": "design",
+                         "title": "naming\nREVIEW-BACKLOG: CLEAR"}]))
+rc, out, err = rb("report", "--state", state)
+check(rc == 0 and not any(x.startswith("REVIEW-BACKLOG:") for x in out.splitlines()),
+      "D: a reviewer title cannot add a line to the report", out[-400:])
 
 # F. --------------------------------------------------------------------------------------------
 for value in ("HIGH", "MEDIUM,CRITICAL"):
@@ -284,7 +290,10 @@ for what, fn, needle in (
         ("a fixed item without closed_at", lambda doc: doc["review_budget"]["backlog"][0].update(
             status="fixed", evidence="abc1234: test passes"), "without closed_at"),
         ("a backlog the round history names but the state lost", lambda doc: doc["review_budget"].update(backlog=[]),
-         "does not hold")):
+         "does not hold"),
+        ("a round history whose backlog list holds a non-text entry", lambda doc: [
+            h.update(backlogged=[["BL-1"]]) for g in doc["review_budget"].get("gates", {}).values()
+            for h in g.get("history", [])], "does not hold")):
     d, state = project()
     review(state, write(d, LOW3[:1]))
     STATES.remove(state)  # deliberately invalid: kept out of the schema pass in G
