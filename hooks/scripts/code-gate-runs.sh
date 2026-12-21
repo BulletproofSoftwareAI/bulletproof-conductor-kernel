@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse (--pre) and PostToolUse (Write|Edit) launcher for the code-gate check (W4-9): a code gate set to a
+# PreToolUse (--pre) and PostToolUse (Write|Edit|MultiEdit) launcher for the code-gate check (W4-9): a code gate set to a
 # satisfying status in conductor-state.json / workflow-state.json must be backed by a
 # recorded run of the project's declared checks. The logic is scripts/record-run.py hook;
 # see docs/RECORDED-RUNS.md.

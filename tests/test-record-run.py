@@ -315,7 +315,7 @@ def test_review_round_1():
         git(p, "add", "-A")
         git(p, "commit", "-q", "-m", "same content")
         check("the same content committed has the same fingerprint", rr.code_fingerprint(p)["fingerprint"] == before)
-        os.chmod(p / "src" / "new.py", 0o755)
+        os.chmod(p / "src" / "new.py", 0o700)
         check("an executable bit changes the fingerprint", rr.code_fingerprint(p)["fingerprint"] != before)
     with tempfile.TemporaryDirectory() as tmp:  # a timeout ends with a grandchild holding the pipes
         p = project(tmp)
@@ -492,7 +492,7 @@ def test_review_round_4():
         marker = Path(tmp) / "ran"
         hookscript = Path(tmp) / "fsmon.sh"
         hookscript.write_text(f"#!/bin/sh\ntouch {marker}\n")
-        os.chmod(hookscript, 0o755)
+        os.chmod(hookscript, 0o700)
         git(p, "config", "core.fsmonitor", str(hookscript))
         rr.code_fingerprint(p)
         check("fingerprinting never runs a configured core.fsmonitor", not marker.exists())
@@ -556,6 +556,33 @@ def test_review_round_6():
         check("record with no declared checks exits 2", rc == 2 and "declares no checks" in err, err)
 
 
+def test_review_round_7():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        new = json.dumps({"project_name": "fixture", "tier": "STANDARD", "initiated_at": "x",
+                          "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "Conductor-State.json"), "content": new})
+        check("a state file named in other letter case is judged", '"deny"' in out, out)
+        newline = json.dumps({"project_name": "fixture", "tier": "STANDARD", "initiated_at": "x",
+                              "verification_status": {"post_implementation": "pass\n"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": newline})
+        check("a status of 'pass' with a trailing newline is judged as pass", '"deny"' in out, out)
+        fixture = p / "tests" / "fixtures" / "example" / ".conductor" / "runs" / "sample.json"
+        rc, out, _ = pre_hook(p, {"file_path": str(fixture), "content": "{}"})
+        check("a runs-like path in a test fixture that declares no checks is not denied", out.strip() == "", out)
+    with tempfile.TemporaryDirectory() as tmp:  # a change to no identity clears an older acceptance too
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"}, initiated_at="A")
+        hook(p)
+        write_state(p, {}, initiated_at=None)
+        hook(p)
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return 0\n")
+        write_state(p, {"post_implementation": "pass"}, initiated_at="A")
+        rc, out, _ = hook(p)
+        check("an older workflow's acceptance is cleared by a write with no identity", rc == 2, f"rc={rc} {out}")
+
+
 def test_exec_hook():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
@@ -583,7 +610,7 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

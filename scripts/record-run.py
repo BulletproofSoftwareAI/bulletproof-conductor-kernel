@@ -222,9 +222,12 @@ def _worktree_entry(full: Path, algo: str) -> str | None:
     if not full.is_file():
         return None
     mode = "100755" if os.access(full, os.X_OK) else "100644"
-    size = full.stat().st_size
-    with open(full, "rb") as fh:
-        return f"{mode} {_blob_id(size, iter(lambda: fh.read(1 << 20), b''), algo)}"
+    try:
+        size = full.stat().st_size
+        with open(full, "rb") as fh:
+            return f"{mode} {_blob_id(size, iter(lambda: fh.read(1 << 20), b''), algo)}"
+    except OSError as exc:  # an unreadable file is a refusal, never a crash
+        raise RunError(f"cannot read {full.name} to fingerprint the code: {exc.strerror or exc}") from None
 
 
 def code_fingerprint(project: Path) -> dict[str, Any]:
@@ -290,7 +293,7 @@ def _atomic_write(path: Path, raw: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, 0o600)  # evidence for the project's owner; a dossier copies it to share it
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -543,6 +546,7 @@ def cmd_exec(args: argparse.Namespace) -> int:
 
 
 def _satisfying(status: Any, advisory: bool) -> bool:
+    status = status.rstrip("\n") if isinstance(status, str) else status  # as `$(jq -r ...)` reads it
     return status in ("pass", "advisory_pass_with_findings") or (advisory and status == "skipped")
 
 
@@ -625,9 +629,16 @@ def _hook(args: argparse.Namespace) -> int:
         return note(f"CODE GATES NOT CHECKED (W4-9): {exc}")
     runs_parts = tuple(x.casefold() for x in Path(gates_cfg["runs_dir"]).parts)
     n = len(runs_parts)
-    forms = {tuple(x.casefold() for x in Path(os.path.abspath(file_path)).parts),  # as named, and as resolved
-             tuple(x.casefold() for x in Path(file_path).resolve().parts)}  # (case-insensitive file systems)
-    if any(w[i:i + n] == runs_parts for w in forms for i in range(len(w) - n)):
+    guarded = False  # a project's evidence folder: one beside the project's checks.json or holding gate-status.json
+    for parts in (Path(os.path.abspath(file_path)).parts, Path(file_path).resolve().parts):  # as named and resolved
+        low = tuple(x.casefold() for x in parts)  # case-insensitive file systems
+        for i in range(1, len(low) - n):
+            if low[i:i + n] == runs_parts:
+                base = Path(*parts[:i])
+                if (base / gates_cfg["checks_file"]).exists() or \
+                        (base / gates_cfg["runs_dir"] / "gate-status.json").exists():
+                    guarded = True
+    if guarded:
         # a recorded run or the gate bookkeeping written by a tool, not by record-run.py: set it aside so it
         # cannot back a gate (the gate is judged again against what record-run.py writes)
         target = Path(file_path)
@@ -644,9 +655,13 @@ def _hook(args: argparse.Namespace) -> int:
                       f"written by scripts/record-run.py only; the written file was moved to {aside.name} and does "
                       f"not count. Record a run with `scripts/record-run.py record`.")
     real = Path(file_path).resolve()  # a link is judged as the file it points to, in that file's project
-    if os.path.basename(file_path) not in STATE_FILES and real.name not in STATE_FILES:
+    canon = {n.casefold(): n for n in STATE_FILES}  # case-insensitive file systems: one file, two spellings
+    named = canon.get(os.path.basename(file_path).casefold())
+    target = canon.get(real.name.casefold())
+    if named is None and target is None:
         return 0
-    state_path = real if real.name in STATE_FILES else Path(os.path.abspath(file_path))
+    state_path = real if target is not None else Path(os.path.abspath(file_path))
+    state_name = target or named
     gates = gates_cfg
     if pre:
         text = _after_edit(state_path, ti, tool if isinstance(tool, str) else "")
@@ -682,20 +697,22 @@ def _hook(args: argparse.Namespace) -> int:
         return 0
     project = state_path.parent
     seen_path = project / gates["runs_dir"] / "gate-status.json"
+    rel_parts = Path(gates["runs_dir"]).parts
+    linked = any(project.joinpath(*rel_parts[:i + 1]).is_symlink() for i in range(len(rel_parts)))
     try:
-        seen = json.loads(seen_path.read_text(encoding="utf-8"))
+        seen = {} if linked else json.loads(seen_path.read_text(encoding="utf-8"))
         seen = seen if isinstance(seen, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         seen = {}
     # one workflow's bookkeeping never vouches for another's: keyed by the state file and the workflow's identity
     ident = next((v for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
                   for v in [state.get(k)] if isinstance(v, str) and v), "")
-    key = state_path.name + (f"#{ident}" if ident else "")
+    key = state_name + (f"#{ident}" if ident else "")
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
     # a write cannot relax the tier this hook already saw for the workflow
     tier = _tier_of(state)
-    pin_key = f"_tier:{state_path.name}"  # per state file: a write that renames the workflow keeps the pin
+    pin_key = f"_tier:{state_name}"  # per state file: a write that renames the workflow keeps the pin
     if tier in ADVISORY_TIERS and seen.get(pin_key) in BLOCKING_TIERS:
         tier = seen[pin_key]
     advisory = tier in ADVISORY_TIERS
@@ -734,15 +751,15 @@ def _hook(args: argparse.Namespace) -> int:
             refusals.append(f"{gate} is set to {status}, but {'; '.join(reasons)}")
     if pre or not ident:  # the write may never land / no workflow to tie it to: store no acceptance
         new_seen = {k: v for k, v in seen_here.items() if k in new_seen}
-    if (new_seen != seen_here or pin_changed) and checks is not None:  # no bookkeeping before a project opts in
-        if not pre:  # one workflow at a time per state file: an older identity's acceptance never comes back
-            for k in [k for k in seen if k.startswith(state_path.name + "#") and k != key]:
-                del seen[k]
+    stale = [] if pre else [k for k in seen if k.startswith(state_name + "#") and k != key]
+    for k in stale:  # one workflow at a time per state file: an older identity's acceptance never comes back
+        del seen[k]
+    if (new_seen != seen_here or pin_changed or stale) and checks is not None and not linked:
         seen[key] = new_seen
         try:
             ensure_runs_dir(seen_path.parent)
             _atomic_write(seen_path, (json.dumps(seen, indent=2, sort_keys=True) + "\n").encode())
-        except OSError:
+        except (OSError, RunError):
             try:  # stale bookkeeping must not vouch for a later write: without it every gate is judged again
                 seen_path.unlink()
             except OSError:
