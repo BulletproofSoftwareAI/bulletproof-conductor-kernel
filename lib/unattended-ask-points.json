@@ -298,6 +298,14 @@
       "asks": "A decision after self-healing is exhausted.",
       "unattended": "default",
       "behaviour": "Move the task to failed_tasks with full context, continue independent work and report it."
+    },
+    {
+      "id": "review-cap-escalation",
+      "file": "lib/budget-defaults.yaml",
+      "anchor": "# escalated to the operator (review_budget.escalations); an operator answer",
+      "asks": "A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop).",
+      "unattended": "default",
+      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items, STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
     }
   ]
 }
