@@ -606,6 +606,26 @@ def test_review_round_8():
         check("gate bookkeeping written before opt-in in a conductor project is denied", '"deny"' in out, out)
 
 
+def test_review_round_9():
+    with tempfile.TemporaryDirectory() as tmp:  # a restored state file: pending on disk, pass in the old bookkeeping
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"}, initiated_at="A")
+        hook(p)
+        write_state(p, {"post_implementation": "pending"}, initiated_at="A")  # as a restore leaves it, no hook
+        (p / ".conductor" / "runs" / "test.json").unlink()
+        new = json.dumps({"project_name": "fixture", "tier": "STANDARD", "initiated_at": "A",
+                          "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": new})
+        check("a gate pending on disk and pass in old bookkeeping is judged again", '"deny"' in out, out)
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        fals = json.dumps({"project_name": "fixture", "tier": False, "governance": {"conductor_tier": "MINOR"},
+                           "initiated_at": "B", "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": fals})
+        check("tier false falls back to governance.conductor_tier, as jq's // does", '"deny"' not in out, out)
+
+
 def test_exec_hook():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
@@ -633,7 +653,7 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_review_round_8, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_review_round_8, test_review_round_9, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

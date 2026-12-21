@@ -79,6 +79,7 @@ Like the kernel's other state hook, the hook passes a write it cannot judge (no 
 - **What git does not see.** Ignored files (`.env`, a virtualenv) are outside the fingerprint by design; a nested repository or submodule counts by its checked-out commit, not its uncommitted changes. A project in a subfolder of a repository (a monorepo) is fingerprinted by its own folder: a change to a shared file outside it does not make its runs stale.
 - **The first write.** A workflow whose very first state write the hook sees declares an advisory tier is taken at its word.
 - **Symlinks.** A tracked symlink counts by its target's name, as git stores it: a change to a file it points to outside the repository does not make a run stale.
+- **Git filters and linked state files.** The fingerprint is git's view of the files, so a configured clean filter runs and decides what counts as content. A state file that is a symlink is judged in the project of the file it points to.
 - **Hard links and concurrent hooks.** A hard link to the state file under another name is not a state file; two state-file writes whose hooks overlap can race on `gate-status.json`.
 - **Writes the hooks do not see.** A shell command or another tool that writes the state file or `.conductor/runs/` fires neither hook (below).
 

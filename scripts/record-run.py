@@ -264,7 +264,8 @@ def code_fingerprint(project: Path) -> dict[str, Any]:
                 mode, _kind, oid = meta.decode().split(" ")
                 tree[rel] = f"{mode} {oid}"
     # status lists paths relative to the repository's top
-    status = _git(project, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", ".")
+    status = _git(project, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
+                  "--ignore-submodules=none", "--", ".")
     for item in [e for e in status.split(b"\0") if e]:
         path = item[3:].decode("utf-8", "surrogateescape")
         if prefix and not path.startswith(prefix):
@@ -601,7 +602,7 @@ def _after_edit(path: Path, ti: dict[str, Any], tool: str) -> str | None:
 def _tier_of(state: dict[str, Any]) -> str:
     """As post-state-write.sh reads it: `tier`, else governance.conductor_tier; unknown or absent is MAJOR."""
     tier = state.get("tier")
-    if tier is None and isinstance(state.get("governance"), dict):
+    if tier in (None, False) and isinstance(state.get("governance"), dict):  # jq's `//` skips null and false
         tier = state["governance"].get("conductor_tier")
     tier = _as_shell_reads(tier)
     return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else "MAJOR"
@@ -670,7 +671,16 @@ def _hook(args: argparse.Namespace) -> int:
     state_path = real if target is not None else Path(os.path.abspath(file_path))
     state_name = target or named
     gates = gates_cfg
+    before_vs: dict[str, Any] = {}
     if pre:
+        try:
+            raw_before = state_path.read_text(encoding="utf-8") if state_path.is_file() else ""
+            before = json.loads(raw_before[1:] if raw_before.startswith("\ufeff") else raw_before) if raw_before \
+                else {}
+            vsb = before.get("verification_status") if isinstance(before, dict) else None
+            before_vs = vsb if isinstance(vsb, dict) else {}
+        except (OSError, ValueError, RecursionError):
+            before_vs = {}
         text = _after_edit(state_path, ti, tool if isinstance(tool, str) else "")
         if text is None:
             try:
@@ -738,7 +748,7 @@ def _hook(args: argparse.Namespace) -> int:
         if not _satisfying(status, advisory):
             new_seen[gate] = status
             continue
-        if seen_here.get(gate) == status:
+        if seen_here.get(gate) == status and (not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status)):
             continue  # judged when it was set; a later state write does not re-judge it
         if checks is None:
             notes.append(f"{gate} is {status} but the project declares no checks ({gates['checks_file']}), so no "
