@@ -102,7 +102,7 @@ jobs:
         run: tests/test-agy-print.sh
       - name: Review rounds are capped and external validations are time-boxed
         run: python3 tests/test-review-budget.py
-      - name: A review loop over its cap stops and escalates; only an operator authorization buys one more round
+      - name: A review loop over its cap stops and escalates; a recorded operator answer buys at most one more round
         run: python3 tests/test-review-cap-escalation.py
       - name: Skill-promote numbered headings
         run: tests/test-skill-promote-headings.sh
