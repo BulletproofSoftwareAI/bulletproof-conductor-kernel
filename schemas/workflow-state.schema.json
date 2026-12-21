@@ -380,6 +380,11 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "extra_rounds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Extra review rounds the operator authorized for this gate (review-budget.py answer --decision authorize_extra_round, one round each); must equal the gate's entries in review_budget.authorizations. An authorized gate's cap is the latest authorization's max_rounds."
+              },
               "findings": {
                 "type": "array",
                 "description": "Per-finding history of the gate: one entry per (id, normalised severity) reported, whether it was stop-level, the round it was first reported in, and resolved/resolved_round once a later findings file listed its id under \"resolved\". An unresolved stop-level entry counts in every later round of the gate.",
@@ -478,8 +483,11 @@
               "status": {
                 "enum": [
                   "open",
-                  "blocks_run"
-                ]
+                  "blocks_run",
+                  "reopened",
+                  "resolved"
+                ],
+                "description": "open: carried forward into the final report. blocks_run: it stopped the run. reopened: the operator authorized another review round of its gate (review-budget.py answer); that round lists it under \"resolved\" (status resolved) or it is open again."
               }
             }
           }
@@ -506,7 +514,9 @@
               "action": {
                 "enum": [
                   "carry_forward",
-                  "stop"
+                  "stop",
+                  "authorize_extra_round",
+                  "accept_open_items"
                 ]
               },
               "limit": {
@@ -520,6 +530,226 @@
                   "validator_report"
                 ],
                 "description": "validation_time only: the runner killed the validator at the budget, the runner itself was signalled, or the validator reported its own budget timeout with a non-zero exit."
+              }
+            }
+          }
+        },
+        "escalations": {
+          "type": "array",
+          "description": "P1: every review loop that reached its cap, or was reviewed again past it, escalated to the operator: what was decided (CARRY_FORWARD or STOP), the residual findings, the question and the options. pending until review-budget.py answer records the operator's answer (once); superseded when a newer escalation of the same gate is recorded.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "at",
+              "phase",
+              "gate",
+              "trigger",
+              "decision",
+              "question",
+              "rounds_used",
+              "options",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^ESC-[1-9][0-9]*$"
+              },
+              "at": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "string"
+              },
+              "reviewer": {
+                "type": "string"
+              },
+              "trigger": {
+                "enum": [
+                  "cap_reached",
+                  "over_cap_review"
+                ]
+              },
+              "decision": {
+                "enum": [
+                  "CARRY_FORWARD",
+                  "STOP"
+                ]
+              },
+              "rounds_used": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_rounds": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "finding_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "question": {
+                "type": "string",
+                "minLength": 1
+              },
+              "options": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "accept_open_items",
+                    "authorize_extra_round",
+                    "stop_run"
+                  ]
+                }
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "answered",
+                  "superseded"
+                ]
+              },
+              "answer": {
+                "enum": [
+                  "accept_open_items",
+                  "authorize_extra_round",
+                  "stop_run"
+                ]
+              },
+              "answered_at": {
+                "type": "string"
+              },
+              "operator_verbatim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "question_asked": {
+                "type": "string",
+                "minLength": 1
+              },
+              "recorded_by": {
+                "enum": [
+                  "orchestrator"
+                ]
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "decision": {
+                      "const": "STOP"
+                    }
+                  },
+                  "required": [
+                    "decision"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "options": {
+                      "const": [
+                        "stop_run"
+                      ]
+                    },
+                    "answer": {
+                      "const": "stop_run"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "status": {
+                      "const": "answered"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "answer",
+                    "answered_at",
+                    "operator_verbatim",
+                    "question_asked"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "authorizations": {
+          "type": "array",
+          "description": "P1: operator authorizations of exactly one extra review round each (review-budget.py answer --decision authorize_extra_round), with the operator's words and the question asked. max_rounds, the gate's new cap, is always rounds_used + 1; gates.*.extra_rounds must equal the number of entries for that gate.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "at",
+              "escalation",
+              "phase",
+              "gate",
+              "decision",
+              "question",
+              "operator_verbatim",
+              "recorded_by",
+              "rounds_used",
+              "max_rounds"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^AUTH-[1-9][0-9]*$"
+              },
+              "at": {
+                "type": "string"
+              },
+              "escalation": {
+                "type": "string",
+                "pattern": "^ESC-[1-9][0-9]*$"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "string"
+              },
+              "decision": {
+                "enum": [
+                  "authorize_extra_round"
+                ]
+              },
+              "question": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operator_verbatim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "recorded_by": {
+                "enum": [
+                  "orchestrator"
+                ]
+              },
+              "rounds_used": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_rounds": {
+                "type": "integer",
+                "minimum": 1
               }
             }
           }

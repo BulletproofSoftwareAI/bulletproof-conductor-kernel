@@ -53,6 +53,18 @@ Subcommands
                                               finding, or a security-critical one (or the run was
                                               already stopped): the run stops, reason given
           Rule D1: at the round cap, ANY open CRITICAL finding stops the run.
+          Escalation (P1): a round that ends in CARRY_FORWARD or STOP at the cap, and every
+          later review of a carried-forward gate, stops the loop and is escalated: three more
+          stdout lines,
+            ESCALATE: <the question for the operator>
+            OPTIONS: accept_open_items, authorize_extra_round, stop_run   (STOP: stop_run;
+                     without authorize_extra_round once the gate's extra rounds are used up)
+            ESCALATION-ID: ESC-<n>
+          and an entry in review_budget.escalations, "pending" until answered (a newer
+          escalation of the same gate supersedes it). The caller asks the operator and records
+          the answer with `answer`; an unattended run applies the decision line as it is.
+          Control characters in REASON and ESCALATE text are shown as "?", so a finding id
+          cannot forge a protocol line.
           A gate that has reached its cap never returns REVISE again. A later review of a
           carried-forward gate still has its findings read: new ones become open items (another
           cap hit), and a new stop-level one stops the run.
@@ -84,7 +96,30 @@ Subcommands
           the budget below any limit the caller puts on the runner (Claude Code's Bash tool stops
           a foreground command after at most 600 s; the 300 s default fits inside it).
 
-  report  Print the open items, cap hits and stop reason for the final report.
+  answer  Record the operator's answer to one pending escalation, exactly once (P1).
+            review-budget.py answer --state conductor-state.json --escalation ESC-3 \\
+                --decision authorize_extra_round --operator-verbatim "<the operator's words>" \\
+                --question "<the question asked>"
+          --decision is one of the escalation's OPTIONS:
+            accept_open_items      the findings stay open items; the phase continues.
+            authorize_extra_round  only for a carried-forward gate: exactly one more review
+                                   round (the gate's cap becomes its rounds used + 1, whatever
+                                   the configuration says later), its carried-forward findings
+                                   are reopened for that round (resolved only when the round
+                                   lists them under "resolved", open items again otherwise).
+                                   At most review_budget.max_authorized_extra_rounds per gate.
+            stop_run               the run stops (review_budget.stopped), as a STOP at the cap.
+          A STOP escalation offers only stop_run: a stopped run is never reopened (rule D1).
+          Only the latest pending escalation of a gate can be answered, once; an unattended run
+          (state run_mode.mode "unattended", or CONDUCTOR_UNATTENDED=1) records no answer.
+          Every answer except an acknowledged STOP is a cap hit (action accept_open_items,
+          authorize_extra_round or stop), so the audit emitter reports it. The state file cannot
+          authenticate the operator: the answer is an audited record with the operator's own
+          words, not proof of who gave them. Prints REVIEW-BUDGET: ANSWERED and exits 0; any
+          refusal is exit 2 and records nothing.
+
+  report  Print the open items, escalations, authorizations, cap hits and stop reason for the
+          final report.
             review-budget.py report --state conductor-state.json [--format md|json]
 
   config  Print the effective caps and where each value came from.
@@ -97,12 +132,13 @@ CONDUCTOR_* setting - override them):
   CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>  the same for one phase; "." in the phase becomes "_"
                                         (CONDUCTOR_REVIEW_MAX_ROUNDS_P3, ..._P2_5)
   CONDUCTOR_VALIDATION_BUDGET_SECONDS   wall-clock budget of one external validation (1-3600)
+  (file only) max_authorized_extra_rounds  extra rounds the operator may authorize per gate (0-5)
 
 Precedence for a phase: per-phase env, then global env, then the per-phase file value, then the
 file's global value. An invalid value is an error (exit 2), never silently replaced by a default.
 
 Audit trail: every decision lands in conductor-state.json under "review_budget" (gates, open_items,
-cap_hits, stopped). Every cap hit is appended to review_budget.cap_hits, which the kernel's
+cap_hits, escalations, authorizations, stopped). Every cap hit is appended to review_budget.cap_hits, which the kernel's
 audit_emitter.py turns into review_cap_hit / review_cap_stop events; the emitter is run right
 after each write so an enabled audit sink receives the event at once.
 
@@ -119,6 +155,11 @@ Exit status contract (what the conductor acts on):
              than STOP could not be written. Nothing is recorded and no decision line is
              printed; the conductor must not proceed as if the gate passed. A corrupt block is never repaired or reset (a
              reset would give a capped gate fresh rounds).
+  answer  0 ANSWERED, recorded; 2 refused (usage or state error, an unknown, answered or
+             superseded escalation, an option it does not offer, any answer but stop_run on a
+             stopped run, a gate that is
+             not carried forward or out of extra rounds, empty operator text, an unattended run)
+             or not written: nothing recorded.
   run     the validator's own exit status (0: it answered), except:
           124 a budget hit, and only that: the runner killed the validator at the budget, the
               runner itself was signalled, or the validator reported its own budget timeout
@@ -169,14 +210,18 @@ BUILTIN = {
                             "secrets", "injection", "supply-chain", "privacy"],
     "security_sources": ["ciso", "security", "pentest", "pentest-coordinator", "llm-security",
                          "supply-chain-security", "secrets-lifecycle"],
+    "max_authorized_extra_rounds": 1,
 }
 
 ROUNDS_RANGE = (1, 20)
+EXTRA_ROUNDS_RANGE = (0, 5)
 BUDGET_RANGE = (1, 3600)
 KILL_GRACE_SECONDS = 3
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 SEVERITY_ALIASES = {"crit": "CRITICAL", "med": "MEDIUM", "informational": "INFO"}
 GATE_STATUSES = ("open", "passed", "carried_forward", "stopped")
+ESCALATION_STATUSES = ("pending", "answered", "superseded")
+ANSWERS = ("accept_open_items", "authorize_extra_round", "stop_run")
 RUN_ID_VAR = "REVIEW_BUDGET_RUN_ID"
 ID_MAX = 120
 # The state field holding a finding's identity (the SHA-256 of its full id). 0.2.14 wrote it as
@@ -298,6 +343,8 @@ def load_config():
             cfg[key], src[key] = value, "built-in"
     _int_in(cfg["max_review_rounds"], ROUNDS_RANGE, "review_budget.max_review_rounds")
     _int_in(cfg["validation_budget_seconds"], BUDGET_RANGE, "review_budget.validation_budget_seconds")
+    _int_in(cfg["max_authorized_extra_rounds"], EXTRA_ROUNDS_RANGE,
+            "review_budget.max_authorized_extra_rounds")
     if not isinstance(cfg["max_review_rounds_by_phase"], dict):
         raise UsageError("review_budget.max_review_rounds_by_phase must be a mapping")
     cfg["max_review_rounds_by_phase"] = {str(k): v for k, v in cfg["max_review_rounds_by_phase"].items()}
@@ -346,6 +393,22 @@ def rounds_cap(cfg, phase):
     return cfg["max_review_rounds_by_phase"].get(phase, cfg["max_review_rounds"])
 
 
+def gate_cap(cfg, rb, phase, gate_name):
+    """P1: the gate's cap. The configured cap, unless the operator authorized extra rounds for
+    this gate: then the ceiling the latest authorization recorded (the rounds used when it was
+    given, plus one), so a configuration change never adds rounds to an authorized gate."""
+    auths = [z for z in rb.get("authorizations", [])
+             if z.get("phase") == phase and z.get("gate") == gate_name]
+    return auths[-1]["max_rounds"] if auths else rounds_cap(cfg, phase)
+
+
+def _one_line(text):
+    """Protocol output is one line per field: a character that is not printable in
+    reviewer-supplied text (a finding id, say), such as a control character or a Unicode line or
+    paragraph separator, is shown as '?', so it cannot forge a line of its own."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 # ---------------------------------------------------------------- state
 
 def _lock(state_path):
@@ -389,9 +452,52 @@ def check_budget_block(state, state_path):
     if not isinstance(rb, dict):
         raise UsageError(f"{where} is not a JSON object")
     for key, kind, name in (("gates", dict, "object"), ("open_items", list, "list"),
-                            ("cap_hits", list, "list")):
+                            ("cap_hits", list, "list"), ("escalations", list, "list"),
+                            ("authorizations", list, "list")):
         if key in rb and not isinstance(rb[key], kind):
             raise UsageError(f"{where}.{key} is not a JSON {name}")
+    for key in ("escalations", "authorizations"):
+        for n, entry in enumerate(rb.get(key, []), 1):
+            if not isinstance(entry, dict):
+                raise UsageError(f"{where}.{key} entry {n} is not a JSON object")
+            for k in ("id", "phase", "gate"):
+                if not isinstance(entry.get(k), str):
+                    raise UsageError(f"{where}.{key} entry {n} has no string {k}")
+    for n, e in enumerate(rb.get("escalations", []), 1):
+        if e.get("status") not in ESCALATION_STATUSES:
+            raise UsageError(f"{where}.escalations entry {n}: status is not one of {ESCALATION_STATUSES}")
+        if e["status"] == "answered" and e.get("answer") not in ANSWERS:
+            raise UsageError(f"{where}.escalations entry {n} is answered without a known answer")
+        opts = e.get("options")
+        if not (isinstance(opts, list) and opts and all(o in ANSWERS for o in opts)):
+            raise UsageError(f"{where}.escalations entry {n}: options is not a list of known answers")
+    auth_count, bound = {}, set()
+    for n, z in enumerate(rb.get("authorizations", []), 1):
+        # One authorization buys exactly one round: its ceiling is the rounds used when it was
+        # given plus one. Any other shape is refused, never trusted.
+        if not (_is_count(z.get("rounds_used")) and _is_count(z.get("max_rounds"))
+                and z["max_rounds"] == z["rounds_used"] + 1
+                and z.get("decision") == "authorize_extra_round"
+                and all(isinstance(z.get(k), str) and z[k].strip()
+                        for k in ("operator_verbatim", "question"))):
+            raise UsageError(f"{where}.authorizations entry {n} is not an authorization of one "
+                             f"extra round (max_rounds must be rounds_used + 1, with the "
+                             f"operator's words and the question)")
+        k = f"{z['phase']}:{z['gate']}"
+        auth_count[k] = auth_count.get(k, 0) + 1
+        # Bound to the escalation it answered: that escalation exists, is this gate's, was
+        # answered authorize_extra_round, and was at the same round count; one record each.
+        esc = [e for e in rb.get("escalations", []) if e.get("id") == z.get("escalation")]
+        if (len(esc) != 1 or esc[0].get("phase") != z["phase"] or esc[0].get("gate") != z["gate"]
+                or esc[0].get("status") != "answered" or esc[0].get("answer") != "authorize_extra_round"
+                or esc[0].get("rounds_used") != z["rounds_used"] or z.get("escalation") in bound):
+            raise UsageError(f"{where}.authorizations entry {n} is not bound to exactly one escalation "
+                             f"of its gate answered authorize_extra_round at the same round count")
+        if (esc[0].get("operator_verbatim") != z.get("operator_verbatim")
+                or esc[0].get("question_asked") != z.get("question")):
+            raise UsageError(f"{where}.authorizations entry {n} and escalation {z.get('escalation')} "
+                             f"disagree on the operator's words or the question")
+        bound.add(z.get("escalation"))
     stopped = rb.get("stopped")
     if stopped is not None and not (isinstance(stopped, dict) and isinstance(stopped.get("reason"), str)
                                     and stopped["reason"].strip()):
@@ -403,6 +509,19 @@ def check_budget_block(state, state_path):
                 raise UsageError(f"{where}.{key} entry {n} is not a JSON object")
     for n, entry in enumerate(rb.get("open_items", []), 1):
         _check_digest_fields(entry, f"{where}.open_items entry {n}")
+    for e in rb.get("escalations", []):
+        if e.get("answer") == "authorize_extra_round" and e.get("id") not in bound:
+            raise UsageError(f"{where}: escalation {e.get('id')} was answered authorize_extra_round "
+                             f"but has no authorization record")
+    if not rb.get("stopped") and (
+            any(e.get("decision") == "STOP" or e.get("answer") == "stop_run" for e in rb.get("escalations", []))
+            or any(isinstance(h, dict) and h.get("action") == "stop" for h in rb.get("cap_hits", []))
+            or any(isinstance(g, dict) and g.get("status") == "stopped" for g in rb.get("gates", {}).values())):
+        raise UsageError(f"{where}.stopped is empty, but an escalation, a cap hit or a gate records "
+                         f"that the run stopped")
+    for k in auth_count:
+        if k not in rb.get("gates", {}):
+            raise UsageError(f"{where}.authorizations name gate {k}, which has no record")
     for name, g in rb.get("gates", {}).items():
         if not isinstance(g, dict):
             raise UsageError(f"{where}.gates[{name!r}] is not a JSON object")
@@ -410,9 +529,27 @@ def check_budget_block(state, state_path):
             if k not in g:
                 # A missing count would restart the gate at round 1 (a silent reset).
                 raise UsageError(f"{where}.gates[{name!r}] has no {k}")
-        for k in ("rounds_used", "over_cap_attempts"):
+        for k in ("rounds_used", "over_cap_attempts", "extra_rounds"):
             if k in g and not _is_count(g[k]):
                 raise UsageError(f"{where}.gates[{name!r}].{k} is not a whole number: {g[k]!r}")
+        auths = [z for z in rb.get("authorizations", []) if f"{z['phase']}:{z['gate']}" == name]
+        if auths and int(g.get("rounds_used") or 0) < auths[-1]["rounds_used"]:
+            # Rounds are never given back: a gate cannot have used fewer rounds than when its
+            # latest authorization was recorded (that would let an authorization be re-earned).
+            raise UsageError(f"{where}.gates[{name!r}].rounds_used is below the {auths[-1]['rounds_used']} "
+                             f"its latest authorization recorded")
+        if not isinstance(g.get("history", []), list):
+            raise UsageError(f"{where}.gates[{name!r}].history is not a JSON list")
+        counted = [h.get("round") for h in g.get("history", []) if isinstance(h, dict)
+                   and not h.get("over_cap") and _is_count(h.get("round"))]
+        if counted and int(g.get("rounds_used") or 0) < max(counted):
+            raise UsageError(f"{where}.gates[{name!r}].rounds_used ({g.get('rounds_used')!r}) is below "
+                             f"round {max(counted)} its history records")
+        if int(g.get("extra_rounds") or 0) != auth_count.get(name, 0):
+            # The counter is a cache of the recorded authorizations; a counter without its
+            # records (or records without the counter) would let a state edit buy rounds.
+            raise UsageError(f"{where}.gates[{name!r}].extra_rounds ({g.get('extra_rounds', 0)!r}) "
+                             f"does not match its {auth_count.get(name, 0)} recorded authorization(s)")
         if g["status"] not in GATE_STATUSES:
             raise UsageError(f"{where}.gates[{name!r}].status is not one of {GATE_STATUSES}: {g['status']!r}")
         for k in ("history", "findings"):
@@ -521,6 +658,8 @@ def budget_block(state, cfg):
     rb.setdefault("gates", {})
     rb.setdefault("open_items", [])
     rb.setdefault("cap_hits", [])
+    rb.setdefault("escalations", [])
+    rb.setdefault("authorizations", [])
     rb.setdefault("stopped", None)
     # Read either identity field name, write only the new one.
     for g in rb["gates"].values():
@@ -534,6 +673,7 @@ def budget_block(state, cfg):
         "validation_budget_seconds": cfg["validation_budget_seconds"],
         "stop_severities": list(cfg["stop_severities"]),
         "security_stop_severities": list(cfg["security_stop_severities"]),
+        "max_authorized_extra_rounds": cfg["max_authorized_extra_rounds"],
     }
     return rb
 
@@ -620,7 +760,7 @@ def _id_digest(raw):
 _MISSING = object()
 
 
-def load_findings(path, gate, round_no, stop_severities):
+def load_findings(path, gate, round_no, stop_severities, id_label=None):
     """Return (findings, resolved_keys) from a findings file."""
     try:
         with open(path, encoding="utf-8") as f:
@@ -649,7 +789,7 @@ def load_findings(path, gate, round_no, stop_severities):
         # A CRITICAL (any stop severity) is always blocking, whatever the reviewer marked.
         if non_blocking and sev not in stop_severities:
             continue
-        full_id = _get(f, "id") or f"{gate}-r{round_no}-{i}"
+        full_id = _get(f, "id") or f"{gate}-r{id_label or round_no}-{i}"
         item = {
             "id": _finding_id(full_id),
             DIGEST_FIELD: _id_digest(full_id),
@@ -752,10 +892,10 @@ def _stop_even_unwritten(state_path, reason, write_error):
     """Print STOP and return its exit status, also when the state could not be written:
     a run that must stop is never let through by a write error."""
     print("REVIEW-BUDGET: STOP")
-    print(f"REASON: {reason}")
+    print(f"REASON: {_one_line(reason)}")
     if write_error:
-        print(f"review-budget: ERROR: this STOP was NOT recorded in {state_path}: {write_error}; "
-              f"the run must stop anyway (exit {EXIT['STOP']}: STOP wins over a state error)",
+        print(_one_line(f"review-budget: ERROR: this STOP was NOT recorded in {state_path}: {write_error}; "
+                        f"the run must stop anyway (exit {EXIT['STOP']}: STOP wins over a state error)"),
               file=sys.stderr)
     return EXIT["STOP"]
 
@@ -772,8 +912,8 @@ def cmd_round(a):
         if rb["stopped"]:
             s = rb["stopped"]
             print("REVIEW-BUDGET: STOP")
-            print(f"REASON: the run was stopped at {s.get('at')} (phase {s.get('phase')}, gate "
-                  f"{s.get('gate')}): {s.get('reason')}")
+            print("REASON: " + _one_line(f"the run was stopped at {s.get('at')} (phase "
+                                         f"{s.get('phase')}, gate {s.get('gate')}): {s.get('reason')}"))
             return EXIT["STOP"]
         key = f"{a.phase}:{a.gate}"
         gate = rb["gates"].get(key)
@@ -781,45 +921,103 @@ def cmd_round(a):
             gate = {"phase": a.phase, "gate": a.gate, "rounds_used": 0, "status": "open",
                     "history": []}
             rb["gates"][key] = gate
-        gate["max_rounds"] = cap = rounds_cap(cfg, a.phase)
+        # P1: the configured cap, or the ceiling of the latest operator authorization
+        # (review-budget.py answer ... authorize_extra_round); nothing else raises it.
+        gate["max_rounds"] = cap = gate_cap(cfg, rb, a.phase, a.gate)
         if gate.get("status") == "stopped":
             gate["over_cap_attempts"] = int(gate.get("over_cap_attempts") or 0) + 1
             reason = f"gate {key} already stopped the run at its cap of {cap} review rounds"
             return _stop_even_unwritten(a.state, reason, try_save(a.state, state, lock_error))
 
-        # A gate that was carried forward gets no more review rounds, but a review that still
-        # reaches it (a later work item under the same gate id, say) has its findings read and
-        # recorded like a round at the cap: a new stop-level finding still stops the run,
-        # and nothing a reviewer reports is dropped.
-        over_cap = gate.get("status") == "carried_forward"
+        # Past the cap: a carried-forward gate, or any gate whose rounds are used up (a gate that
+        # passed its last allowed round, say). Such a review (a later work item under the same
+        # gate id, say) has its findings read and recorded like a round at the cap, so a new
+        # stop-level finding still stops the run and nothing a reviewer reports is dropped, but
+        # it never counts as a round: no number of re-reviews runs a gate's count past its ceiling.
+        was_carried = gate.get("status") == "carried_forward"
+        over_cap = (gate.get("status") == "carried_forward"
+                    or int(gate.get("rounds_used") or 0) >= cap)
         if over_cap:
+            # Not a round: it keeps the number of the last round and gets its own label, so a
+            # round the operator authorizes later never shares a number with it.
             gate["over_cap_attempts"] = int(gate.get("over_cap_attempts") or 0) + 1
-            round_no = int(gate.get("rounds_used") or 0) + gate["over_cap_attempts"]
+            round_no = int(gate.get("rounds_used") or 0)
+            id_label = f"{round_no}x{gate['over_cap_attempts']}"
         else:
             round_no = int(gate.get("rounds_used") or 0) + 1
             gate["rounds_used"] = round_no
-        findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"])
-        carried = track_findings(gate, findings, {k for k, _ in resolved}, round_no, cfg, a.reviewer)
+            # A round bought by an authorization gets its own label for generated finding ids,
+            # so it never reuses an id an earlier over-cap review (0.2.15 numbered those as the
+            # next round) already recorded.
+            id_label = f"{round_no}a" if int(gate.get("extra_rounds") or 0) else None
+        findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"], id_label)
+        # One finding per identity (id digest, severity): a file that lists the same finding
+        # twice must not make two open items. A stop-level copy wins over a plain one.
+        unique = {}
+        for f in findings:
+            k = (f[DIGEST_FIELD], f["severity"])
+            if k not in unique or (stops_run(f, cfg, a.reviewer) and not stops_run(unique[k], cfg, a.reviewer)):
+                unique[k] = f
+        findings = [f for f in findings if unique.get((f[DIGEST_FIELD], f["severity"])) is f]
+        resolved_keys = {k for k, _ in resolved}
+        carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
+        # Stop level sticks to a finding until a round resolves it: the same id and severity
+        # reported again without its security classification is still stop-level.
+        sticky = {(_key_of(e), e.get("severity")) for e in gate.get("findings", [])
+                  if e.get("stop_level") and not e.get("resolved")}
+
+        def stop_level(f):
+            return stops_run(f, cfg, a.reviewer) or (f[DIGEST_FIELD], f["severity"]) in sticky
+        # Items the operator reopened for this extra round: resolved only when the reviewer
+        # lists them under "resolved"; otherwise they are open items again (below).
+        reopened = [i for i in rb["open_items"] if i.get("phase") == a.phase
+                    and i.get("gate") == a.gate and i.get("status") == "reopened"]
+        for i in reopened:
+            if _key_of(i) in resolved_keys:
+                i["status"], i["resolved_round"] = "resolved", round_no
+        reopened = [i for i in reopened if i["status"] == "reopened"]
+        # A reopened item was a blocking finding when the cap carried it forward. The authorized
+        # round passes only when the reviewer resolves it; reported or not, it still blocks.
+        current = {(f[DIGEST_FIELD], f["severity"]) for f in findings}
+        for i in reopened:
+            if (_key_of(i), i.get("severity")) not in current:
+                findings.append({"id": i["id"], DIGEST_FIELD: _key_of(i), "severity": i.get("severity"),
+                                 "category": str(i.get("category") or ""), "title": str(i.get("title") or ""),
+                                 "source": str(i.get("source") or ""), "security": i.get("security") is True,
+                                 "reopened": True})
         if over_cap:
-            # The same unresolved finding reported again is already an open item. Ids come from
-            # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
-            # category, and a stop-level finding is never set aside as a re-report.
-            known = {(_key_of(i), i.get("severity"), i.get("category")) for i in rb["open_items"]
-                     if i.get("phase") == a.phase and i.get("gate") == a.gate}
+            # The same unresolved finding reported again is already an open item. A re-report
+            # matches on the finding identity (id digest and severity, as everywhere else in this
+            # script), and a stop-level finding is never set aside as a re-report.
+            known = {(_key_of(i), i.get("severity")) for i in rb["open_items"]
+                     if i.get("phase") == a.phase and i.get("gate") == a.gate
+                     and i.get("status") in ("open", "blocks_run")}
             findings = [f for f in findings
-                        if stops_run(f, cfg, a.reviewer)
-                        or (f[DIGEST_FIELD], f["severity"], f["category"]) not in known]
+                        if stop_level(f) or (f[DIGEST_FIELD], f["severity"]) not in known]
         findings += carried
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
-             "ids": [f["id"] for f in findings]}, **({"over_cap": True} if over_cap else {}),
+             "ids": [f["id"] for f in findings]},
+            **({"over_cap": True, "over_cap_attempt": gate["over_cap_attempts"]} if over_cap else {}),
             **({"resolved": [d for _, d in resolved]} if resolved else {}),
             **({"carried": [f["id"] for f in carried]} if carried else {})))
 
-        if over_cap and not findings:
+        escalation = None
+        if over_cap and not findings and not was_carried:
+            # Rounds used up (it passed its last allowed round, or the cap was lowered) but
+            # nothing blocking: the gate passes, as 0.2.15 decided, without counting a round.
+            gate["status"] = "passed"
+            decision = "PASS"
+            reason = (f"gate {key} has used its {cap} review round(s); this review found nothing "
+                      f"blocking (not counted as a round)")
+        elif over_cap and not findings:
             decision = "CARRY_FORWARD"
             reason = (f"gate {key} already reached its cap of {cap} review rounds; no new blocking "
                       f"finding (its earlier findings stay open items)")
+            outstanding = [i for i in rb["open_items"] if i.get("phase") == a.phase and i.get("gate") == a.gate
+                           and i.get("status") in ("open", "blocks_run") and "round" in i]
+            escalation = escalate(rb, a, gate, cap, "over_cap_review", decision, outstanding, reason,
+                                  cfg["max_authorized_extra_rounds"])
         elif not findings:
             gate["status"] = "passed"
             decision, reason = "PASS", f"round {round_no} of {cap}: no blocking finding"
@@ -832,13 +1030,31 @@ def cmd_round(a):
                 reason += (f" ({', '.join(_describe(f) for f in carried)}: list a fixed finding's "
                            f"id under \"resolved\" in the next findings file)")
         else:
-            critical = [f for f in findings if stops_run(f, cfg, a.reviewer)]
+            critical = [f for f in findings if stop_level(f)]
             action = "stop" if critical else "carry_forward"
             gate["status"] = "stopped" if critical else "carried_forward"
+            by_key = {}
+            for i in reopened:
+                by_key.setdefault((_key_of(i), i.get("severity")), []).append(i)
+            if over_cap:
+                # A review past the cap that reports an open item again (now stop-level, say)
+                # updates that item instead of adding a second one.
+                for i in rb["open_items"]:
+                    if (i.get("phase") == a.phase and i.get("gate") == a.gate
+                            and i.get("status") in ("open", "blocks_run") and "round" in i):
+                        by_key.setdefault((_key_of(i), i.get("severity")), []).append(i)
             for f in findings:
+                status = "blocks_run" if f in critical else "open"
+                same = by_key.get((f[DIGEST_FIELD], f["severity"])) or []
+                again = same.pop(0) if same else None
+                if again is not None:  # a reopened item reported again: the same item, open again
+                    again.update({k: v for k, v in f.items() if k not in ("id", DIGEST_FIELD, "reopened")})
+                    again.update({"status": status, "round": round_no, "reviewer": a.reviewer})
+                    if again in reopened:
+                        reopened.remove(again)
+                    continue
                 rb["open_items"].append(dict(f, phase=a.phase, gate=a.gate, round=round_no,
-                                             reviewer=a.reviewer, recorded_at=now(),
-                                             status="blocks_run" if f in critical else "open"))
+                                             reviewer=a.reviewer, recorded_at=now(), status=status))
             if critical:
                 ids = ", ".join(_describe(f) for f in critical)
                 reason = (f"review cap of {cap} rounds reached at gate {key} with stop-level (CRITICAL or security-critical) "
@@ -856,7 +1072,18 @@ def cmd_round(a):
                                    "gate": a.gate, "reviewer": a.reviewer, "limit": cap,
                                    "used": int(gate.get("rounds_used") or 0), "action": action,
                                    "finding_ids": [f["id"] for f in findings], "reason": reason})
+        for i in reopened:  # not reached by the cap branch (cannot happen at the cap): keep it open
+            i["status"] = "open"
+        if decision in ("CARRY_FORWARD", "STOP") and escalation is None:
+            residual = [i for i in rb["open_items"] if i.get("phase") == a.phase and i.get("gate") == a.gate
+                        and i.get("status") in ("open", "blocks_run") and "round" in i]
+            escalation = escalate(rb, a, gate, cap, "over_cap_review" if over_cap else "cap_reached",
+                                  decision, residual, reason, cfg["max_authorized_extra_rounds"])
         write_error = try_save(a.state, state, lock_error)
+        if not write_error and decision in ("CARRY_FORWARD", "STOP"):
+            # Still under the lock: the emitter rewrites the state file, and a round or an
+            # answer that ran between our write and its rewrite would otherwise be lost.
+            run_emitter(a.state)
     finally:
         if fd is not None:
             os.close(fd)
@@ -865,13 +1092,190 @@ def cmd_round(a):
             return _stop_even_unwritten(a.state, reason, write_error)
         raise UsageError(f"state not written ({a.state}): {write_error}; round {round_no} of gate "
                          f"{key} was NOT recorded and its decision ({decision}) is withheld")
-    if decision in ("CARRY_FORWARD", "STOP"):
-        run_emitter(a.state)
     print(f"REVIEW-BUDGET: {decision}")
-    print(f"REASON: {reason}")
+    print(f"REASON: {_one_line(reason)}")
     if decision == "REVISE":
         print(f"ROUNDS-LEFT: {cap - round_no}")
+    if escalation is not None:
+        print(f"ESCALATE: {_one_line(escalation['question'])}")
+        print(f"OPTIONS: {', '.join(escalation['options'])}")
+        print(f"ESCALATION-ID: {escalation['id']}")
     return EXIT[decision]
+
+
+def escalate(rb, a, gate, cap, trigger, decision, findings, reason, allowance=0):
+    """P1: a review loop that reaches its cap, or is run again past it, stops looping (the
+    caller never gets REVISE) and is escalated to the operator. Record what the operator must
+    decide; `review-budget.py answer` records the answer. A new escalation of the same gate
+    supersedes an unanswered older one, so only the latest can be answered."""
+    ids = [f["id"] for f in findings]
+    shown = ", ".join(ids[:ESCALATION_IDS_SHOWN]) + (
+        f" and {len(ids) - ESCALATION_IDS_SHOWN} more" if len(ids) > ESCALATION_IDS_SHOWN else "")
+    if decision == "STOP":
+        options = ["stop_run"]
+        question = (f"Review gate {a.phase}:{a.gate} stopped the run at its cap of {cap} rounds "
+                    f"({len(ids)} residual finding(s): {shown}). The run ends; the findings are in "
+                    f"the open-items report.")
+    else:
+        can_extend = int(gate.get("extra_rounds") or 0) < allowance
+        options = [o for o in ANSWERS if can_extend or o != "authorize_extra_round"]
+        what = (f"{len(ids)} blocking finding(s) left ({shown})" if ids
+                else "no blocking finding left, but a review ran past the cap")
+        question = (f"Review gate {a.phase}:{a.gate} is at its cap of {cap} rounds with {what}. "
+                    + ("Accept them as open items and continue, authorize exactly one more review "
+                       "round, or stop the run?" if can_extend else
+                       "No extra round can be authorized for it. Accept them as open items and "
+                       "continue, or stop the run?"))
+    for e in rb["escalations"]:
+        if e.get("phase") == a.phase and e.get("gate") == a.gate and e.get("status") == "pending":
+            e["status"] = "superseded"
+    entry = {"id": f"ESC-{len(rb['escalations']) + 1}", "at": now(), "phase": a.phase,
+             "gate": a.gate, "reviewer": a.reviewer, "trigger": trigger, "decision": decision,
+             "rounds_used": int(gate.get("rounds_used") or 0), "max_rounds": cap,
+             "finding_ids": ids, "question": question, "options": options, "status": "pending"}
+    rb["escalations"].append(entry)
+    return entry
+
+
+TEXT_MAX = 2000
+ESCALATION_IDS_SHOWN = 5
+
+
+def _operator_text(value, what):
+    """An operator record field: non-empty after stripping, valid Unicode, at most TEXT_MAX."""
+    if not isinstance(value, str) or not value.strip():
+        raise UsageError(f"{what} is empty: an answer needs the operator's own words and the "
+                         f"question that was asked")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise UsageError(f"{what} is not valid Unicode")
+    if len(value) > TEXT_MAX:
+        raise UsageError(f"{what} is longer than {TEXT_MAX} characters")
+    return value.strip()
+
+
+def _unattended(state):
+    mode = state.get("run_mode")
+    return (os.environ.get("CONDUCTOR_UNATTENDED") == "1"
+            or (isinstance(mode, dict) and mode.get("mode") == "unattended"))
+
+
+def cmd_answer(a):
+    """P1: record the operator's answer to one pending escalation, exactly once.
+
+    accept_open_items  the carried-forward findings stay open items; the phase continues.
+    authorize_extra_round  the gate gets exactly one more review round (its cap becomes the
+                       rounds used + 1), its carried-forward items are reopened for it.
+    stop_run           the run stops (review_budget.stopped), as a STOP at the cap would.
+    A STOP escalation accepts only stop_run (rule D1: a stopped run is never reopened). An
+    unattended run records no answers. The answer is bound to the escalation id it names, and
+    only the latest, still pending escalation of a gate can be answered, so neither a replay
+    nor a stale approval buys a round. The state file cannot authenticate the operator: this
+    is an audited record of the answer, with the operator's words, not proof of who gave it."""
+    cfg, _ = load_config()
+    if not re.fullmatch(r"ESC-[1-9][0-9]*", a.escalation or ""):
+        raise UsageError("--escalation must be an escalation id such as ESC-3 (the ESCALATION-ID line)")
+    verbatim = _operator_text(a.operator_verbatim, "--operator-verbatim")
+    question = _operator_text(a.question, "--question")
+    fd, lock_error = try_lock(a.state)
+    try:
+        if lock_error is not None:
+            raise UsageError(f"cannot take the state lock: {lock_error}")
+        state = load_state(a.state)
+        check_budget_block(state, a.state)
+        if _unattended(state):
+            raise UsageError("an unattended run records no operator answers: the decision line "
+                             "stands (docs/UNATTENDED.md, review-cap-escalation)")
+        rb = budget_block(state, cfg)
+        matches = [e for e in rb["escalations"] if e.get("id") == a.escalation]
+        if len(matches) != 1:
+            raise UsageError(f"no escalation {a.escalation} in {a.state}" if not matches else
+                             f"escalation id {a.escalation} is not unique in {a.state}")
+        esc = matches[0]
+        if esc.get("status") != "pending":
+            raise UsageError(f"escalation {a.escalation} is {esc.get('status')}: only a pending "
+                             f"escalation can be answered, and only once")
+        if a.decision not in esc.get("options", []):
+            raise UsageError(f"escalation {a.escalation} does not offer {a.decision} "
+                             f"(options: {', '.join(esc.get('options', []))})")
+        phase, gate_name = esc["phase"], esc["gate"]
+        key = f"{phase}:{gate_name}"
+        gate = rb["gates"].get(key)
+        if gate is None:
+            raise UsageError(f"escalation {a.escalation} names gate {key}, which has no record")
+        latest = [e for e in rb["escalations"] if e.get("phase") == phase and e.get("gate") == gate_name][-1]
+        if latest is not esc or esc.get("rounds_used") != int(gate.get("rounds_used") or 0):
+            raise UsageError(f"escalation {a.escalation} is not the latest escalation of gate {key} at "
+                             f"its current round count: answer the latest one")
+        if rb["stopped"] and a.decision != "stop_run":
+            raise UsageError(f"the run was stopped ({rb['stopped'].get('reason')}); a STOP is final "
+                             f"and no answer reopens it (rule D1)")
+        used = int(gate.get("rounds_used") or 0)
+        hit = None
+        if a.decision == "authorize_extra_round":
+            if gate.get("status") != "carried_forward":
+                raise UsageError(f"gate {key} is {gate.get('status')}: only a carried-forward gate "
+                                 f"can be given an extra review round")
+            if any(z.get("operator_verbatim") == verbatim for z in rb["authorizations"]
+                   if z.get("phase") == phase and z.get("gate") == gate_name):
+                raise UsageError(f"these operator words already authorized a round of gate {key}: "
+                                 f"each authorization needs the operator's own answer to this escalation")
+            given = int(gate.get("extra_rounds") or 0)
+            if given >= cfg["max_authorized_extra_rounds"]:
+                raise UsageError(f"gate {key} already had {given} extra round(s) authorized, the "
+                                 f"limit (review_budget.max_authorized_extra_rounds)")
+            gate["extra_rounds"] = given + 1
+            gate["max_rounds"] = cap = used + 1
+            gate["status"] = "open"
+            for i in rb["open_items"]:
+                # Only findings the round cap carried forward (they have a round and a
+                # reviewer); a validation timeout item is not under review again.
+                if (i.get("phase") == phase and i.get("gate") == gate_name and i.get("status") == "open"
+                        and "round" in i):
+                    i["status"] = "reopened"
+            rb["authorizations"].append({"id": f"AUTH-{len(rb['authorizations']) + 1}", "at": now(),
+                                         "escalation": esc["id"], "phase": phase, "gate": gate_name,
+                                         "decision": "authorize_extra_round", "question": question,
+                                         "operator_verbatim": verbatim, "recorded_by": a.recorded_by,
+                                         "rounds_used": used, "max_rounds": cap})
+            reason = (f"operator authorized one extra review round for gate {key}: round "
+                      f"{used + 1} of {cap}")
+            hit = {"action": "authorize_extra_round", "limit": cap, "finding_ids": []}
+        elif a.decision == "stop_run":
+            if not rb["stopped"]:
+                reason = (f"operator chose stop_run at escalation {esc['id']} (gate {key}, cap "
+                          f"{gate.get('max_rounds')} rounds)")
+                rb["stopped"] = {"at": now(), "phase": phase, "gate": gate_name, "reason": reason,
+                                 "finding_ids": list(esc.get("finding_ids", []))}
+                gate["status"] = "stopped"
+                hit = {"action": "stop", "limit": int(gate.get("max_rounds") or 1),
+                       "finding_ids": list(esc.get("finding_ids", []))}
+            else:
+                reason = f"operator acknowledged the stop at escalation {esc['id']} (gate {key})"
+        else:
+            reason = (f"operator accepted the open items of gate {key} at escalation {esc['id']}; "
+                      f"the phase continues")
+            hit = {"action": "accept_open_items", "limit": int(gate.get("max_rounds") or 1),
+                   "finding_ids": list(esc.get("finding_ids", []))}
+        esc.update({"status": "answered", "answer": a.decision, "answered_at": now(),
+                    "operator_verbatim": verbatim, "question_asked": question,
+                    "recorded_by": a.recorded_by})
+        if hit is not None:
+            rb["cap_hits"].append(dict({"at": now(), "kind": "review_rounds", "phase": phase,
+                                        "gate": gate_name, "used": used, "reason": reason}, **hit))
+        write_error = try_save(a.state, state, None)
+        if not write_error and hit is not None:
+            run_emitter(a.state)  # under the lock, as in cmd_round
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if write_error:
+        raise UsageError(f"state not written ({a.state}): {write_error}; the answer to "
+                         f"{a.escalation} was NOT recorded")
+    print("REVIEW-BUDGET: ANSWERED")
+    print(f"REASON: {_one_line(reason)}")
+    return 0
 
 
 def _check_name(value, what):
@@ -1160,20 +1564,20 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
                              "finding_ids": [item["id"]]}
         if state_error is None:
             state_error = try_save(a.state, state, lock_error)
+        if state_error is None:
+            run_emitter(a.state)  # under the lock, as in cmd_round
     finally:
         if fd is not None:
             os.close(fd)
-    if state_error is None:
-        run_emitter(a.state)
     if timed_out:
         print("VALIDATION-STATUS: TIMEOUT")
         print("VERDICT: ERROR")
-        print(f"SUMMARY: {reason}")
+        print(f"SUMMARY: {_one_line(reason)}")
         print(f"BUDGET: validation exceeded its wall-clock budget of {budget} s")
     if state_error is not None and not stop:
         print("VERDICT: ERROR")
-        print(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
-              f"{state_error}")
+        print(_one_line(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
+                        f"{state_error}"))
         sys.stdout.flush()
         print(f"review-budget: ERROR: state not written ({a.state}): {state_error}; the budget hit "
               f"was NOT recorded (exit 2)", file=sys.stderr)
@@ -1193,8 +1597,10 @@ def cmd_report(a):
     state = load_state(a.state)
     rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
     items, hits, stopped = rb.get("open_items") or [], rb.get("cap_hits") or [], rb.get("stopped")
+    escalations, auths = rb.get("escalations") or [], rb.get("authorizations") or []
     if a.format == "json":
-        print(json.dumps({"stopped": stopped, "open_items": items, "cap_hits": hits}, indent=2))
+        print(json.dumps({"stopped": stopped, "open_items": items, "cap_hits": hits,
+                          "escalations": escalations, "authorizations": auths}, indent=2))
         return 0
     print("## Open items carried forward by the review budget\n")
     if stopped:
@@ -1213,6 +1619,20 @@ def cmd_report(a):
                      i.get("gate"), i.get("status"), i.get("title") or "-"]
             print("| " + " | ".join(str(c).replace("|", "\\|").replace("\n", " ") for c in cells) + " |")
         print()
+    pending = [e for e in escalations if isinstance(e, dict) and e.get("status") == "pending"]
+    print(f"Escalations to the operator: {len(escalations)} ({len(pending)} unanswered)")
+    for e in escalations:
+        if isinstance(e, dict):
+            print(f"- {e.get('at')} phase {e.get('phase')} gate {e.get('gate')} ({e.get('trigger')}, "
+                  f"{e.get('decision')}): {e.get('status')}"
+                  + (f", answer {e.get('answer')}" if e.get("answer") else ""))
+    if auths:
+        print(f"\nExtra review rounds authorized by the operator: {len(auths)}")
+        for z in auths:
+            if isinstance(z, dict):
+                print(f"- {z.get('at')} phase {z.get('phase')} gate {z.get('gate')}: cap now "
+                      f"{z.get('max_rounds')}; operator: {str(z.get('operator_verbatim'))[:200]!r}")
+    print()
     print(f"Cap hits recorded: {len(hits)}")
     for h in hits:
         print(f"- {h.get('at')} {h.get('kind')} phase {h.get('phase')} gate {h.get('gate')}: "
@@ -1227,7 +1647,8 @@ def cmd_config(a):
         return 0
     print(f"defaults file: {DEFAULTS_FILE}")
     for k in ("max_review_rounds", "max_review_rounds_by_phase", "validation_budget_seconds",
-              "stop_severities", "security_stop_severities", "security_categories", "security_sources"):
+              "stop_severities", "security_stop_severities", "security_categories", "security_sources",
+              "max_authorized_extra_rounds"):
         print(f"{k}: {json.dumps(cfg[k])}  ({src.get(k)})")
     for k in sorted(s for s in src if s.startswith("max_review_rounds_by_phase.")):
         print(f"{k}: {src[k]}")
@@ -1256,10 +1677,19 @@ def main(argv=None):
     o.add_argument("--format", choices=("md", "json"), default="md")
     c = sub.add_parser("config")
     c.add_argument("--json", action="store_true")
+    z = sub.add_parser("answer")
+    z.add_argument("--state", required=True)
+    z.add_argument("--escalation", required=True)
+    z.add_argument("--decision", required=True, choices=ANSWERS)
+    z.add_argument("--operator-verbatim", required=True)
+    z.add_argument("--question", required=True)
+    z.add_argument("--recorded-by", choices=("orchestrator",), default="orchestrator")
     a = p.parse_args(argv)
     try:
         if a.cmd == "round":
             return cmd_round(a)
+        if a.cmd == "answer":
+            return cmd_answer(a)
         if a.cmd == "run":
             return cmd_run(a)
         if a.cmd == "report":
@@ -1269,7 +1699,7 @@ def main(argv=None):
         p.print_usage(sys.stderr)
         return 2
     except UsageError as e:
-        print(f"review-budget: ERROR: {e}", file=sys.stderr)
+        print(f"review-budget: ERROR: {_one_line(e)}", file=sys.stderr)
         return 2
 
 
