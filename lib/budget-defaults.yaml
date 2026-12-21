@@ -52,7 +52,8 @@ review_budget:
   # stop-level (below), in which case the run stops with that reason. Both are
   # escalated to the operator (review_budget.escalations); an operator answer
   # (review-budget.py answer --decision authorize_extra_round) gives a
-  # carried-forward gate exactly one more round, and nothing else raises a gate's cap.
+  # carried-forward gate exactly one more round, and nothing else raises the cap of a
+  # given phase and gate id (a gate is identified by the --phase and --gate strings).
   # Env overrides (settings.json "env" block or the shell):
   #   CONDUCTOR_REVIEW_MAX_ROUNDS            every phase
   #   CONDUCTOR_REVIEW_MAX_ROUNDS_P<phase>   one phase ("." -> "_": _P3, _P2_5)
@@ -73,6 +74,13 @@ review_budget:
   # Extra review rounds the operator may authorize per gate, one per answer (0-5).
   # 0 turns the authorize_extra_round answer off.
   max_authorized_extra_rounds: 1
+
+  # Findings with these severities never cause a re-dispatch: review-budget.py round
+  # records them in review_budget.backlog, they never cost a review round, and they
+  # are fixed in one batch before the Phase-4 exit (review-budget.py backlog check).
+  # CRITICAL and HIGH can never be listed; a stop-level finding is never backlogged.
+  # Env override: CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=MEDIUM,LOW,INFO (or "none").
+  backlog_severities: [MEDIUM, LOW, INFO]
 
   # A blocking finding with a severity listed here stops the run at the cap,
   # whatever its category: an unresolved CRITICAL bug never counts as passed.

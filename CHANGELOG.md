@@ -14,6 +14,14 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   - `tests/test-review-cap-escalation.py` (66 checks, new CI step). Negative control: against the 0.2.15 script 55 fail. Eleven single-line mutations of the new code (extra-rounds check, one-line output, reopened items blocking, superseding, unattended refusal, the D1 guard, operator-words reuse, the round ceiling, the stop evidence, the history floor, duplicate findings) each turn it red.
   - `schemas/workflow-state.schema.json`: `review_budget.escalations` (a STOP escalation may offer only `stop_run`; an answered one carries the answer and the operator's words), `review_budget.authorizations`, `gates.*.extra_rounds`, open-item statuses `reopened` and `resolved`, cap-hit actions `authorize_extra_round` and `accept_open_items`.
 
+### Changed
+
+- **Only CRITICAL and HIGH review findings go back to the producing agent (efficiency proposal P2).** `review-budget.py round` sends MEDIUM, LOW and INFO findings that are not stop-level to `review_budget.backlog`: they are not blocking findings of the round (a round with only those passes; no review round is spent on them) and a `BACKLOG:` line names them. They are fixed in one batch before the Phase-4 exit, which waits until the new `review-budget.py backlog check` prints `REVIEW-BACKLOG: CLEAR` (exit 0; `OPEN` is exit 10). `backlog close` records each item as fixed (with the commit and its verification) or accepted (in the operator's words, never in an unattended run). The same id and severity still open at a gate is one backlog item.
+  - Configuration: `review_budget.backlog_severities` (default `[MEDIUM, LOW, INFO]`) and `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES` (a comma list, or `none` for the earlier behaviour, every finding re-dispatched). CRITICAL and HIGH are refused; a stop-level finding (CRITICAL, or security-critical by `security_stop_severities`) is never backlogged, and neither is an item the operator reopened or one whose stop level an earlier round recorded.
+  - **Behaviour change:** with the default, a round whose only findings are MEDIUM, LOW or INFO now PASSes where 0.2.15 said REVISE. `tests/test-review-budget.py` pins `none` so it keeps covering the round mechanics for every severity.
+  - Schema: `review_budget.backlog` (a fixed item carries its evidence, an accepted one the operator's words). `report` lists the backlog.
+  - `tests/test-review-backlog.py` (20 checks, new CI step). Negative control: the 0.2.15 script and the P1-only script each fail 17.
+
 ## 0.2.15 — 2026-12-14
 
 ### Fixed
