@@ -441,8 +441,8 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
         except FileNotFoundError:
             reasons.append(f"no recorded run of `{name}` (run scripts/record-run.py record)")
             continue
-        except (OSError, ValueError) as exc:
-            reasons.append(f"the recorded run of `{name}` cannot be read: {exc}")
+        except (OSError, ValueError, RecursionError) as exc:
+            reasons.append(f"the recorded run of `{name}` cannot be read: {type(exc).__name__}")
             continue
         if not isinstance(rec, dict) or rec.get("format") != RUN_FORMAT or rec.get("check") != name:
             reasons.append(f"{gates['runs_dir']}/{name}.json is not a {RUN_FORMAT} record of `{name}`")
@@ -545,8 +545,14 @@ def cmd_exec(args: argparse.Namespace) -> int:
     return 0 if rec["verdict"] == "passed" else 1
 
 
+def _as_shell_reads(value: Any) -> Any:
+    """A JSON string as the kernel's `$(jq -r ...)` leaves it in a shell variable: NUL bytes dropped, trailing
+    newlines stripped."""
+    return value.replace("\x00", "").rstrip("\n") if isinstance(value, str) else value
+
+
 def _satisfying(status: Any, advisory: bool) -> bool:
-    status = status.rstrip("\n") if isinstance(status, str) else status  # as `$(jq -r ...)` reads it
+    status = _as_shell_reads(status)
     return status in ("pass", "advisory_pass_with_findings") or (advisory and status == "skipped")
 
 
@@ -597,6 +603,7 @@ def _tier_of(state: dict[str, Any]) -> str:
     tier = state.get("tier")
     if tier is None and isinstance(state.get("governance"), dict):
         tier = state["governance"].get("conductor_tier")
+    tier = _as_shell_reads(tier)
     return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else "MAJOR"
 
 
@@ -629,13 +636,13 @@ def _hook(args: argparse.Namespace) -> int:
         return note(f"CODE GATES NOT CHECKED (W4-9): {exc}")
     runs_parts = tuple(x.casefold() for x in Path(gates_cfg["runs_dir"]).parts)
     n = len(runs_parts)
-    guarded = False  # a project's evidence folder: one beside the project's checks.json or holding gate-status.json
+    guarded = False  # a project's evidence folder: beside its checks.json or state file, or holding gate-status.json
     for parts in (Path(os.path.abspath(file_path)).parts, Path(file_path).resolve().parts):  # as named and resolved
         low = tuple(x.casefold() for x in parts)  # case-insensitive file systems
         for i in range(1, len(low) - n):
             if low[i:i + n] == runs_parts:
                 base = Path(*parts[:i])
-                if (base / gates_cfg["checks_file"]).exists() or \
+                if (base / gates_cfg["checks_file"]).exists() or any((base / n).exists() for n in STATE_FILES) or \
                         (base / gates_cfg["runs_dir"] / "gate-status.json").exists():
                     guarded = True
     if guarded:

@@ -583,6 +583,29 @@ def test_review_round_7():
         check("an older workflow's acceptance is cleared by a write with no identity", rc == 2, f"rc={rc} {out}")
 
 
+def test_review_round_8():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        bad = json.dumps({"project_name": "fixture", "tier": "STANDARD", "initiated_at": "x",
+                          "verification_status": {"post_implementation": "pa\u0000ss"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": bad})
+        check("a status with a NUL byte that the shell reads as pass is judged", '"deny"' in out, out)
+        minor = json.dumps({"project_name": "fixture", "tier": "MINOR\n", "initiated_at": "x",
+                            "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(p / "conductor-state.json"), "content": minor})
+        check("a tier of 'MINOR' with a trailing newline is advisory, as the shell reads it", '"deny"' not in out, out)
+        (p / ".conductor" / "runs").mkdir(parents=True, exist_ok=True)
+        (p / ".conductor" / "runs" / "test.json").write_text("[" * 100000 + "]" * 100000)
+        rc, out, _ = gate(p, "post_implementation")
+        check("a deeply nested run record is a refusal, not a crash", rc == 1, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # not opted in yet, but a conductor project: the runs folder is guarded
+        p = Path(tmp)
+        subprocess.run(["git", "init", "-q", str(p)], check=True)
+        (p / "conductor-state.json").write_text("{}")
+        rc, out, _ = pre_hook(p, {"file_path": str(p / ".conductor" / "runs" / "gate-status.json"), "content": "{}"})
+        check("gate bookkeeping written before opt-in in a conductor project is denied", '"deny"' in out, out)
+
+
 def test_exec_hook():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
@@ -610,7 +633,7 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_review_round_8, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)
