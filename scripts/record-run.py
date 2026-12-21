@@ -160,8 +160,8 @@ def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | 
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise RunError(f"cannot read {checks_file}: {exc}") from None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RunError(f"cannot read {checks_file}: {type(exc).__name__}: {str(exc)[:120]}") from None
     if not isinstance(data, dict) or data.get("format") != CHECKS_FORMAT or not isinstance(data.get("checks"), dict):
         raise RunError(f"{checks_file}: expected {{\"format\": \"{CHECKS_FORMAT}\", \"checks\": {{...}}}}")
     out = {}
@@ -182,7 +182,8 @@ def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | 
 
 def _git(project: Path, *args: str) -> bytes:
     # no repository-configured helper runs while the code is only being read (core.fsmonitor is a command)
-    proc = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-C",
+    proc = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c",
+                           "core.fileMode=true", "-C",
                            str(project), *args], capture_output=True, timeout=GIT_TIMEOUT[0])
     if proc.returncode != 0:
         raise RunError(f"git {args[0]} failed: {proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
@@ -302,6 +303,9 @@ def _atomic_write(path: Path, raw: bytes) -> None:
 def ensure_runs_dir(out_dir: Path) -> None:
     """Create the runs folder with a .gitignore of `*`: records are evidence kept beside the code, never part of
     it, so they leave `git status` clean (post-state-write.sh refuses a phase move on a dirty tree)."""
+    if out_dir.is_symlink() or out_dir.parent.is_symlink():
+        raise RunError(f"{out_dir} is or sits under a symbolic link; recorded runs must be a real folder of the "
+                       f"project")
     out_dir.mkdir(parents=True, exist_ok=True)
     ignore = out_dir / ".gitignore"
     if not ignore.is_file():
@@ -500,6 +504,8 @@ def cmd_record(args: argparse.Namespace) -> int:
         if checks is None:
             raise RunError(f"the project declares no checks: write {gates['checks_file']} first")
         names = args.check or list(checks)
+        if not names:
+            raise RunError(f"{gates['checks_file']} declares no checks")
         unknown = [n for n in names if n not in checks]
         if unknown:
             raise RunError(f"not declared in {gates['checks_file']}: {', '.join(unknown)}")
@@ -662,10 +668,17 @@ def _hook(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             return note(f"CODE GATES NOT CHECKED (W4-9): {exc}")
     try:
-        state = json.loads(text)
-    except ValueError:
-        return 0  # not JSON: post-state-write.sh reports a broken state file
+        state = json.loads(text[1:] if text.startswith("\ufeff") else text)  # jq reads past a byte-order mark too
+    except (ValueError, RecursionError):
+        state = None
     if not isinstance(state, dict):
+        try:
+            opted_in = load_checks(state_path.parent, gates["checks_file"]) is not None
+        except RunError:
+            opted_in = True
+        if opted_in:  # a state the kernel's jq may still read must not pass unjudged
+            return refuse(f"CODE GATE CHECK CANNOT READ {state_path.name} (W4-9): it is not a JSON object this "
+                          f"check can parse, so its code gates cannot be judged; write it as plain JSON")
         return 0
     project = state_path.parent
     seen_path = project / gates["runs_dir"] / "gate-status.json"
@@ -686,8 +699,9 @@ def _hook(args: argparse.Namespace) -> int:
     if tier in ADVISORY_TIERS and seen.get(pin_key) in BLOCKING_TIERS:
         tier = seen[pin_key]
     advisory = tier in ADVISORY_TIERS
-    pin_changed = seen.get(pin_key) != tier
-    seen[pin_key] = tier
+    pin_changed = not pre and seen.get(pin_key) != tier  # only a write that landed pins the tier
+    if not pre:
+        seen[pin_key] = tier
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
     checks_error = None
@@ -721,6 +735,9 @@ def _hook(args: argparse.Namespace) -> int:
     if pre or not ident:  # the write may never land / no workflow to tie it to: store no acceptance
         new_seen = {k: v for k, v in seen_here.items() if k in new_seen}
     if (new_seen != seen_here or pin_changed) and checks is not None:  # no bookkeeping before a project opts in
+        if not pre:  # one workflow at a time per state file: an older identity's acceptance never comes back
+            for k in [k for k in seen if k.startswith(state_path.name + "#") and k != key]:
+                del seen[k]
         seen[key] = new_seen
         try:
             ensure_runs_dir(seen_path.parent)

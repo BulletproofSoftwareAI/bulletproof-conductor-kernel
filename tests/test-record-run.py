@@ -498,6 +498,64 @@ def test_review_round_4():
         check("fingerprinting never runs a configured core.fsmonitor", not marker.exists())
 
 
+def test_review_round_5():
+    with tempfile.TemporaryDirectory() as tmp:  # a byte-order mark does not make the state unjudged
+        p = project(tmp)
+        state = p / "conductor-state.json"
+        new = "\ufeff" + json.dumps({"project_name": "fixture", "tier": "STANDARD", "initiated_at": "x",
+                                     "verification_status": {"post_implementation": "pass"}})
+        rc, out, _ = pre_hook(p, {"file_path": str(state), "content": new})
+        check("a state with a byte-order mark is judged before the write", '"deny"' in out and "no recorded run" in out,
+              out)
+        state.write_text(new, encoding="utf-8")
+        rc, out, _ = hook(p)
+        check("and after it", rc == 2, f"rc={rc} {out}")
+        rc, out, _ = pre_hook(p, {"file_path": str(state), "content": "{not json"})
+        check("an opted-in state that cannot be parsed is refused", '"deny"' in out and "CANNOT READ" in out, out)
+
+
+def test_review_round_6():
+    with tempfile.TemporaryDirectory() as tmp:  # an older workflow identity's acceptance does not come back
+        p = project(tmp)
+        record(p)
+        write_state(p, {"post_implementation": "pass"}, initiated_at="A")
+        hook(p)
+        write_state(p, {}, initiated_at="B")
+        hook(p)
+        (p / "src" / "app.py").write_text("def add(a, b):\n    return 0\n")
+        write_state(p, {"post_implementation": "pass"}, initiated_at="A")
+        rc, out, _ = hook(p)
+        check("restoring an older workflow's passing state on changed code is refused", rc == 2, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # a denied proposal does not pin a tier
+        p = project(tmp)
+        state = p / "conductor-state.json"
+        write_state(p, {}, tier="MINOR")
+        hook(p)
+        new = json.dumps({"project_name": "fixture", "tier": "STANDARD", "initiated_at": "2026-12-21T00:00:00Z",
+                          "verification_status": {"post_implementation": "pass"}})
+        pre_hook(p, {"file_path": str(state), "content": new})
+        write_state(p, {"post_implementation": "pass"}, tier="MINOR")
+        rc, out, _ = hook(p)
+        check("a denied STANDARD proposal does not pin the tier", rc == 0 and "advisory tier" in out, f"rc={rc} {out}")
+    with tempfile.TemporaryDirectory() as tmp:  # a symlinked runs folder is never written through
+        p = project(tmp)
+        shared = Path(tmp) / "shared"
+        shared.mkdir()
+        os.symlink(shared, p / ".conductor" / "runs")
+        rc, out, err = record(p)
+        check("record refuses to write through a symlinked runs folder", rc == 2 and not any(shared.iterdir()), err)
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        (p / ".conductor" / "checks.json").write_text('{"format": "bulletproof.checks.v1", "checks": ' +
+                                                      "[" * 100000 + "]" * 100000 + "}")
+        write_state(p, {"post_implementation": "pass"})
+        rc, out, _ = hook(p)
+        check("a checks file too deep to parse refuses the gate", rc == 2 and "checks.json" in out, f"rc={rc} {out}")
+        (p / ".conductor" / "checks.json").write_text('{"format": "bulletproof.checks.v1", "checks": {}}')
+        rc, out, err = record(p)
+        check("record with no declared checks exits 2", rc == 2 and "declares no checks" in err, err)
+
+
 def test_exec_hook():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
@@ -525,7 +583,7 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)
