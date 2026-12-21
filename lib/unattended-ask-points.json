@@ -209,7 +209,7 @@
       "anchor": "**Escalation (P1).**",
       "asks": "The operator's answer to a review-budget escalation (accept the open items, authorize one more round, or stop).",
       "unattended": "default",
-      "behaviour": "Ask nobody: the review-budget decision line stands (CARRY_FORWARD continues with the findings as open items, STOP ends the run), and review-budget.py answer refuses in an unattended run."
+      "behaviour": "Ask nobody: the review-budget decision line stands (CARRY_FORWARD continues with the findings as open items unless a phase exit needs the reviewer's passing verdict, where the run ends; STOP ends the run), and review-budget.py answer refuses."
     },
     {
       "id": "recovery-unclassifiable",
@@ -338,6 +338,14 @@
       "asks": "The operator's acceptance of a review-backlog item instead of a fix.",
       "unattended": "default",
       "behaviour": "No acceptance (review-budget.py backlog close refuses it): the item is fixed in the batch; one still open at the exit keeps the exit waiting and is listed in the final report."
+    },
+    {
+      "id": "budget-verdict-exit",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "**A budget decision is not a gate verdict.**",
+      "asks": "Whether to accept open items as a gate's verdict when a phase exit needs the reviewer's passing verdict and the review loop ended without it.",
+      "unattended": "default",
+      "behaviour": "Ask nobody: the exit stays blocked and the run ends at that exit with the open items in its report."
     }
   ]
 }
