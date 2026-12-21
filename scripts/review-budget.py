@@ -156,7 +156,8 @@ Exit status contract (what the conductor acts on):
              printed; the conductor must not proceed as if the gate passed. A corrupt block is never repaired or reset (a
              reset would give a capped gate fresh rounds).
   answer  0 ANSWERED, recorded; 2 refused (usage or state error, an unknown, answered or
-             superseded escalation, an option it does not offer, a stopped run, a gate that is
+             superseded escalation, an option it does not offer, any answer but stop_run on a
+             stopped run, a gate that is
              not carried forward or out of extra rounds, empty operator text, an unattended run)
              or not written: nothing recorded.
   run     the validator's own exit status (0: it answered), except:
@@ -512,6 +513,9 @@ def check_budget_block(state, state_path):
         if e.get("answer") == "authorize_extra_round" and e.get("id") not in bound:
             raise UsageError(f"{where}: escalation {e.get('id')} was answered authorize_extra_round "
                              f"but has no authorization record")
+    if not rb.get("stopped") and any(e.get("decision") == "STOP" or e.get("answer") == "stop_run"
+                                     for e in rb.get("escalations", [])):
+        raise UsageError(f"{where}.stopped is empty, but an escalation records that the run stopped")
     for k in auth_count:
         if k not in rb.get("gates", {}):
             raise UsageError(f"{where}.authorizations name gate {k}, which has no record")
@@ -531,6 +535,11 @@ def check_budget_block(state, state_path):
             # latest authorization was recorded (that would let an authorization be re-earned).
             raise UsageError(f"{where}.gates[{name!r}].rounds_used is below the {auths[-1]['rounds_used']} "
                              f"its latest authorization recorded")
+        counted = [h.get("round") for h in g.get("history", []) if isinstance(h, dict)
+                   and not h.get("over_cap") and _is_count(h.get("round"))]
+        if counted and int(g.get("rounds_used") or 0) < max(counted):
+            raise UsageError(f"{where}.gates[{name!r}].rounds_used ({g.get('rounds_used')!r}) is below "
+                             f"round {max(counted)} its history records")
         if int(g.get("extra_rounds") or 0) != auth_count.get(name, 0):
             # The counter is a cache of the recorded authorizations; a counter without its
             # records (or records without the counter) would let a state edit buy rounds.
@@ -915,13 +924,11 @@ def cmd_round(a):
             reason = f"gate {key} already stopped the run at its cap of {cap} review rounds"
             return _stop_even_unwritten(a.state, reason, try_save(a.state, state, lock_error))
 
-        # A gate that was carried forward gets no more review rounds, but a review that still
-        # reaches it (a later work item under the same gate id, say) has its findings read and
-        # recorded like a round at the cap: a new stop-level finding still stops the run,
-        # and nothing a reviewer reports is dropped.
         # Past the cap: a carried-forward gate, or any gate whose rounds are used up (a gate that
-        # passed its last allowed round, say). Such a review is recorded but never counts as a
-        # round, so no number of clean re-reviews can run a gate's count past its ceiling.
+        # passed its last allowed round, say). Such a review (a later work item under the same
+        # gate id, say) has its findings read and recorded like a round at the cap, so a new
+        # stop-level finding still stops the run and nothing a reviewer reports is dropped, but
+        # it never counts as a round: no number of re-reviews runs a gate's count past its ceiling.
         was_carried = gate.get("status") == "carried_forward"
         over_cap = (gate.get("status") == "carried_forward"
                     or int(gate.get("rounds_used") or 0) >= cap)
@@ -939,6 +946,14 @@ def cmd_round(a):
             # next round) already recorded.
             id_label = f"{round_no}a" if int(gate.get("extra_rounds") or 0) else None
         findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"], id_label)
+        # One finding per identity (id digest, severity): a file that lists the same finding
+        # twice must not make two open items. A stop-level copy wins over a plain one.
+        unique = {}
+        for f in findings:
+            k = (f[DIGEST_FIELD], f["severity"])
+            if k not in unique or (stops_run(f, cfg, a.reviewer) and not stops_run(unique[k], cfg, a.reviewer)):
+                unique[k] = f
+        findings = [f for f in findings if unique.get((f[DIGEST_FIELD], f["severity"])) is f]
         resolved_keys = {k for k, _ in resolved}
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
         # Items the operator reopened for this extra round: resolved only when the reviewer
@@ -962,12 +977,12 @@ def cmd_round(a):
             # The same unresolved finding reported again is already an open item. Ids come from
             # reviewers and repeat ("HIGH-1"), so a re-report must match on id, severity and
             # category, and a stop-level finding is never set aside as a re-report.
-            known = {(_key_of(i), i.get("severity"), i.get("category")) for i in rb["open_items"]
+            known = {(_key_of(i), i.get("severity")) for i in rb["open_items"]
                      if i.get("phase") == a.phase and i.get("gate") == a.gate
                      and i.get("status") in ("open", "blocks_run")}
             findings = [f for f in findings
                         if stops_run(f, cfg, a.reviewer)
-                        or (f[DIGEST_FIELD], f["severity"], f["category"]) not in known]
+                        or (f[DIGEST_FIELD], f["severity"]) not in known]
         findings += carried
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
@@ -1046,6 +1061,10 @@ def cmd_round(a):
             escalation = escalate(rb, a, gate, cap, "over_cap_review" if over_cap else "cap_reached",
                                   decision, residual, reason, cfg["max_authorized_extra_rounds"])
         write_error = try_save(a.state, state, lock_error)
+        if not write_error and decision in ("CARRY_FORWARD", "STOP"):
+            # Still under the lock: the emitter rewrites the state file, and a round or an
+            # answer that ran between our write and its rewrite would otherwise be lost.
+            run_emitter(a.state)
     finally:
         if fd is not None:
             os.close(fd)
@@ -1054,8 +1073,6 @@ def cmd_round(a):
             return _stop_even_unwritten(a.state, reason, write_error)
         raise UsageError(f"state not written ({a.state}): {write_error}; round {round_no} of gate "
                          f"{key} was NOT recorded and its decision ({decision}) is withheld")
-    if decision in ("CARRY_FORWARD", "STOP"):
-        run_emitter(a.state)
     print(f"REVIEW-BUDGET: {decision}")
     print(f"REASON: {_one_line(reason)}")
     if decision == "REVISE":
@@ -1088,8 +1105,8 @@ def escalate(rb, a, gate, cap, trigger, decision, findings, reason, allowance=0)
         question = (f"Review gate {a.phase}:{a.gate} is at its cap of {cap} rounds with {what}. "
                     + ("Accept them as open items and continue, authorize exactly one more review "
                        "round, or stop the run?" if can_extend else
-                       "Its extra rounds are used up. Accept them as open items and continue, or "
-                       "stop the run?"))
+                       "No extra round can be authorized for it. Accept them as open items and "
+                       "continue, or stop the run?"))
     for e in rb["escalations"]:
         if e.get("phase") == a.phase and e.get("gate") == a.gate and e.get("status") == "pending":
             e["status"] = "superseded"
@@ -1138,7 +1155,7 @@ def cmd_answer(a):
     nor a stale approval buys a round. The state file cannot authenticate the operator: this
     is an audited record of the answer, with the operator's words, not proof of who gave it."""
     cfg, _ = load_config()
-    if not re.fullmatch(r"ESC-[1-9][0-9]{0,5}", a.escalation or ""):
+    if not re.fullmatch(r"ESC-[1-9][0-9]*", a.escalation or ""):
         raise UsageError("--escalation must be an escalation id such as ESC-3 (the ESCALATION-ID line)")
     verbatim = _operator_text(a.operator_verbatim, "--operator-verbatim")
     question = _operator_text(a.question, "--question")
@@ -1229,14 +1246,14 @@ def cmd_answer(a):
             rb["cap_hits"].append(dict({"at": now(), "kind": "review_rounds", "phase": phase,
                                         "gate": gate_name, "used": used, "reason": reason}, **hit))
         write_error = try_save(a.state, state, None)
+        if not write_error and hit is not None:
+            run_emitter(a.state)  # under the lock, as in cmd_round
     finally:
         if fd is not None:
             os.close(fd)
     if write_error:
         raise UsageError(f"state not written ({a.state}): {write_error}; the answer to "
                          f"{a.escalation} was NOT recorded")
-    if hit is not None:
-        run_emitter(a.state)
     print("REVIEW-BUDGET: ANSWERED")
     print(f"REASON: {_one_line(reason)}")
     return 0
@@ -1528,11 +1545,11 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
                              "finding_ids": [item["id"]]}
         if state_error is None:
             state_error = try_save(a.state, state, lock_error)
+        if state_error is None:
+            run_emitter(a.state)  # under the lock, as in cmd_round
     finally:
         if fd is not None:
             os.close(fd)
-    if state_error is None:
-        run_emitter(a.state)
     if timed_out:
         print("VALIDATION-STATUS: TIMEOUT")
         print("VERDICT: ERROR")
@@ -1663,7 +1680,7 @@ def main(argv=None):
         p.print_usage(sys.stderr)
         return 2
     except UsageError as e:
-        print(f"review-budget: ERROR: {e}", file=sys.stderr)
+        print(f"review-budget: ERROR: {_one_line(e)}", file=sys.stderr)
         return 2
 
 

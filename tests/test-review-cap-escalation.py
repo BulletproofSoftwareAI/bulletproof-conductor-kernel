@@ -31,7 +31,7 @@ fixture tests of scripts/review-budget.py:
      extra round.
 
 REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
-the released 0.2.15 script fails 48 of the 57 checks (jsonschema installed); the ones it passes
+the released 0.2.15 script fails 51 of the 62 checks (jsonschema installed); the ones it passes
 are behaviour it already had (the cap ends the loop, a stopped run stays stopped), the under-cap
 control, and refusals it gets right only because it has no `answer` subcommand.
 
@@ -233,10 +233,11 @@ check(rc == 0 and out.startswith("REVIEW-BUDGET: PASS") and line(out, "ESCALATE:
       "C: a clean extra round that resolves the item passes, and the item is resolved", f"rc={rc} {out} {items}")
 
 d, state, ff, esc_id = capped()
-answer(state, esc_id)
+rc0, out0, _ = answer(state, esc_id)
 rc, out, err = review(state, write(d, [], "empty.json"))
 items = budget(state).get("open_items", [])
-check(rc == 11 and line(out, "ESCALATE: ") is not None and "HIGH-1" in (line(out, "ESCALATE: ") or "")
+gate = budget(state).get("gates", {}).get("2:post_architect", {})
+check(rc0 == 0 and gate.get("rounds_used") == 3 and not gate.get("over_cap_attempts") and rc == 11 and line(out, "ESCALATE: ") is not None and "HIGH-1" in (line(out, "ESCALATE: ") or "")
       and [(i.get("id"), i.get("status")) for i in items] == [("HIGH-1", "open")],
       "C: an extra round that neither reports nor resolves the item does not pass: it stops at the cap, "
       "the item open once", f"rc={rc} {out} {items}")
@@ -371,6 +372,40 @@ before = sha(state)
 refused(review(state, ff), state, before, "a state that dropped an authorization record its escalation needs",
         "no authorization record")
 
+d, state = project()
+fc = write(d, CRIT, "crit.json")
+review(state, fc)
+review(state, fc)  # STOP
+with open(state) as f:
+    doc = json.load(f)
+doc["review_budget"]["stopped"] = None
+with open(state, "w") as f:
+    json.dump(doc, f)
+before = sha(state)
+refused(review(state, fc, gate="post_ciso"), state, before,
+        "a state whose stop record was removed while an escalation records the STOP", "stopped is empty")
+
+d, state, ff, esc_id = capped()
+answer(state, esc_id)
+review(state, write(d, {"findings": [], "resolved": ["HIGH-1"]}, "resolved.json"))  # round 3 passes
+with open(state) as f:
+    doc = json.load(f)
+doc["review_budget"]["gates"]["2:post_architect"]["rounds_used"] = 2
+with open(state, "w") as f:
+    json.dump(doc, f)
+before = sha(state)
+refused(review(state, ff), state, before, "a state whose round count was rolled back below its history",
+        "history records")
+
+d, state, ff, esc_id = capped()
+answer(state, esc_id)
+twice = write(d, [{"id": "HIGH-1", "severity": "HIGH", "category": "design"},
+                  {"id": "HIGH-1", "severity": "HIGH", "category": "naming"}], "twice.json")
+rc, out, err = review(state, twice)
+items = [i for i in budget(state).get("open_items", []) if i.get("id") == "HIGH-1"]
+check(rc == 11 and len(items) == 1 and (line(out, "ESCALATE: ") or "").count("HIGH-1") == 1,
+      "C: a findings file that lists the reopened item twice leaves one open item", f"rc={rc} {items} {out}")
+
 # E. accept_open_items and stop_run ----------------------------------------------------------
 d, state, ff, esc_id = capped()
 rc, out, err = answer(state, esc_id, "accept_open_items", "Accept them.", "Accept the open items?")
@@ -465,17 +500,31 @@ else:
     check(not bad_states and {"pending", "answered", "superseded", "auth", "stopped"} <= kinds,
           f"I: all {len(STATES)} fixture states (pending, answered, superseded, authorized, stopped) "
           f"validate against the kernel schema", "; ".join(bad_states[:3]) + f" kinds={kinds}")
+    import copy
     with open(STATES[-1]) as f:
-        doc = json.load(f)
-    (doc.get("review_budget", {}).get("escalations") or [{}])[0].update({"decision": "STOP",
-                                                    "options": ["authorize_extra_round", "stop_run"]})
+        base = json.load(f)
+    base.setdefault("review_budget", {})
+    if not base["review_budget"].get("escalations"):  # the negative control's states have none
+        base["review_budget"]["escalations"] = [{}]
+    esc0 = base["review_budget"]["escalations"][0]
+    for k in ("answer", "answered_at", "operator_verbatim", "question_asked", "recorded_by"):
+        esc0.pop(k, None)
+    esc0.update({"decision": "STOP", "options": ["stop_run"], "status": "pending"})
+    errs = [e.message for e in validator.iter_errors(base)]
+    check(not errs, "I: control: a pending STOP escalation offering only stop_run validates", "; ".join(errs[:2]))
+    doc = copy.deepcopy(base)
+    doc["review_budget"]["escalations"][0]["options"] = ["authorize_extra_round", "stop_run"]
     check(any(True for _ in validator.iter_errors(doc)),
           "I: the schema refuses a STOP escalation that offers an extra round")
-    e0 = (doc.get("review_budget", {}).get("escalations") or [{}])[0]
-    e0.update({"options": ["stop_run"], "status": "answered", "answer": "authorize_extra_round",
-               "answered_at": "x", "operator_verbatim": "x", "question_asked": "x"})
+    doc = copy.deepcopy(base)
+    doc["review_budget"]["escalations"][0].update({
+        "status": "answered", "answer": "authorize_extra_round", "answered_at": "2026-12-20T10:00:00Z",
+        "operator_verbatim": "x", "question_asked": "x"})
     check(any(True for _ in validator.iter_errors(doc)),
           "I: the schema refuses a STOP escalation answered authorize_extra_round")
+    doc["review_budget"]["escalations"][0]["answer"] = "stop_run"
+    errs = [e.message for e in validator.iter_errors(doc)]
+    check(not errs, "I: control: the same STOP escalation answered stop_run validates", "; ".join(errs[:2]))
 
 for t in TMP:
     shutil.rmtree(t, ignore_errors=True)

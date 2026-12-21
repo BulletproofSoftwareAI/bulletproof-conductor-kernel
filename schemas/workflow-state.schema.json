@@ -547,6 +547,7 @@
               "trigger",
               "decision",
               "question",
+              "rounds_used",
               "options",
               "status"
             ],
