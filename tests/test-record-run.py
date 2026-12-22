@@ -11,6 +11,7 @@ Run: python3 tests/test-record-run.py
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -969,6 +970,17 @@ def test_a_project_too_large_for_the_time_limit():
         path.write_text(passed.replace('"pass"', '"pending"'))
         rc, out, _ = slow_hook("proj", path, passed, "--pre")
         check("time limit: a gate set back in a run the design gate is for is refused", '"deny"' in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # accepted before; then the run becomes one the design gate is for
+        p = project(tmp)
+        path = p / "conductor-state.json"
+        write_state(p, {"post_implementation": "pass"}, current_phase={"number": 4})
+        record(p)
+        check("time limit: control, the gate is accepted at first", hook(p)[:2] == (0, ""), hook(p))
+        path.write_text(path.read_text().replace('"soc"', '"software"'))
+        rc, out, _ = slow_hook("proj", path)
+        check("time limit: a gate judged again because the run changed its kind blocks", rc == 2 and '"block"' in out, out)
+        rc, out, _ = hook(p)
+        check("time limit: and it is still judged on the next write", rc == 2 and '"block"' in out, out)
     for slow in ("shared", "proj"):
         with tempfile.TemporaryDirectory() as tmp:  # a linked state: judged in two folders within one limit
             p = project(tmp)
@@ -1028,6 +1040,9 @@ def test_conversions_are_the_ones_git_makes():
             ("core.eol=crlf with crlf", "*.txt crlf", {"core.eol": "crlf"}, True),
             ("core.autocrlf=true with crlf=input", "*.txt crlf=input", {"core.autocrlf": "true"}, False),
             ("eol=crlf", "*.txt eol=crlf", {}, True),
+            ("text=input with eol=crlf", "*.txt text=input eol=crlf", {}, True),
+            ("core.autocrlf=true with an unknown text value and -crlf", "*.txt text=foo -crlf",
+             {"core.autocrlf": "true"}, False),
             ("core.autocrlf=true with eol=lf", "*.txt eol=lf", {"core.autocrlf": "true"}, False)]:
         with tempfile.TemporaryDirectory() as tmp:
             p = project(tmp)
@@ -1047,6 +1062,23 @@ def test_conversions_are_the_ones_git_makes():
                 check(f"line endings, {name}: a change to CRLF is seen", fp(p) != as_git_lists(p))
 
 
+    for name, content in [("a lone CR", b"a\nb\rc\nd\n"), ("unprintable bytes", b"a\n\x01\x02\x03\nb\n"),
+                          ("a NUL byte", b"a\n\0b\n")]:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = project(tmp)
+            git(p, "config", "core.autocrlf", "true")
+            git(p, "config", "core.safecrlf", "false")
+            (p / "a.x").write_bytes(content)
+            git(p, "add", "a.x")
+            git(p, "commit", "-q", "-m", "binary for git")
+            (p / "a.x").unlink()
+            git(p, "checkout", "--", "a.x")
+            check(f"line endings, {name}: git does not convert the file (the case is what it says)",
+                  (p / "a.x").read_bytes() == content, (p / "a.x").read_bytes())
+            (p / "a.x").write_bytes(content.replace(b"\n", b"\r\n"))
+            check(f"line endings, {name}: a change to CRLF is seen", fp(p) != as_git_lists(p))
+
+
 def test_what_git_has_staged_and_fetches():
     with tempfile.TemporaryDirectory() as tmp:  # a submodule that is not checked out, moved on in the index
         p = project(tmp)
@@ -1058,9 +1090,22 @@ def test_what_git_has_staged_and_fetches():
         check("submodule: a new commit staged for one that is not checked out is seen", fp(p) != before)
         git(p, "commit", "-q", "-m", "moved")
         check("submodule: and counts as in the commit", fp(p) == as_git_lists(p))
-        (p / "v" / ".git").mkdir()
-        check("submodule: a .git that is no repository is not read as the one around it",
-              rr._worktree_entry(p / "v", "sha1", f"160000 {'2' * 40}") == "160000 unknown")
+        for made in ("files without a .git", "a .git that is no repository"):
+            if made.startswith("a "):
+                (p / "v" / ".git").mkdir()
+            (p / "v" / "code.py").write_text("x = 1\n")
+            try:
+                said = fp(p)
+            except rr.RunError as exc:
+                said = str(exc)
+            check(f"submodule: {made}: refused by name, an edit there would not be seen",
+                  "v " in said and "no commit" in said, said)
+        shutil.rmtree(p / "v")
+        (p / "v").mkdir()
+        git(p, "rm", "-q", "--cached", "v")
+        before = fp(p)
+        git(p, "commit", "-q", "-m", "gone")
+        check("submodule: a removal that is staged counts as in its commit", before == fp(p) == as_git_lists(p))
     with tempfile.TemporaryDirectory() as tmp:  # a partial clone in which git would fetch what is missing
         p = project(tmp)
         marker = Path(tmp) / "started"
@@ -1099,6 +1144,28 @@ def test_a_state_reached_through_links():
         os.symlink("../proj/conductor-state.json", far / "conductor-state.json")
         rc, out, _ = pre_hook(app, {"file_path": str(far / "conductor-state.json"), "content": passed})
         check("linked state: a folder in the middle of a chain of links is judged too", '"deny"' in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # two links in the folder, STANDARD is pinned under the second name
+        app, shared, passed = linked(tmp)
+        os.replace(app / "conductor-state.json", app / "first.json")
+        os.symlink("../shared/conductor-state.json", app / "conductor-state.json")
+        os.symlink("conductor-state.json", app / "active.json")
+        hook(app)
+        minor = passed.replace("STANDARD", "MINOR")
+        (shared / "conductor-state.json").write_text(minor.replace('"pass"', '"pending"'))
+        for name in ("conductor-state.json", "active.json"):
+            rc, out, _ = pre_hook(app, {"file_path": str(app / name), "content": minor})
+            check(f"linked state: the pinned tier holds through {name}", '"deny"' in out, out)
+    for first in ("conductor-state.json", "active.json"):  # x/first -> app/state -> shared/data.json
+        with tempfile.TemporaryDirectory() as tmp:
+            app, shared, passed = linked(tmp)
+            os.replace(shared / "conductor-state.json", shared / "data.json")
+            (app / "conductor-state.json").unlink()
+            os.symlink("../shared/data.json", app / "conductor-state.json")
+            far = Path(tmp) / "x"
+            far.mkdir()
+            os.symlink("../proj/conductor-state.json", far / first)
+            rc, out, _ = pre_hook(app, {"file_path": str(far / first), "content": passed})
+            check(f"linked state: {first} to a state to a file of another name is judged", '"deny"' in out, out)
     with tempfile.TemporaryDirectory() as tmp:  # beside the project's own state
         app, shared, passed = linked(tmp)
         record(app)

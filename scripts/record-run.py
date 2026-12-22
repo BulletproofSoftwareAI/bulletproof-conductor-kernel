@@ -277,12 +277,16 @@ def _worktree_entry(full: Path, algo: str, known: str | None = None, attrs: dict
         if not os.path.lexists(full / ".git"):  # asked there, git would answer for the repository around it
             if mode_known != "160000":
                 return None  # a folder where a file was; its files are listed themselves
-            return known if not any(full.iterdir()) else "160000 unknown"  # a submodule that is not checked out
+            if not any(full.iterdir()):
+                return known  # a submodule that is not checked out
+            raise RunError(NO_COMMIT.format(full.name))
         try:
             prefix, _, head = _git(full, "rev-parse", "--show-prefix", "HEAD").decode().partition("\n")
-            return f"160000 {head.strip()}" if not prefix else "160000 unknown"  # a prefix: the repository around it
         except (RunError, OSError, subprocess.TimeoutExpired):
-            return "160000 unknown"
+            prefix, head = "?", ""
+        if prefix:  # nothing readable, or the answer of the repository around it
+            raise RunError(NO_COMMIT.format(full.name))
+        return f"160000 {head.strip()}"
     if not stat.S_ISREG(info.st_mode):
         return None
     mode = "100755" if info.st_mode & 0o100 else "100644"
@@ -314,20 +318,35 @@ def _worktree_entry(full: Path, algo: str, known: str | None = None, attrs: dict
     return f"{mode} {oid}"
 
 
+NO_COMMIT = ("the folder {} is a repository of its own (a submodule or a nested repository) with no commit that can be "
+             "read, so a change in it would not be seen; commit in it, check the submodule out again, or ignore it")
 LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 
 
 def _checked_out_as_crlf(attrs: dict[str, str], crlf: tuple[bool, bool], raw: bytes) -> bool:
     """Whether every line of `raw` ends in CRLF and git writes this file so (gitattributes(5): text, its older name
     crlf, and eol). `crlf`: what the configuration asks for, for a file marked as text and for one without a mark."""
-    text, eol = attrs.get("text") or attrs.get("crlf"), attrs.get("eol")
-    if text in ("unset", "input") or not raw.count(b"\n") == raw.count(b"\r\n") > 0:
+    marks, eol = ("set", "unset", "input", "auto"), attrs.get("eol")
+    text = next((attrs[k] for k in ("text", "crlf") if attrs.get(k) in marks), None)  # another value is no mark
+    if text == "unset" or not raw.count(b"\n") == raw.count(b"\r\n") > 0:
         return False
-    if (text == "auto" or not text and not eol) and b"\0" in raw:
-        return False  # git takes it for a binary file
+    if (text == "auto" or not text and eol not in ("lf", "crlf")) and _binary_for_git(raw):
+        return False
     if eol in ("lf", "crlf"):
         return eol == "crlf"
+    if text == "input":
+        return False
     return crlf[0] if text in ("set", "auto") else crlf[1]
+
+
+def _binary_for_git(raw: bytes) -> bool:
+    """git's own test for a file without a mark (convert.c): a NUL byte, a CR that ends no line, or more than one
+    unprintable byte in 128 printable ones."""
+    if b"\0" in raw or raw.count(b"\r") != raw.count(b"\r\n"):
+        return True
+    body = raw.translate(None, b"\r\n")
+    odd = len(body) - len(body.translate(None, bytes(c for c in range(32) if c not in b"\b\t\x1b\x0c") + b"\x7f"))
+    return (len(body) - odd) >> 7 < odd - raw.endswith(b"\x1a")
 
 
 def _setting(project: Path, key: str) -> str:
@@ -397,6 +416,8 @@ def code_fingerprint(project: Path) -> dict[str, Any]:
         if mode == "160000":  # the commit a submodule is to have, also when it is not checked out
             known[rel] = f"{mode} {oid}"
         known.setdefault(rel, f"{mode} {oid}")
+    for rel in [r for r, entry in known.items() if entry.startswith("160000 ") and r not in staged]:
+        del known[rel]  # a submodule taken out of the index: what is left of it is listed as untracked
     new = _git(project, "ls-files", "-z", "--others", "--exclude-standard", "--", ".").split(b"\0")
     untracked = {e.decode("utf-8", "surrogateescape").rstrip("/") for e in new if e}
     names = untracked | set(known)
@@ -1523,7 +1544,7 @@ def cmd_hook(args: argparse.Namespace) -> int:
     GIT_TIMEOUT[0] = 20  # inside the hook's 30 s budget
 
     def _deadline(_sig, _frm):
-        raise Deadline("the check did not finish within its limit of 25 s")
+        raise Deadline("the check took longer than its limit of 25 s")
     if hasattr(signal, "SIGALRM"):  # say so before the harness's 30 s timeout passes the write in silence
         signal.signal(signal.SIGALRM, _deadline)
         signal.alarm(25)
@@ -1645,26 +1666,40 @@ def _hook(args: argparse.Namespace) -> int:
                       f"record`.")
     real = Path(file_path).resolve()
     canon = {n.casefold(): n for n in STATE_FILES}  # case-insensitive file systems: one file, two spellings
-    named = canon.get(os.path.basename(file_path).casefold())
     target = canon.get(real.name.casefold())
-    if named is None and target is None:
-        return 0
     # a link is judged as the file it points to, in that file's project, and in the project the link itself is in
     here = Path(os.path.realpath(os.path.dirname(file_path) or "."), os.path.basename(file_path))
-    places = [(real, target)] if target is not None else [(here, named)]
-    for _ in range(40):  # the system follows no longer chain
-        if target is None or not here.is_symlink():
-            break
-        if here.parent not in [path.parent for path, _ in places] and _opted_in(here.parent):
-            places.append((here, canon.get(here.name.casefold(), here.name)))
-        onward = os.path.join(here.parent, os.readlink(here))
-        here = Path(os.path.realpath(os.path.dirname(onward)), os.path.basename(onward))
+    chain = [here]
+    while chain[-1].is_symlink() and len(chain) < 42:  # the system follows no longer chain
+        onward = os.path.join(chain[-1].parent, os.readlink(chain[-1]))
+        chain.append(Path(os.path.realpath(os.path.dirname(onward)), os.path.basename(onward)))
+    first = (real, target) if target is not None else next(
+        ((link, canon[link.name.casefold()]) for link in chain if link.name.casefold() in canon), None)
+    if first is None:
+        return 0
+    by_folder: dict[Path, tuple[Path, str]] = {}  # a folder is judged once, under a state file's name if it has one
+    for link in chain[:-1]:
+        known_name = canon.get(link.name.casefold())
+        if link.parent != first[0].parent and _opted_in(link.parent) and (known_name or link.parent not in by_folder):
+            by_folder[link.parent] = (link, known_name or link.name)
+    places = [first, *by_folder.values()]
     if len(places) > 1:  # one limit for both: when it is over, one of them may not be judged at all
         AT_STAKE[0] = refuse
     said = [_judge_state(pre, tool, ti, gates_cfg, path, str(name), refuse) for path, name in places]
     refusals = [text for kind, text in said if kind == "refuse"]
     notes = [text for kind, text in said if kind == "note"]
     return refuse(" ".join(refusals)) if refusals else note(" ".join(notes)) if notes else 0
+
+
+def _store_seen(seen_path: Path, seen: dict[str, Any]) -> None:
+    try:
+        ensure_runs_dir(seen_path.parent)
+        _atomic_write(seen_path, (json.dumps(seen, indent=2, sort_keys=True) + "\n").encode())
+    except (OSError, RunError):
+        try:  # stale bookkeeping must not vouch for a later write: without it every gate is judged again
+            seen_path.unlink()
+        except OSError:
+            pass
 
 
 def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any], state_path: Path, state_name: str,
@@ -1748,6 +1783,12 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         AT_STAKE[0] = refuse_now  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
     scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
+    if turned and not advisory and any(_satisfying(vs.get(g), advisory) for g in gates["code_gates"]):
+        AT_STAKE[0] = refuse_now
+        if not pre and seen_here and not linked:  # judged again on later writes too, should the time run out now
+            seen_here = {}
+            seen[key] = {}
+            _store_seen(seen_path, seen)
     if first:
         notes.append(OLDER_RUN)
     if scope == "judge" and pre and state.get("current_phase") is not None and _phase(state) is None:
@@ -1802,14 +1843,7 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         del seen[k]
     if (new_seen != seen_here or pin_changed or stale) and checks is not None and not linked:
         seen[key] = new_seen
-        try:
-            ensure_runs_dir(seen_path.parent)
-            _atomic_write(seen_path, (json.dumps(seen, indent=2, sort_keys=True) + "\n").encode())
-        except (OSError, RunError):
-            try:  # stale bookkeeping must not vouch for a later write: without it every gate is judged again
-                seen_path.unlink()
-            except OSError:
-                pass
+        _store_seen(seen_path, seen)
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "
                   "declared checks. " + " | ".join(refusals) + f". Run `{SELF} record` in the "
