@@ -6,8 +6,8 @@ Every model turn re-sends the whole conversation, so a run costs mostly turns ×
 
 Foreground agents sent in one message run at the same time. The call returns when they are done and costs no turn.
 
-- **Headless runs (`claude -p`, the Agent SDK): polling is prevented.** The hook `scripts/efficiency-guard.py` changes every agent dispatch in a conductor workflow to a foreground one, so there is nothing to wait for. It never denies a call, it is not a security control, and on an internal error the call goes through unchanged.
-- **Everywhere else polling is only discouraged,** by the prompt (`lib/dispatcher-core.md` §2.10): in interactive sessions, in auto permission mode (Claude Code can refuse a call that a hook changed), for forks, and inside an agent that waits for its own command. An interactive session has less reason to poll: Claude Code wakes it when a background agent is done. The hook leaves it alone because it could change nothing there: by default (fork mode) an interactive session starts every agent in the background and ignores a request to wait (tested on 2.1.354).
+- **Headless runs (`claude -p`, the Agent SDK without a person attending): polling between the conductor and its agents is prevented.** The hook `scripts/efficiency-guard.py` changes every agent dispatch in a conductor workflow to a foreground one, so there is nothing to wait for. It never denies a call, it is not a security control, and on an internal error the call goes through unchanged.
+- **Everywhere else polling is only discouraged,** by the prompt (`lib/dispatcher-core.md` §2.10): in interactive sessions, in Agent SDK sessions that a person attends, in auto permission mode (Claude Code can refuse a call that a hook changed), for forks, and inside an agent that waits for its own command. An interactive session has less reason to poll: Claude Code wakes it when a background agent is done. The hook leaves it alone because it could change nothing there: by default (fork mode) an interactive session starts every agent in the background and ignores a request to wait (tested on 2.1.354).
 
 ## 2. A context cap of 150,000 tokens
 

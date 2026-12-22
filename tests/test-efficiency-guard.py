@@ -81,14 +81,8 @@ with open(os.path.join(ROOT, "lib", "dispatcher-core.md"), encoding="utf-8") as 
     core = fh.read()
 check("### 2.10 Waiting for Agents (No Polling)" in core and "Never wait with `sleep`" in core and "claude --autocompact 150k" in core, "the canonical block has both rules")
 
-wait = re.search(r"`(while kill -0 .*?)`", core).group(1)
-for code, expected in (("exit 0", 0), ("exit 1", 1), ("still working", 1)):
-    log = os.path.join(WORK, "log")
-    with open(log, "w", encoding="utf-8") as fh:
-        fh.write(code + "\n")
-    done = subprocess.run(["bash", "-c", wait.replace("<pid>", "999999").replace("<log>", log)], capture_output=True)
-    check(done.returncode == expected, f"the documented wait for a long command returns {expected} after {code!r}")
-check("curl -sf --max-time 5 --retry 60" in core, "the documented wait for a service cannot hang on a silent one")
+check("take the result from its exit code, never from its output" in core and "kill -0" not in core, "the result of a long command is its exit code")
+check("with a Bash `timeout` of 600000: `curl -sf --max-time 5 --retry 60" in core, "the documented wait for a service cannot hang on a silent one")
 texts = ""
 for path in ("CHANGELOG.md", "docs/EFFICIENCY.md", "skills/workflow-reference/SKILL.md", "skills/workflow-reference/references/phase-workflows.md"):
     with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
@@ -96,6 +90,7 @@ for path in ("CHANGELOG.md", "docs/EFFICIENCY.md", "skills/workflow-reference/SK
 check("performance(sized)" not in texts and "short concurrency" not in texts and "- `conductor-performance` agent: Load tests" in texts,
       "the performance phase is the full one: no text names a check that conductor-dev does not ship")
 check("Every figure includes the full performance phase" in texts, "the savings are stated with the full performance phase")
+check("Agent SDK sessions that a person attends" in texts, "EFFICIENCY.md names attended SDK sessions, which the hook leaves alone")
 
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)
