@@ -39,6 +39,11 @@ Resolve the real number at runtime, in this order:
 > tripped at 120K of a 500K window (24%), not at 60%. `lib/dispatcher-core.md`
 > had it right all along: "60% of the model's window", a ratio, not a constant.
 
+> **The 150K cap is the window, not a threshold.** Inside a conductor workflow the
+> effective window itself is set to 150,000 (`autoCompactWindow` in each agent's
+> frontmatter, `claude --autocompact 150k` for the orchestrator). The ratios above
+> still apply to it: 60% of 150K is 90,000 tokens.
+
 ## Code Quality vs Context Usage
 
 Percentages below are of the effective window, same as everywhere else on this
@@ -56,9 +61,9 @@ page. These are directional heuristics, not measurements.
 | Status | % Range | Spawn Behavior | Context Transfer | Checkpoint |
 |--------|---------|---------------|------------------|------------|
 | HEALTHY | 0-40% | Standard | Full spec + BRD excerpt + interfaces | Not required |
-| MONITOR | 40-50% | Lean | Essential spec sections + BRD ID + minimal signatures | Recommended |
-| APPROACHING | 50-60% | Checkpoint-first | Checkpoint summary + current spec only | Mandatory |
-| CRITICAL | >60% | Lean spawn, small returns | Checkpoint summary only; full handoff written to file | Mandatory (no halt) |
+| MONITOR | 40-50% | Lean | Essential spec sections + BRD ID + minimal signatures, and the paths of everything the task or review needs | Recommended |
+| APPROACHING | 50-60% | Checkpoint-first | Checkpoint summary, and the paths of everything the task or review needs | Mandatory |
+| CRITICAL | >60% | Lean spawn, small returns | Checkpoint summary, and the paths of everything the task or review needs; full handoff written to file | Mandatory (no halt) |
 
 > **Do not halt or ask the operator to start a new session at CRITICAL.**
 > Write the full handoff, save `session-state` via `memory_scratch`, and keep

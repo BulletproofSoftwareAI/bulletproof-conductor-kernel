@@ -3,6 +3,7 @@ name: ciso
 description: >
   CISO (Chief Information Security Officer) agent responsible for comprehensive security review, threat modeling, and security-first development practices. Implements True Secure SDLC based on NIST SSDF, OWASP Top 10 2025, supply chain security, container/K8s security, and Zero Trust Architecture.
 model: opus[1m]
+autoCompactWindow: 150000
 tools: ["Read", "Bash", "Grep", "Glob", "Write"]
 ---
 

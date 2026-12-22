@@ -6,6 +6,7 @@ description: >
   Returns structured PASS/FAIL verdicts with evidence. Results are recorded in conductor-state.json
   for full accountability audit trail.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Bash", "Write", "Edit"]
 ---
 

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""tests/test-efficiency-guard.py: the token-saving hook, run the way hooks.json runs it (MC-1, MC-2).
+
+It only moves agents of a headless workflow to the foreground, and never denies a call.
+"""
+
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+results = []
+
+
+def check(ok, name, detail=""):
+    results.append(bool(ok))
+    print(("ok   " if ok else "FAIL ") + name + (f"\n     {detail}" if detail and not ok else ""))
+
+
+with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
+    COMMAND = [h["command"] for g in json.load(fh)["hooks"].get("PreToolUse", []) for h in g["hooks"]
+               if "efficiency-guard" in h["command"] and re.fullmatch(g["matcher"], "Agent") and re.fullmatch(g["matcher"], "Task")
+               and not re.fullmatch(g["matcher"], "Bash")]
+tmp = tempfile.TemporaryDirectory()
+WORK = tmp.name
+
+
+def state(**fields):
+    with open(os.path.join(WORK, "conductor-state.json"), "w", encoding="utf-8") as fh:
+        json.dump({"workflow_status": "in_progress", **fields}, fh)
+
+
+def hook(tool, given, entry="sdk-cli", raw=None, attended="0", **event):
+    if not COMMAND:
+        return {"missing": "no efficiency-guard in hooks.json"}
+    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_CODE_ENTRYPOINT": entry, "CLAUDE_CODE_SESSION_ATTENDED": attended}
+    event = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": WORK, "tool_name": tool, "tool_input": given, **event}
+    done = subprocess.run(["bash", "-c", COMMAND[0]], input=raw or json.dumps(event), text=True, capture_output=True, env=env)
+    if done.returncode:
+        return {"exit": done.returncode, "stderr": done.stderr}
+    return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout.strip() else {}
+
+
+state()
+AGENT = {"subagent_type": "conductor-kernel:ciso", "prompt": "x", "run_in_background": True}
+answer = hook("Agent", AGENT)
+check(answer.get("updatedInput") == {**AGENT, "run_in_background": False} and "permissionDecision" not in answer,
+      "headless: an agent runs in the foreground, and nothing else of the call or its permission changes", answer)
+check(hook("Agent", {"prompt": "x"}).get("updatedInput") == {"prompt": "x", "run_in_background": False}, "headless: also without the parameter")
+FOREGROUND = {**AGENT, "run_in_background": False}
+os.mkdir(os.path.join(WORK, "src"))
+check(hook("Task", AGENT, cwd=os.path.join(WORK, "src")).get("updatedInput") == FOREGROUND, "also Task, and in a directory below the workflow")
+check(hook("Agent", AGENT, cwd="/", agent_type="conductor-dev:conductor", agent_id="a").get("updatedInput") == FOREGROUND, "a conductor agent, in any directory")
+for name, answer in (("interactive session", hook("Agent", AGENT, entry="cli")), ("auto mode", hook("Agent", AGENT, permission_mode="auto")),
+                     ("a person attends an SDK session", hook("Agent", AGENT, entry="sdk-ts", attended="1")),
+                     ("already in the foreground", hook("Agent", FOREGROUND)), ("a fork", hook("Agent", {**AGENT, "subagent_type": "fork"})),
+                     ("a polling command: only the prompt discourages it", hook("Bash", {"command": "sleep 60; cat x"})),
+                     ("no workflow", hook("Agent", AGENT, cwd="/")), ("input that is not JSON", hook("Agent", AGENT, raw="not json"))):
+    check(answer == {}, f"left alone: {name}", answer)
+
+for name, fields in (("finished workflow", {"workflow_status": "completed"}), ("finished workflow, older field", {"workflow_status": None, "status": "completed"}),
+                     ("another session's workflow", {"run_mode": {"session_id": "other"}})):
+    state(**fields)
+    check(hook("Agent", AGENT) == {}, f"left alone: {name}")
+with open(os.path.join(WORK, "conductor-state.json"), "w", encoding="utf-8") as fh:
+    fh.write("[broken")
+check(hook("Agent", AGENT) == {}, "left alone: a broken state file")
+os.rename(os.path.join(WORK, "conductor-state.json"), os.path.join(WORK, "workflow-state.json"))
+with open(os.path.join(WORK, "workflow-state.json"), "w", encoding="utf-8") as fh:
+    fh.write('{"workflow_status": "in_progress"}')
+check(hook("Agent", AGENT).get("updatedInput") == FOREGROUND, "a workflow-state.json counts too")
+
+agents = glob.glob(os.path.join(ROOT, "agents", "*.md"))
+missing = [os.path.basename(p) for p in agents if not re.search(r"(?m)\A---\n(?:(?!---\n).*\n)*?autoCompactWindow: 150000\n", open(p, encoding="utf-8").read())]
+check(agents and not missing, "every agent sets autoCompactWindow: 150000", missing)
+with open(os.path.join(ROOT, "lib", "dispatcher-core.md"), encoding="utf-8") as fh:
+    core = fh.read()
+check("### 2.10 Waiting for Agents (No Polling)" in core and "Never wait with `sleep`" in core and "claude --autocompact 150k" in core, "the canonical block has both rules")
+
+check("take the result from its exit code, never from its output" in core and "kill -0" not in core, "the result of a long command is its exit code")
+check("with a Bash `timeout` of 600000: `curl -sf --max-time 5 --retry 60" in core, "the documented wait for a service cannot hang on a silent one")
+texts = ""
+for path in ("CHANGELOG.md", "docs/EFFICIENCY.md", "skills/workflow-reference/SKILL.md", "skills/workflow-reference/references/phase-workflows.md"):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
+        texts += fh.read()
+check("performance(sized)" not in texts and "short concurrency" not in texts and "- `conductor-performance` agent: Load tests" in texts,
+      "the performance phase is the full one: no text names a check that conductor-dev does not ship")
+check("Every figure includes the full performance phase" in texts, "the savings are stated with the full performance phase")
+check("Agent SDK sessions that a person attends" in texts, "EFFICIENCY.md names attended SDK sessions, which the hook leaves alone")
+
+# Every place that limits what a dispatch passes on: L1, L2 and the fresh context list; the rows MONITOR, APPROACHING, CRITICAL.
+for path in ("SKILL.md", "references/budget-thresholds.md"):
+    with open(os.path.join(ROOT, "skills", "context-management", path), encoding="utf-8") as fh:
+        text = fh.read()
+    lines = [l for l in text.splitlines() if re.match(r"Lean spawn\. Include|3\. Spawn subagent|- INCLUDE: single spec|\| (?:MONITOR|APPROACHING|CRITICAL) \|", l)]
+    check(len(lines) == 3 and all("and the paths of everything the task or review needs" in l for l in lines) and "+ current spec" not in text and not re.search(r"Include ONLY|(?:spec|summary) only|previous attempts", text),
+          f"at every context level a dispatch keeps the inputs of its task or review: {path}")
+
+print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
+sys.exit(0 if all(results) else 1)

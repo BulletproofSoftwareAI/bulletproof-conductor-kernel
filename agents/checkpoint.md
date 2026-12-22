@@ -3,6 +3,7 @@ name: checkpoint
 description: >
   Provides durable execution through automatic state checkpointing, enabling workflows to resume exactly where they stopped after interruption, crash, or timeout. Manages checkpoint save, list, resume, inspect, and delete operations with layered storage and automatic pruning.
 model: haiku
+autoCompactWindow: 150000
 tools: ["Read", "Write", "Edit", "Bash"]
 ---
 

@@ -9,6 +9,7 @@ description: >
   first-issue document. Runs in Phase 7 closeout. Optionally invokes an operator-configured
   doc-sync hook after generation.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Glob", "Write", "Bash"]
 ---
 

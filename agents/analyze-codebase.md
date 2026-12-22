@@ -3,6 +3,7 @@ name: analyze-codebase
 description: >
   Use this agent for comprehensive codebase analysis including directory structure, file inventory, architecture diagrams, and code quality assessment. Supports parallel 7-file brownfield analysis mode for existing projects.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Bash", "Grep", "Glob", "Write", "Task"]
 ---
 

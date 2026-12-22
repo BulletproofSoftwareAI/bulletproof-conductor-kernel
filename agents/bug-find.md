@@ -3,6 +3,7 @@ name: bug-find
 description: >
   Use this agent for systematic debugging and troubleshooting when encountering bugs, errors, or unexpected behavior in code.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
 ---
 

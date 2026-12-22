@@ -3,6 +3,7 @@ name: critic
 description: >
   Skeptical validator and gap detector that operates at critical workflow checkpoints. Supports advisory and blocking modes based on conductor tier classification. Scrutinizes every deliverable, trusts nothing, verifies everything against specifications, and ensures completeness before allowing workflow progression. Integrates at 7 conductor checkpoints including post-BRD extraction, post-architect decomposition, post-CISO review, post-QA testing, post-implementation, pre-release, and post-pentest verification.
 model: opus[1m]
+autoCompactWindow: 150000
 tools: ["Read", "Bash", "Grep", "Glob", "Write", "Skill"]
 ---
 

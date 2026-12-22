@@ -1,5 +1,5 @@
 {
-  "description": "Conductor state tracking and validation hooks, and the code-gate check: a code gate is satisfied only by a recorded run of the project's declared checks (W4-9, docs/RECORDED-RUNS.md)",
+  "description": "Conductor state tracking and validation hooks, and the code-gate check: a code gate is satisfied only by a recorded run of the project's declared checks (W4-9, docs/RECORDED-RUNS.md); and the efficiency guard, which only saves tokens (docs/EFFICIENCY.md)",
   "hooks": {
     "SessionStart": [
       {
@@ -47,6 +47,16 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\" --pre",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/efficiency-guard.py\"",
+            "timeout": 10
           }
         ]
       }

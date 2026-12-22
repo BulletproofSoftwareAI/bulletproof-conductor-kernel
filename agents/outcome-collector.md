@@ -7,6 +7,7 @@ description: >
   successful outcome, capacity hours released, and escalation rate. Extends Agent Economics
   with value measurement.
 model: haiku
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Glob", "Write"]
 ---
 

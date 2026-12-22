@@ -3,6 +3,7 @@ name: compliance
 description: >
   Use this agent for regulatory compliance checking, policy enforcement, audit preparation, and compliance documentation. Handles SOC 2, GDPR, HIPAA, PCI-DSS, license compliance (SBOM), and policy-as-code validation.
 model: opus[1m]
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Glob", "Write", "Bash"]
 ---
 

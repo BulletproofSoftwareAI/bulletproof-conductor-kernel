@@ -14,6 +14,8 @@ This follows the settled intent for unattended runs: the conductor stops only fo
 
 The escalation points of the canonical dispatcher block (`lib/dispatcher-core.md`) are classified here, and conductor-dev classifies its own copy in `commands/conduct.md`.
 
+Start a headless run with `claude --autocompact 150k -p "..."`. The flag is what keeps the orchestrator under about 150,000 tokens ([`EFFICIENCY.md`](EFFICIENCY.md)).
+
 ## The table
 
 | Ask point | Where | What it waits for | Unattended | What happens |
