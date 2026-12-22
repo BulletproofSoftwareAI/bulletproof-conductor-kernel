@@ -57,15 +57,15 @@ NETWORK = re.compile(START + r"(?:\S*/)?(?:curl|wget|nc|ncat|http|https|pg_isrea
                      r"(?:\[|\btest)\s+(?:!\s+)?-S\s")
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 DURATION = r"(?:\d+(?:\.\d+)?|\.\d+)[smhd]?"
-SLEEP = re.compile(START + r"(?:/usr/bin/|/bin/)?sleep((?:[ \t]+[^\s;&|(){}<>`]+)+)")
+SLEEP = re.compile(START + r"(?:/usr/bin/|/bin/)?g?sleep((?:[ \t]+[^\s;&|(){}<>`]+)+)")
 TIMEOUT = r"\bg?timeout\s+(?:-\S+\s+)*(" + DURATION + r")\s+"
 TIMEOUT_SHELL = re.compile(TIMEOUT + r"(?:ba|z|da)?sh\s+-\w*c\s+('[^']*'|\"(?:\\.|[^\"\\])*\")")
 TIMEOUT_WAIT = re.compile(TIMEOUT + r"(?:sleep\s+(" + DURATION + r")|tail\s+(?!.*--pid)(?:-\S+\s+)*-\w*[fF]\w*[^;&|\n]*)")
-FOLLOW = re.compile(START + r"tail\s+(?![^;&|\n]*--pid)(?:-\S+\s+)*-\w*[fF]\w*\b[^;&|\n]*(?![^;&|\n]*[;&|\n])")
+FOLLOW = re.compile(START + r"tail\s+(?![^;&|\n]*--pid)(?:-\S+\s+)*(?:-\w*[fF]\w*|--follow\S*)(?=\s)[^;&|\n]*(?!&(?!&)|[^;&|\n])")
 DO, DONE = r"[;\n]\s*do(?=[\s;])", r"[;\n&)}]\s*done(?![\w.=/-])"
 LOOP = re.compile(r"(^|[;&|(){}`\n!]|\b(?:do|then|else|if)\s)\s*(for|while|until)\b((?:(?!" + DO + r").)*)" + DO
                   + r"((?:(?!" + DO + "|" + DONE + r").)*)" + DONE, re.S)
-BACKGROUND = r"\s*&(?!&)(?!\s*wait\b)"
+BACKGROUND = r"\s*&(?!&)(?!\s*(?:\w+=\$!\s*[;\n]\s*)?wait\b)"
 KEYWORDS = {"do", "then", "else", "elif", "if", "fi", "done", "for", "while", "until", "!", "time", "in", "case", "esac"}
 LOOK = {"[", "[[", "]", "]]", "test", "true", "false", ":", "break", "continue", "exit", "return", "sleep", "echo",
         "printf", "cat", "tail", "head", "ls", "stat", "wc", "grep", "egrep", "fgrep", "rg", "jq", "sed", "awk", "tr",
@@ -78,9 +78,23 @@ GIT_LOOK = {"status", "log", "diff", "show", "rev-parse", "branch", "ls-files"}
 
 def closing(text, i, opened, closed):
     """The index after the bracket that closes the one before i, past quotes."""
-    depth = 1
+    depth, words = 1, []
     while i < len(text) and depth:
         c = text[i]
+        mark = HEREDOC.match(text, i) if c == "<" and text[i - 1] != "<" else None
+        if mark:
+            words.append(mark.group(2))
+            i = mark.end()
+            continue
+        if c == "\n" and words:  # skip the bodies: a bracket or a quote in them closes nothing
+            i += 1
+            while words and i < len(text):
+                end = text.find("\n", i)
+                end = len(text) if end < 0 else end
+                if text[i:end].strip() == words[0]:
+                    words.pop(0)
+                i = end + 1
+            continue
         if c == "\\":
             i += 1
         elif c == "'":
@@ -142,7 +156,7 @@ def shell_text(command, strings=None, scripts=None):
             end = (command.find("'", i + 1) + 1 or n + 1) if c == "'" else end_of_string(command, i + 1)
             inner, before = command[i + 1:end - 1], "".join(out)[-80:]
             strings.append(inner)
-            if re.search(r"(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\s*$", before):
+            if re.search(r"(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\s*$|\beval\s*$", before):
                 out.append("\n" + shell_text(inner, strings, scripts) + "\n")
             elif re.fullmatch(DURATION + r"|\$\{?\w+\}?", inner):
                 out.append(inner)
@@ -154,7 +168,8 @@ def shell_text(command, strings=None, scripts=None):
             i = end
         elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
             i = command.find("\n", i) if "\n" in command[i:] else n
-        elif command.startswith("((", i) and not re.search(r"\bfor\s*$", "".join(out[-5:])):
+        elif (command.startswith("((", i) and command[closing(command, i + 2, "(", ")"):][:1] == ")"
+              and not re.search(r"\bfor\s*$", "".join(out[-5:]))):
             end = closing(command, i + 1, "(", ")")
             inner = command[i + 2:end - 2].strip()
             if out and out[-1] == "$":
@@ -205,7 +220,7 @@ def seconds(args, variables):
         name = re.fullmatch(r"\$\{?(\w+)\}?", word)
         if name:
             word = variables.get(name.group(1), "")
-        total += duration(word) if re.fullmatch(DURATION, word) else UNKNOWN_SLEEP
+        total += UNBOUNDED if word == "infinity" else duration(word) if re.fullmatch(DURATION, word) else UNKNOWN_SLEEP
     return total
 
 
@@ -262,31 +277,35 @@ def script_sleep(script):
     """Seconds a program given with -c sleeps, unless it probes a service."""
     if re.search(r"\b(?:urllib|http|socket|requests|httpx|subprocess)\b", script):
         return 0.0
-    times = re.search(r"\brange\(\s*(\d+)\s*\)", script)
-    factor = int(times.group(1)) if times else UNBOUNDED if re.search(r"\bwhile\b", script) else 1
+    times = re.search(r"\brange\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?(?:,\s*(\d+)\s*)?\)", script)
+    first, last, step = (int(g) if g else None for g in times.groups()) if times else (0, 0, 0)
+    factor = len(range(*((first,) if last is None else (first, last, step or 1)))) if times else UNBOUNDED if re.search(r"\bwhile\b", script) else 1
     return factor * sum(float(n) for n in re.findall(r"\bsleep\(\s*(\d+(?:\.\d+)?)\s*\)", script))
 
 
 def analyse(command):
     """(seconds of waiting, does the command only wait and look, does it sleep and read a task's output)."""
+    seen = []
+
     def limited_shell(m):
-        waited, looks, _ = analyse(m.group(2)[1:-1])
+        waited, looks, reads_one = analyse(m.group(2)[1:-1])
+        seen.append(reads_one)
         return f"sleep {min(waited, duration(m.group(1))):.3f}" + ("" if looks else "; work")
 
     strings, scripts = [], []
     text = TIMEOUT_SHELL.sub(limited_shell, command)
     text = shell_text(text, strings, scripts)
-    text = TIMEOUT_WAIT.sub(lambda m: f"sleep {min(duration(m.group(1)), duration(m.group(2) or m.group(1))):.3f}", text)
-    text = re.sub(r"\d*>&\d|&?\d*>>?\s*/dev/null", " ", text)
-    inline = sum(script_sleep(x) for x in scripts)
     reads = TASK_OUTPUT.search("\n".join([text, *strings])) is not None
+    text = TIMEOUT_WAIT.sub(lambda m: f"sleep {min(duration(m.group(1)), duration(m.group(2) or m.group(1))):.3f}", text)
+    text = re.sub(r"\d*>&\d|&?\d*>>?\s*(?!/dev/tcp/)[^\s;&|()<>]+", " ", text)
+    inline = sum(script_sleep(x) for x in scripts)
     variables = dict(re.findall(r"(?:^|[\s;])(\w+)=(\d+(?:\.\d+)?[smhd]?)(?=[\s;]|$)", text))
     # What runs in the background does not hold the command: (sleep 60; kill $P) &, { ...; } &, sleep 5 &
     text = re.sub(r"\([^()]*\)" + BACKGROUND + r"|\{[^{}]*\}" + BACKGROUND, " ", text)
     text = re.sub(r"\bsleep[ \t]+[^\s&;]+[ \t]*" + BACKGROUND, " ", text)
     text = FOLLOW.sub(f"\nsleep {UNBOUNDED}\n", text)
     looks = only_looks(text)
-    reads_task = reads and (inline > 0 or SLEEP.search("\n" + text) is not None)
+    reads_task = any(seen) or reads and (inline > 0 or SLEEP.search("\n" + text) is not None)
     while True:
         m = LOOP.search(text)
         if not m:
@@ -297,7 +316,8 @@ def analyse(command):
             continue
         inner = head + "\n" + body
         wait = sum(seconds(x, variables) for x in SLEEP.findall("\n" + inner))
-        if NETWORK.search("\n" + inner) or not only_looks(body):
+        # A loop that runs a program, in its condition or in its body, probes or works.
+        if NETWORK.search("\n" + inner) or not only_looks(body) or (kind != "for" and not only_looks(head)):
             replacement = " work "
         else:
             replacement = f"\nsleep {wait * iterations(kind, head, variables):.0f}\n" if wait else " true "
@@ -307,10 +327,11 @@ def analyse(command):
 
 def saves_work(command):
     """True for the git commands an agent needs to hand over: nothing that reads much or runs a program."""
-    for part in re.split(r"&&|[;&|\n(){}`]", shell_text(command)):
+    text = re.sub(r"\d*>&\d|&?\d*>>?\s*/dev/null", " ", shell_text(command))
+    for part in re.split(r"&&|[;&|\n(){}`]", text):
         part = part.strip().rstrip("$").strip()
-        if part and not re.fullmatch(r"cat|cd\s+[^\s<>]+|git\s+(?:-C\s+[^\s<>]+\s+)?(?:(?:status|add|commit|rev-parse|push)\b[^<>]*|"
-                                     r"log\s+(?:--oneline\s+)?-n?\s?\d{1,2}(?:\s+--oneline)?|diff\s+--(?:stat|name-only)\b[^<>]*)", part):
+        if part and not re.fullmatch(r"cat|(?:tail|head)(?:\s+-n?\s?\d+)?|cd\s+[^\s<>]+|git\s+(?:-C\s+[^\s<>]+\s+)?(?:(?:status|add|commit|rev-parse)\b[^<>]*|"
+                                     r"log\s+(?:--oneline\s+)?-n?\s?\d{1,2}(?:\s+--oneline)?|diff\s+--(?:stat|name-only)(?:\s+[^\s<>-][^\s<>]*)*)", part):
             return False
     return "git" in command
 
@@ -397,6 +418,8 @@ def context_tokens(event):
             entry = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(entry, dict):
+            continue
         if entry.get("subtype") == "compact_boundary":
             return None  # compacted after the last recorded request; the next one will tell
         if not event.get("agent_id") and entry.get("isSidechain"):
@@ -405,7 +428,7 @@ def context_tokens(event):
         usage = message.get("usage") if entry.get("type") == "assistant" and isinstance(message, dict) else None
         if isinstance(usage, dict) and message.get("model") != "<synthetic>":
             keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-            return sum(usage.get(k) or 0 for k in keys)
+            return sum(usage[k] for k in keys if isinstance(usage.get(k), int))
     return None
 
 
@@ -468,9 +491,13 @@ def how_to_wait(event, env):
 def check_bash(event, env):
     command = str((event.get("tool_input") or {}).get("command") or "")
     waited, looks, reads_task = analyse(command)
+    limit = (event.get("tool_input") or {}).get("timeout")
+    if isinstance(limit, (int, float)) and limit > 0:  # the Bash tool ends the command then
+        waited = min(waited, limit / 1000)
     advice = how_to_wait(event, env)
     server = ("Waiting for a service to start is fine: probe it, e.g. "
-              "`for i in $(seq 1 60); do curl -sf URL && break; sleep 1; done`.")
+              "`for i in $(seq 1 60); do curl -sf URL && break; sleep 1; done`. A test that must let time pass "
+              "(an expiry, a lockout) sleeps inside its test program.")
     if reads_task:
         return deny(f"NO POLLING: this command sleeps and then reads the output of a background task. {advice}")
     if waited > MAX_WAIT:
@@ -504,7 +531,7 @@ def check_cap(event, env):
             "with git, and return its path. The orchestrator gives the remaining work to a fresh agent. Report every "
             "check you did not run as not run. If you have no Write tool, return your findings so far and list exactly "
             "what you did not review.")
-    if tool not in ("Agent", "Task"):
+    if tool not in ("Agent", "Task", "SendMessage"):
         return None
     over = over_cap(event, env)
     if not over:
@@ -556,6 +583,8 @@ def decide(event, env):
         return None
     tool = event.get("tool_name")
     decision = check_cap(event, env)
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task"):
+        waits_in_row(event, "work")
     if not decision and tool == "Bash":
         decision = check_bash(event, env)
     elif not decision and tool in ("Agent", "Task"):

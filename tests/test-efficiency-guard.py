@@ -10,6 +10,7 @@ Usage: python3 tests/test-efficiency-guard.py      Exit 0 = all pass.
 """
 
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -128,6 +129,18 @@ POLLS = {
     "shift in inline python": 'python3 -c "x = 1 << n"\nsleep 150; ls',
     "apostrophes in comments around a sleep": "# it's\nsleep 150\n# don't",
     "loop with its output redirected": "while [ ! -f x ]; do sleep 5; done 2>&1",
+    "follow, then more": "tail -f out.log; ls",
+    "follow into a pipe": "tail -f out.log | head -20",
+    "long form of follow": "tail --follow out.log",
+    "follow a task output under timeout": "timeout 25 tail -f /tmp/x/tasks/abc.output",
+    "a shell under timeout that reads a task output": "timeout 20 bash -c 'sleep 10; cat /tmp/x/tasks/abc.output'",
+    "nested subshells": "((sleep 120); ls)",
+    "sleep after a file redirect": "sleep >/tmp/out 120",
+    "range with a start": "python3 -c 'import time; [time.sleep(5) for _ in range(1, 30)]'",
+    "sleep infinity": "sleep infinity",
+    "gsleep": "gsleep 120; ls",
+    "sleep in eval": "eval 'sleep 120'; ls",
+    "wait for a saved pid": "sleep 120 & P=$!; wait $P; ls",
     "quoted duration": 'sleep "90"; ls',
     "counter loop": "i=0; while [ ! -f docs/r.md ] && [ $i -lt 1000 ]; do sleep 5; i=$((i+1)); done",
     "a network tool that is only a word": "for i in $(seq 1 60); do ls docker; [ -f x ] && break; sleep 5; done",
@@ -164,6 +177,12 @@ FINE = {
     "short file wait": "for i in 1 2 3 4 5; do [ -f port.txt ] && break; sleep 1; done; cat port.txt",
     "stop and check": "kill -TERM 4242; sleep 1; pgrep -f app",
     "no sleep": "git status --short",
+    "follow in the background": "tail -f server.log & ./run-tests.sh; kill $!",
+    "program as condition": "until make test; do sleep 2; done",
+    "scan status through a wrapper": 'while [ "$(bash "$CH" GET "/api/v1/scans/$SCAN_ID" | jq -r .data.status)" != completed ]; do sleep 10; done',
+    "database client": "until mysql -e 'select 1'; do sleep 1; done",
+    "probe in a script": "until ./scripts/healthcheck.sh; do sleep 1; done",
+    "probe in inline python": "until python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 1))'; do sleep 1; done",
     "probe with apostrophes in comments": "for i in $(seq 1 60); do\n  # check server's health\n  curl -sf http://127.0.0.1:8080/healthz && break\n  # don't spin\n  sleep 1\ndone",
     "sleep in a quoted commit message": 'git commit -m "wait: sleep 90; it is \\"fine\\""',
     "nested quotes in a probe": 'until [ "$(curl -s -H "A: b" http://127.0.0.1:8080/)" = ok ]; do sleep 1; done',
@@ -194,6 +213,11 @@ run_hook(bash("make test"), HEADLESS)
 row = [run_hook(bash("sleep 30; python3 parse.py out"), HEADLESS) for _ in range(4)]
 check(denied(row[3], "in a row"), "a long sleep counts as a wait even with a program after it", row)
 run_hook(bash("make test"), HEADLESS)
+row = [run_hook(e, HEADLESS) for _ in range(4) for e in (event("Edit", {"file_path": "a.py"}), bash("sleep 2; tail -5 dev.log"))]
+check(row == [{}] * 8, "edit, wait for the reload, look: never a row of waits", row)
+short = bash("until grep -q ready server.log; do sleep 1; done")
+short["tool_input"]["timeout"] = 5000
+check(run_hook(short, HEADLESS) == {}, "a wait that the Bash timeout ends after 5 s is a short wait")
 target = os.path.join(tmp.name, "victim")
 os.makedirs(target)
 os.symlink(target, os.path.join(WORK, ".conductor-cache"))
@@ -252,6 +276,10 @@ check(denied(run_hook(DISPATCH, {**HEADLESS, "CONDUCTOR_CONTEXT_CAP": "nonsense"
 usage(TRANSCRIPT, 150_000)
 check(run_hook(DISPATCH, HEADLESS) == {}, "at the cap: allowed")
 usage(TRANSCRIPT, 160_000)
+check(denied(run_hook(event("SendMessage", {"to": "x", "message": "go on"}), {}), "CONTEXT CAP"), "over the cap no agent is resumed either")
+with open(TRANSCRIPT, "a", encoding="utf-8") as fh:
+    fh.write('["usage"]\n')
+check(denied(run_hook(DISPATCH, HEADLESS), "CONTEXT CAP"), "a malformed record does not switch the cap off")
 with open(TRANSCRIPT, "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"type": "user", "message": {"content": "x" * 2_500_000}}) + "\n")
 check(denied(run_hook(DISPATCH, HEADLESS), "CONTEXT CAP"), "a very large tool result does not hide the size")
@@ -290,5 +318,19 @@ for phrase in ("### 2.10 Waiting for Agents (No Polling)", "several calls in ONE
 check("at 60% of the model's window" not in core, "canonical block: the window-relative rule that never fired is gone")
 
 tmp.cleanup()
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+spec = importlib.util.spec_from_file_location("guard", os.path.join(ROOT, "scripts", "efficiency-guard.py"))
+if os.path.isfile(spec.origin):
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    HEREDOC_COMMIT = """git commit -m "$(cat <<'EOF'\n1) Fixed "auth" bug (a -> b)\nEOF\n)\""""
+    for command, want in (("git add docs/handoffs/05.md && git commit -m 'handoff' 2>&1", True), ("git status 2>/dev/null", True),
+                          (HEREDOC_COMMIT, True), ("git add -A && git commit -q -m x 2>&1 | tail -3", True), ("git diff --stat", True),
+                          ("git commit -m 'a & b > c'", True), ("git diff --stat --patch", False), ("git diff", False),
+                          ("git status\nmake test", False), ("git -c alias.x='!make test' x", False), ("git push --exec='make test' . HEAD", False),
+                          ("git log -p", False), ("git commit -m \"$(make test)\"", False), ("cat big.log", False)):
+        got = getattr(guard, "saves_work", lambda _: None)(command)
+        check(got is want, f"over the cap, {'allowed' if want else 'denied'}: {command[:50]!r}", got)
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
