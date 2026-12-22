@@ -164,8 +164,8 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 **v0.2.17** — the release after v0.2.16. Fewer tokens per run:
 
-- In headless runs (`claude -p`, the Agent SDK), agents now run in the foreground, so the orchestrator no longer spends turns polling. This does not change interactive sessions.
-- What helps there is the context cap: every agent compacts at about 150,000 tokens, and you cap your own session by starting it with `claude --autocompact 150k`.
+- In headless runs (`claude -p`, unattended Agent SDK sessions), a workflow's agents now run in the foreground, so the orchestrator does not spend turns polling for them. Forks and runs in auto permission mode are left as they are. This does not change interactive sessions.
+- What helps there is the context cap: every agent has a context window of 150,000 tokens (Claude Code compacts somewhat before it is full), and you cap your own session by starting it with `claude --autocompact 150k`.
 
 No check was removed. See `CHANGELOG.md` and `docs/EFFICIENCY.md`.
 
