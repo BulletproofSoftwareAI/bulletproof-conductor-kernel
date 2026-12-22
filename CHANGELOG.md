@@ -31,6 +31,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   - A state file reached through a symbolic link is judged in the link's own project as well.
 - When a hand-written record cannot be moved aside, the message says so instead of "was moved".
 - **A run recorded after a release gate round can be tied to the release.** The code fingerprint leaves out the files the release gate writes under `.conductor/rc/<tag>/` and `compliance-evidence/attestations/`, by exact name; any other file there still counts. Where such files were there when a run was recorded, the run now reads as "of other code than is here now": record it again.
+- **A hook whose script is gone no longer blocks agents.** When a plugin update removes the running version in the middle of a session, its hook lines still run. python3 then exits 2, which Claude Code reads as a block: in a real session every Agent call was refused by the missing `scripts/efficiency-guard.py`, a hook that only saves tokens. Every line in `hooks/hooks.json` now looks for its script first. If it is gone, the help hooks (`session-start.sh`, `efficiency-guard.py`) do nothing, and the gates (`post-state-write.sh`, `code-gate-runs.sh`) say `NOT CHECKED` with the script's name and ask for a restart of Claude Code. **Limit:** they do not block without their script, so that gate is not enforced until the restart. `tests/test-hook-missing-script.py` (new CI step) runs every line with its script missing and with a script in its place.
 
 ## 0.2.17 — 2026-12-22
 
