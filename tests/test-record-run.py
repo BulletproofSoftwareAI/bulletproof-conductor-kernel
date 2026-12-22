@@ -94,10 +94,18 @@ def test_release_gate_output():
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("x")
         check("release gate: its evidence leaves a recorded run current", gate(p)[0] == 0, gate(p))
+        for n in ("junit/python.xml", "conductor-state.json"):
+            f = run / n
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+            check(f"release gate: its {n} leaves a recorded run current", gate(p)[0] == 0, gate(p))
+            f.unlink()
         for rel in (".conductor/rc/v1.0.0-rc.1/app.py", ".conductor/rc/v1.0.0-rc.1/artifacts/app.py",
                     ".conductor/rc/helpers/gate-result.json", ".conductor/rc/v1.0.0-rc.1/scans/semgrep.py",
                     ".conductor/rc/unversioned/scans/team-settings.json", ".conductor/rc/v1.0.0-rc.1/coverage-rules.json",
-                    ".conductor/rc/v1.0.0-rc.1/build-steps.log", ".conductor/rc/v1.0.0-rc.1/gate-result.json/app.py", "compliance-evidence/attestations/app.py",
+                    ".conductor/rc/v1.0.0-rc.1/build-steps.log",
+                    ".conductor/rc/v1.0.0-rc.1/junit/x.py", ".conductor/rc/v1.0.0-rc.1/junit/sub/python.xml",
+                    ".conductor/rc/helpers/conductor-state.json", ".conductor/rc/v1.0.0-rc.1/gate-result.json/app.py", "compliance-evidence/attestations/app.py",
                     "src/.conductor/rc/v1.0.0-rc.1/gate-result.json"):
             f = p / rel
             if f.parent.is_file():

@@ -44,7 +44,7 @@ On a STANDARD, MAJOR or CRITICAL run in the dev domain, Phase 3 starts only when
 
 A record belongs to the workflow it was made in: a later one in the same folder records its own runs (a rule the existing code meets by then says so in `already_met`) and accepts its own plan. A failing run holds for the rule as it was written, with its text, kind, test and `findings`; a finding added to a rule later needs a new failing run.
 
-Once Phase 3 has started, a rule keeps its first failing run. One whose text, kind or test is changed needs a new one, and the gate names it for review. If its test file or the test command differs at `--green`, the run counts, and the record and the gate name the rule as "test changed after the failing run" (or "test command changed ..."), for the reviewer. `already_met` cannot replace a failing run then. The hash is of the whole file, so a test added to it names every rule of that file.
+Once Phase 3 has started, a rule keeps its first failing run. One whose text, kind or test is changed needs a new one, and the gate names it for review. If its test file or the test command differs at `--green`, the run counts, and the record and the gate name the rule as "test changed after the failing run" (or "test command changed ..."), for the reviewer. `already_met` cannot replace a failing run then. The hash is of the whole file, so a test added to it names every rule of that file. From Phase 3 on, put the test that closes a finding into a new file and name that file in the finding's rule: `--red` and `--green` then record it, and the other rules stay unchanged. A test file that no rule names is covered only by the project's declared checks (`record`).
 
 The hooks write into `.conductor/runs/` only in a project that has `.conductor/checks.json` or `.conductor/design.json`. Elsewhere a run is judged in the same way but not remembered, so the note about an older run repeats.
 
@@ -71,6 +71,7 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 - **Whether the plan was read.** `accept-plan` records an acceptance, not a reading.
 - **A session started outside the project's folder.** Without a state file on the way up a builder is not judged; a note says so.
 - **Who writes code.** A planning builder, another agent or the orchestrator itself can write code; only the listed agents' dispatches are judged.
+- **Builders started from a Workflow script.** Claude Code (tried with 2.1.355) shows the hook no Agent call for them, and its SubagentStart event cannot stop them, so they start without a check of the plan or the failing tests. The state write into Phase 3 and both later gates still judge the run.
 - **Findings that were never recorded** as a review round, and whether the severity in the state is the reviewer's.
 - **Whether the operator really answered.** The hook keeps what Claude Code hands it as the result of the question tool. An agent can forge that with a shell command that writes the record or calls the hook, and it words the question itself, so the summary keeps the question.
 - **Going back to Phase 2** allows rules to be changed or removed. `design-red.json` keeps the first form of each under `revised`, and the gate names them for review. A state without an id or start time has no such memory, and one whose id is changed or taken away counts as another workflow.

@@ -218,8 +218,8 @@ _OUTBOX = re.compile(r"^\.conductor-audit-outbox\.(?:json|lock|spill-[0-9a-f]{32
                      r"(?:\.(?:[a-z0-9_]{8}\.tmp|corrupt-[0-9]+-[0-9]+))?$")
 
 
-# The files conductor-dev's release gate writes (scripts/rc-gate.py, GATE_OUTPUT), by name: any other file beside them
-# is code. An artifact counts as output only as a built package.
+# The files conductor-dev's release gate writes, by name: a name added to GATE_OUTPUT in its scripts/rc-gate.py must be
+# added here. Any other file beside them is code. An artifact counts as output only as a built package.
 _RC_TAG = r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-rc\.[1-9]\d*"
 _RELEASE_OUTPUT = re.compile(
     rf"compliance-evidence/attestations/{_RC_TAG}\.intoto\.jsonl"
@@ -227,7 +227,7 @@ _RELEASE_OUTPUT = re.compile(
     r"|tests-(?:python|node|configured)\.log|install-(?:python|node)\.log|build\.log|coverage-python\.json"
     r"|coverage-(?:node|configured)(?:\.(?:json|info|lcov|xml|txt))?|compliance-report\.(?:json|md|log)"
     r"|provenance-signing-key\.pub\.pem|scans/semgrep\.json|scans/(?:semgrep|gitleaks|trivy)\.(?:sarif|log)"
-    r"|scans/codehardener-(?:scan|findings)\.json"
+    r"|scans/codehardener-(?:scan|findings)\.json|conductor-state\.json|junit/[A-Za-z0-9._-]+\.xml"
     rf"|[A-Za-z0-9._-]+-{_RC_TAG}\.src\.tar|artifacts/[A-Za-z0-9._+-]+\.(?:whl|tar\.gz|tgz|zip))")
 
 
