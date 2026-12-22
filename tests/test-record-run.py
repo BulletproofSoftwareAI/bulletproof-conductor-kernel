@@ -1092,6 +1092,14 @@ def test_what_git_has_staged_and_fetches():
         check("submodule: and counts as in the commit", fp(p) == as_git_lists(p))
         (p / "v" / ".DS_Store").write_bytes(b"\0")
         check("submodule: a .DS_Store in one that is not checked out changes nothing", fp(p) == as_git_lists(p))
+        (p / "v" / ".DS_Store").unlink()
+        (p / "v" / ".DS_Store").mkdir()
+        (p / "v" / ".DS_Store" / "code.py").write_text("x = 1\n")
+        try:
+            said = fp(p)
+        except rr.RunError as exc:
+            said = str(exc)
+        check("submodule: a folder named .DS_Store is no such file", "no commit" in said, said)
         for made in ("files without a .git", "a .git that is no repository"):
             if made.startswith("a "):
                 (p / "v" / ".git").mkdir()

@@ -277,7 +277,8 @@ def _worktree_entry(full: Path, algo: str, known: str | None = None, attrs: dict
         if not os.path.lexists(full / ".git"):  # asked there, git would answer for the repository around it
             if mode_known != "160000":
                 return None  # a folder where a file was; its files are listed themselves
-            if not any(entry.name != ".DS_Store" for entry in full.iterdir()):  # macOS leaves one in any folder
+            # macOS leaves a .DS_Store file in any folder
+            if not any(e.name != ".DS_Store" or e.is_symlink() or not e.is_file() for e in full.iterdir()):
                 return known  # a submodule that is not checked out
             raise RunError(NO_COMMIT.format(full.name))
         try:
