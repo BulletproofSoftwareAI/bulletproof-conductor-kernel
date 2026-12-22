@@ -1090,6 +1090,8 @@ def test_what_git_has_staged_and_fetches():
         check("submodule: a new commit staged for one that is not checked out is seen", fp(p) != before)
         git(p, "commit", "-q", "-m", "moved")
         check("submodule: and counts as in the commit", fp(p) == as_git_lists(p))
+        (p / "v" / ".DS_Store").write_bytes(b"\0")
+        check("submodule: a .DS_Store in one that is not checked out changes nothing", fp(p) == as_git_lists(p))
         for made in ("files without a .git", "a .git that is no repository"):
             if made.startswith("a "):
                 (p / "v" / ".git").mkdir()
