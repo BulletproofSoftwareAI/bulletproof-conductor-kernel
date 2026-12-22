@@ -108,7 +108,7 @@ conductor-kernel/
 │   ├── lib/paths.sh                      # shared path resolution (audit DB, fallback, state dir)
 │   └── …                                 # maintainer instruments, code-mode and skill-promotion tooling
 ├── hooks/
-│   ├── hooks.json                        # SessionStart + PreToolUse + PostToolUse
+│   ├── hooks.json                        # SessionStart + PreToolUse (code gate, efficiency guard) + PostToolUse
 │   └── scripts/
 │       ├── session-start.sh              # writes a workflow status summary (conductor-last-status.txt)
 │       ├── post-state-write.sh           # warn-only schema check + phase-gate enforcement

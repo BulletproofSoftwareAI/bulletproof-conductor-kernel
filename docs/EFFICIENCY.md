@@ -16,7 +16,11 @@ claude --autocompact 150k                                              # interac
 claude --autocompact 150k -p "/conductor-dev:conduct new --prd PRD.md"  # headless
 ```
 
-Without the flag nothing caps the orchestrator. In a running session use `/autocompact 150k`.
+Without it nothing caps the orchestrator; the run works, but costs more. To make it permanent for a project, put `"autoCompactWindow": 150000` in its `.claude/settings.json` before the session starts. In a running session, `/autocompact 150k` works too, and also saves that size to your user settings for the current model.
+
+## The short concurrency check
+
+Without a stated performance target, conductor-dev runs one short concurrency check instead of the full performance phase. Its starvation limits were tuned on one fault in one application, so it can miss other faults, and a pass is no load test.
 
 ## The polling check
 
