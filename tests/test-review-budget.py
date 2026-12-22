@@ -422,12 +422,12 @@ for _ in range(100):
 time.sleep(0.5)
 p.send_signal(signal.SIGTERM)
 try:
-    rc = p.wait(timeout=5)
+    rc = p.wait(timeout=90)  # the audit step may still run (60 s at most), then the reader has 10 s
 except subprocess.TimeoutExpired:
     p.kill()
     rc = "still running"
 p.stdout.close()
-check(len(hits) == 1 and rc == -signal.SIGTERM, "a reader that has stopped does not hold up the cap hit", f"rc={rc} hits={json.dumps(hits)}")
+check(len(hits) == 1 and rc in (-signal.SIGTERM, -signal.SIGALRM), "a reader that has stopped does not hold up the cap hit", f"rc={rc} hits={json.dumps(hits)}")
 
 def wait_for(path, seconds=60):
     end = time.monotonic() + seconds
@@ -534,14 +534,42 @@ for tail, hits_due in (("sleep 300", 1), ("exit 0", 0)):
     check(rc == -signal.SIGTERM and len(hits) == hits_due, f"a stop signal while the handlers go ends the runner ({tail})",
           f"rc={rc} hits={len(hits)}")
 
+# 2c5h. An alarm that the caller has set holds after an answer too.
+alarmed = "import os, signal, sys; signal.alarm(6); os.execv(sys.executable, [sys.executable] + sys.argv[1:])"
+d, state = project()
+p = subprocess.Popen([sys.executable, "-c", alarmed, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label",
+                      "agy", "--", "sh", "-c", "head -c 1000000 /dev/zero"], stdout=subprocess.PIPE, env=clean_env())
+try:
+    rc = p.wait(timeout=60)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = p.wait() and "still running"
+p.stdout.close()
+check(rc == -signal.SIGALRM, "the caller's own alarm still ends the runner", f"rc={rc}")
+
+# 2c5i. A stop signal that the caller has blocked stays blocked: only the caller's alarm ends the runner here.
+blocking = "import signal; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]); " + alarmed
+d, state = project()
+p = subprocess.Popen([sys.executable, "-c", blocking, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label",
+                      "agy", "--", "sh", "-c", "head -c 1000000 /dev/zero"], stdout=subprocess.PIPE, env=clean_env())
+p.stdout.read(1)  # the handlers have been given back, and nobody reads on
+p.send_signal(signal.SIGTERM)
+try:
+    rc = p.wait(timeout=60)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = p.wait() and "still running"
+p.stdout.close()
+check(rc == -signal.SIGALRM, "a stop signal the caller has blocked stays blocked", f"rc={rc}")
+
 # 2c5e. A stop signal while the audit step runs: the state stays locked until that step has ended, and a caller that reads
 # gets the whole result, however long the step took.
 for when in ("while the validator runs", "during the audit step"):
     d, state = project()
     slow = os.path.join(d, "emitter.py")
     with open(slow, "w") as f:
-        f.write(f"import time\nopen({d + '/audits'!r}, 'w').close()\ntime.sleep(4)\nopen({d + '/audited'!r}, 'w').close()\n")
-    p = subprocess.Popen([sys.executable, "-c", patched, SCRIPT, slow, '{"stopped": 2, "hit": 2}', "run", "--state", state,
+        f.write(f"import time\nopen({d + '/audits'!r}, 'w').close()\ntime.sleep(9)\nopen({d + '/audited'!r}, 'w').close()\n")
+    p = subprocess.Popen([sys.executable, "-c", patched, SCRIPT, slow, '{"stopped": 6, "hit": 6}', "run", "--state", state,
                           "--phase", "2", "--gate", "g", "--label", "agy", "--budget", "3", "--", "sh", "-c",
                           f"echo partial; : > '{d}/runs'; sleep 300"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env())
@@ -560,7 +588,7 @@ for when in ("while the validator runs", "during the audit step"):
 d, state = project()
 quiet = os.path.join(d, "emitter.py")
 open(quiet, "w").close()
-p = subprocess.Popen([sys.executable, "-c", patched, SCRIPT, quiet, '{"stopped": 3, "hit": 3}', "run", "--state", state,
+p = subprocess.Popen([sys.executable, "-c", patched, SCRIPT, quiet, '{"stopped": 6, "hit": 6}', "run", "--state", state,
                       "--phase", "2", "--gate", "g", "--label", "agy", "--budget", "1", "--", "sh", "-c",
                       "head -c 600000 /dev/zero; sleep 300"],
                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env())
@@ -570,7 +598,7 @@ while True:
     if not piece:
         break
     out += piece
-    time.sleep(0.4)
+    time.sleep(0.8)
 rc = p.wait(timeout=60)
 p.stdout.close()
 check(rc == 124 and len(out) > 600000 and b"REVIEW-BUDGET: CARRY_FORWARD" in out,

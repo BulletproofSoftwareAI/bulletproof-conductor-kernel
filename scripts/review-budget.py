@@ -288,13 +288,14 @@ PAUSE = []  # the limit that holds now, if any
 def stop_signals_act(seconds=None):
     """From here on a stop signal ends this process at once. One that was only noted so far, or `seconds`, limits how long
     the caller may pause in reading: then SIGALRM ends the process, also while Python itself shuts down."""
-    signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)  # none falls between the two kinds of handler
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)  # none falls between the two kinds of handler
     for s in STOP_SIGNALS:
         signal.signal(s, signal.SIG_DFL)
     PAUSE[:] = [READ_SECONDS["stopped"]] if NOTED else [seconds] if seconds is not None else []
-    signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    signal.setitimer(signal.ITIMER_REAL, *(PAUSE or [0]))
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+    if PAUSE:  # without a limit of its own, an alarm the caller has set stays
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.setitimer(signal.ITIMER_REAL, *PAUSE)
+    signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 def pass_on(stream, text):
