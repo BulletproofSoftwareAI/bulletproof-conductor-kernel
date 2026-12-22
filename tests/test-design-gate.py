@@ -1013,7 +1013,7 @@ def test_kept_alive():
     for event, tool, flag in (("PreToolUse", "Agent|Task", " --dispatch"), ("PreToolUse", "Write|Edit|MultiEdit", " --pre"),
                               ("PostToolUse", "Write|Edit", ""), ("PostToolUse", "MultiEdit", "")):
         check(f"alive: {event} on {tool} runs the launcher{flag}", any(
-            e["matcher"] == tool and h["command"].endswith('code-gate-runs.sh"' + flag)
+            e["matcher"] == tool and '/hooks/scripts/code-gate-runs.sh"; if [ -f "$f" ]; then exec bash "$f"' + flag + '; fi;' in h["command"]
             for e in hooks[event] for h in e["hooks"]))
     with tempfile.TemporaryDirectory() as t:
         p = built(t)
@@ -1435,7 +1435,7 @@ def test_findings():
         check("findings: a later answer takes it back", judged()[0] == 1)
         reg = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]["PostToolUse"]
         check("findings: the hook is registered on the question tool", any(
-            e["matcher"] == "AskUserQuestion" and "code-gate-runs.sh\" --answer" in h["command"]
+            e["matcher"] == "AskUserQuestion" and '/hooks/scripts/code-gate-runs.sh"; if [ -f "$f" ]; then exec bash "$f" --answer; fi;' in h["command"]
             for e in reg for h in e["hooks"]))
         check("findings: a drop without a reason is denied", dropped(" ", severity="LOW")[0] == "deny")
     with tempfile.TemporaryDirectory() as t:
