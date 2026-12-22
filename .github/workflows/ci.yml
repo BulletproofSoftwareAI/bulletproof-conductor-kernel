@@ -11,9 +11,11 @@ permissions:
 # the sudo profile because sqlite3 and python3-jsonschema are not in the runner image (both are
 # preinstalled on ubuntu-latest), so they are installed below when missing.
 jobs:
-  # Docs-only fast path. Lists a pull request's files and outputs code=false only when every
-  # file is docs or media (docs/, media/, *.md, .gitignore, LICENSE). Any other event, an API
-  # error or an empty list gives code=true, so the jobs below run as before. Never fails.
+  # Docs-only fast path. Lists a pull request's files and outputs code=false only when every one of
+  # them is under docs/ or media/. Everything else runs the jobs, also README.md, CHANGELOG.md and the
+  # Markdown a plugin ships. So does any other event, an API error, or a list that is not complete
+  # (GitHub cuts it at a limit). The required job `kernel-tests` starts for documentation too: a test that
+  # reads docs/ goes there, in a step without an `if:`.
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -28,16 +30,18 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
           set +e
           code=true
           if [ "$EVENT" = "pull_request" ]; then
-            # A rename counts both its old and its new path.
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+            # One line per path: F for a file, P for the old path of a rename; names as JSON strings.
+            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "F \(.filename|@json)", (.previous_filename // empty | "P \(@json)")')
             rc=$?
             printf '%s\n' "$files"
-            if [ "$rc" -eq 0 ] && [ -n "$files" ]; then
-              printf '%s\n' "$files" | grep -Ev '^(docs/|media/)|\.md$|^\.gitignore$|^LICENSE$' > /dev/null
+            listed=$(printf '%s\n' "$files" | grep -c '^F ')
+            if [ "$rc" -eq 0 ] && [ "$listed" -gt 0 ] && [ "$listed" = "$CHANGED" ]; then
+              printf '%s\n' "$files" | grep -Ev '^[FP] "(docs|media)/' > /dev/null
               [ "$?" -eq 1 ] && code=false
             fi
           fi
@@ -48,7 +52,7 @@ jobs:
   shellcheck:
     runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
     needs: changes
-    if: needs.changes.outputs.code != 'false'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: ShellCheck
@@ -61,7 +65,7 @@ jobs:
     name: Gate contract (behavioural suite + manifest consistency)
     runs-on: ${{ vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     needs: changes
-    if: needs.changes.outputs.code != 'false'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install jq
@@ -85,84 +89,118 @@ jobs:
     name: Kernel unit tests (version sync, agy-print, audit emitter, skill-promote)
     runs-on: ${{ vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     needs: changes
-    if: needs.changes.outputs.code != 'false'
+    if: ${{ !cancelled() }}  # required: it runs what checks docs/, also for documentation alone
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install jq
         run: command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y jq; }
+      - name: The docs-only fast path skips jobs for documentation only
+        run: python3 tests/test-docs-only-rule.py
       - name: Install sqlite3 and python3-jsonschema when missing
+        if: needs.changes.outputs.code != 'false'
         # test-stream-audit-fallback.sh needs the sqlite3 command; test-hook-injection.sh skips its
         # post-state-write case when jsonschema does not import.
         run: |
           command -v sqlite3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y sqlite3; }
           python3 -c 'import jsonschema' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-jsonschema; }
       - name: Manifest versions agree
+        if: needs.changes.outputs.code != 'false'
         run: tests/test-version-sync.sh
       - name: agy-print helper
+        if: needs.changes.outputs.code != 'false'
         run: tests/test-agy-print.sh
       - name: Review rounds are capped and external validations are time-boxed
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-budget.py
       - name: A review loop over its cap stops and escalates; a recorded operator answer buys at most one more round
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-cap-escalation.py
       - name: Only CRITICAL and HIGH review findings re-dispatch; the rest wait in the review backlog
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-backlog.py
       - name: Skill-promote numbered headings
+        if: needs.changes.outputs.code != 'false'
         run: tests/test-skill-promote-headings.sh
       - name: Skill-promote prompt through a same-user pseudo-terminal (known limit, asserted as it is; W4-8 replaces the prompt)
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-skill-promote-pty-known-limit.py
       - name: Audit emitter substrate trust
+        if: needs.changes.outputs.code != 'false'
         run: tests/test-audit-substrate-trust.sh
       - name: Audit emitter parity (F2; dev roots SKIP here without a checkout)
+        if: needs.changes.outputs.code != 'false'
         run: tests/test-audit-emitter-parity.sh
       - name: Agent tool declarations
+        if: needs.changes.outputs.code != 'false'
         run: scripts/verify-agent-tools.sh
       - name: Gate contract check in a CI layout (.kernel-pinned, empty HOME, STRICT=1)
+        if: needs.changes.outputs.code != 'false'
         run: tests/test-gate-contract-ci-layout.sh
       - name: No shell value becomes Python source (hooks, stream scripts, skill scripts)
+        if: needs.changes.outputs.code != 'false'
         run: |
           bash tests/test-hook-injection.sh
           python3 tests/test-script-injection.py
       - name: Stream-mode audit falls back to JSONL instead of dropping events
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-stream-audit-fallback.sh
       - name: Stream events authenticate against the stored subscription, not the caller's
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-stream-auth-lookup.py
       - name: stream-init sends the n8n key only to the environment's N8N_URL, never a config-chosen host
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-stream-init-n8n-url.sh
       - name: Skill sanitizer rejects "ignore all previous instructions"; the preview marks invisible characters
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-skill-sanitize-preview.sh
       - name: skill-promote-patch only targets ~/.claude/skills/<slug>/SKILL.md
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-skill-patch-target.sh
       - name: skill-promote scripts write no file at a guessable /tmp name
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-skill-promote-tmpfile.sh
       - name: stream-state-mutate refuses a state it could not schema-check
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-stream-schema-fail-closed.sh
       - name: A failed audit send is queued and sent in order, even after the state moves on
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-audit-emitter-retry.py
       - name: The ratchet ignores exactly the audit outbox files, and emitter alerts reach the operator
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-audit-outbox-hook.py
       - name: The audit destination comes from the operator-owned config, never the state file
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-audit-sink-trust.py
       - name: skill-publish --output never deletes a directory it did not write
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-skill-publish-output.sh
       - name: Code-mode dispatch renders no task, state or schema value as program text
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-code-mode-dispatch.py
       - name: Memory tools are granted under both registration names (claude-memory, bulletproof-memory)
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-memory-tool-prefixes.py
       - name: Every memory tool reference names a tool in the pinned bulletproof-memory manifest
         run: python3 tests/test-memory-mcp-manifest.py
       - name: The audit-event v1 schema is the one events/v1 embeds (pinned bulletproof-event-router copy)
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-events-v1-audit-event.py
       - name: Governance audit DB is found where governance-plugin writes it
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-audit-db-path.sh
       - name: The skill-mining Qdrant key file default resolves under $HOME, not a literal ~/ path
+        if: needs.changes.outputs.code != 'false'
         run: bash tests/test-skill-mining-key-path.sh
       - name: The context-management skill names context-guard's tool and state as a plugin install exposes them
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-context-guard-refs.py
       - name: Every ask point in the prompts has a classified unattended behaviour
         run: python3 tests/test-unattended-ask-points.py
       - name: A code gate is satisfied only by a recorded run of the declared checks (W4-9)
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-record-run.py
       - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
+        if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-orchestration-rules.py
       - name: Foreground dispatch when headless, no polling, and a context window for every agent (MC-1, MC-2)
         run: python3 tests/test-efficiency-guard.py
