@@ -59,7 +59,8 @@ def project(tmp, test_exit=0, extra_checks=None):
 
 
 def write_state(p, vs, tier="STANDARD", **extra):
-    state = {"project_name": "fixture", "tier": tier, "current_phase": 3, "verification_status": vs,
+    # another domain, so that these cases test the recorded checks alone; tests/test-design-gate.py has the design gate
+    state = {"project_name": "fixture", "domain": "soc", "tier": tier, "current_phase": 3, "verification_status": vs,
              "initiated_at": "2026-12-21T00:00:00Z", **extra}
     state = {k: v for k, v in state.items() if v is not None}  # initiated_at=None: a state with no identity
     (p / "conductor-state.json").write_text(json.dumps(state))
@@ -77,6 +78,34 @@ def record(p, *extra):
 
 def gate(p, g="post_implementation"):
     return sh(sys.executable, str(RECORDER), "gate", "--project", str(p), "--gate", g)
+
+
+def test_release_gate_output():
+    """What the release gate writes is not code (a run recorded after a gate round is of the released code); any
+    other file placed beside it is."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        record(p)
+        run = p / ".conductor/rc/v1.0.0-rc.1"
+        names = ["gate-result.json", "tests-python.log", "scans/semgrep.sarif", "compliance-report.md",
+                 "artifacts/app-1.0.0-py3-none-any.whl", "app-v1.0.0-rc.1.src.tar"]
+        files = [run / n for n in names] + [p / "compliance-evidence/attestations/v1.0.0-rc.1.intoto.jsonl"]
+        for f in files:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+        check("release gate: its evidence leaves a recorded run current", gate(p)[0] == 0, gate(p))
+        for rel in (".conductor/rc/v1.0.0-rc.1/app.py", ".conductor/rc/v1.0.0-rc.1/artifacts/app.py",
+                    ".conductor/rc/helpers/gate-result.json", ".conductor/rc/v1.0.0-rc.1/scans/semgrep.py",
+                    ".conductor/rc/v1.0.0-rc.1/gate-result.json/app.py", "compliance-evidence/attestations/app.py",
+                    "src/.conductor/rc/v1.0.0-rc.1/gate-result.json"):
+            f = p / rel
+            if f.parent.is_file():
+                f.parent.unlink()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x = 1\n")
+            rc, out, _ = gate(p)
+            check(f"release gate: {rel} is code, and the old run is not current", rc == 1 and "other code" in out, out)
+            f.unlink()
 
 
 def test_gates_yaml():
@@ -348,8 +377,8 @@ def test_review_round_2():
         p = project(tmp)
         state = p / "conductor-state.json"
         before = state.read_text()
-        new = json.dumps({"project_name": "fixture", "tier": "STANDARD", "current_phase": 3,
-                          "verification_status": {"post_implementation": "pass"}})
+        new = json.dumps({"project_name": "fixture", "domain": "soc", "tier": "STANDARD",
+                          "current_phase": 3, "verification_status": {"post_implementation": "pass"}})
         rc, out, _ = pre_hook(p, {"file_path": str(state), "content": new})
         denied = rc == 0 and json.loads(out or "{}").get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
         check("PreToolUse: a Write setting an unbacked code gate is denied before it happens", denied and
@@ -659,7 +688,7 @@ def test_exec_hook():
 
 
 if __name__ == "__main__":
-    for fn in [test_gates_yaml, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
+    for fn in [test_gates_yaml, test_release_gate_output, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
                test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_review_round_8, test_review_round_9, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")

@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/schemas/design-run.v1.schema.json",
+  "title": "bulletproof.design-run.v1",
+  "description": "The recorded runs of the design's tests (docs/DESIGN-GATE.md), written by scripts/record-run.py design to .conductor/runs/design-red.json (one entry per rule, added over time) and design-green.json (replaced by each run).",
+  "type": "object",
+  "required": [
+    "format",
+    "run",
+    "recorder",
+    "code_changed_during_run",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "bulletproof.design-run.v1"
+    },
+    "run": {
+      "enum": [
+        "red",
+        "green"
+      ]
+    },
+    "recorder": {
+      "type": "string"
+    },
+    "code_changed_during_run": {
+      "type": "boolean",
+      "description": "of the latest run; true backs no gate in a green record"
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/rule"
+      }
+    }
+  },
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "required": [
+        "kind",
+        "rule",
+        "requirements",
+        "legal_refs",
+        "findings",
+        "file",
+        "test",
+        "test_sha256",
+        "already_met",
+        "test_changed_after_red",
+        "result",
+        "argv",
+        "exit_code",
+        "started_at",
+        "duration_s",
+        "output_file",
+        "output_sha256",
+        "code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "security",
+            "privacy",
+            "acceptance"
+          ]
+        },
+        "rule": {
+          "type": "string",
+          "description": "the rule in words"
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "ids as in BRD-tracker.json"
+        },
+        "legal_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "stored as given, for example gdpr-2016-679:Art.17.1; not checked here"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "review findings this test closes: <phase>:<gate>:<finding id>"
+        },
+        "file": {
+          "type": "string",
+          "description": "the test file, relative to the project"
+        },
+        "test": {
+          "type": "string"
+        },
+        "test_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "the test file when it ran"
+        },
+        "already_met": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the existing code that meets the rule; its test passed before the code"
+        },
+        "test_changed_after_red": {
+          "type": "boolean",
+          "description": "green only: the test file differs from the one that failed; a reviewer must look at it"
+        },
+        "result": {
+          "enum": [
+            "passed",
+            "failed",
+            "skipped",
+            "missing",
+            "ambiguous",
+            "timeout",
+            "crashed",
+            "not_started"
+          ],
+          "description": "missing: the test did not run; ambiguous: the report names it more than once"
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "the command; {junit} stands for the path of the report"
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "of the process, which ran every rule's test when argv has {junit}"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "of the process"
+        },
+        "output_file": {
+          "type": "string",
+          "pattern": "^design-[0-9a-f]{16}\\.out$"
+        },
+        "output_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "code": {
+          "type": "object",
+          "required": [
+            "commit",
+            "fingerprint"
+          ],
+          "additionalProperties": false,
+          "description": "as in bulletproof.recorded-run.v1",
+          "properties": {
+            "commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fingerprint": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

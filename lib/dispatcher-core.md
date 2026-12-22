@@ -136,41 +136,13 @@ Record the result in `state.spec_alignment`:
 
 ### 2.3 Builder Readback (MANDATORY — Before Implementation Starts)
 
-Before any implementer agent begins writing code, require it to echo back its understanding. Aviation-style readback catches handoff ambiguity before code is written.
+The implementer plans in a dispatch of its own, and you accept that plan before any code is written. One plan may cover several specs.
 
-**Inject into implementer dispatch prompt:**
+1. **Plan.** Dispatch the implementer with the line `MODE: plan-only`. It writes `docs/plans/<name>.md` with the headings Understanding, Files, Approach, Assumptions and Questions (`none` when there are none), and no code.
+2. **Read it.** Questions → escalate to the operator (unattended: ask point `readback-questions`). Assumptions → flag for operator review. A contradiction of the architecture → send it back with corrections.
+3. **Accept it** with `record-run.py accept-plan --plan <file>`, then dispatch the implementer with the lines `MODE: implement-only` and `PLAN: <file>`. A dispatch that fixes findings names the same plan: no new readback.
 
-> **READBACK REQUIRED** — Before writing any code, respond with a Readback section:
->
-> ## Readback
-> 1. **My understanding of the task** (1-3 sentences)
-> 2. **Key files I will create/modify** (list)
-> 3. **Approach** (1-2 sentences on implementation strategy)
-> 4. **Assumptions I'm making** (list any gaps you're filling with assumptions)
-> 5. **Questions (if any)** (anything unclear)
->
-> Then proceed with implementation.
-
-**Orchestrator checks the readback:**
-1. If the implementer lists assumptions → flag for operator review before continuing.
-2. If the implementer lists questions → escalate to operator.
-3. If the readback contradicts the architecture → halt and re-dispatch with corrections.
-4. If the readback aligns → implementation proceeds.
-
-Record in `state.builder_readback`:
-
-```json
-{
-  "builder_readback": {
-    "understanding_summary": "...",
-    "files_planned": [],
-    "assumptions": [],
-    "questions": [],
-    "verdict": "PROCEED|ESCALATE|CORRECT",
-    "checked_at": "ISO-8601"
-  }
-}
-```
+On blocking tiers the hook refuses an implementer without an accepted, unchanged plan (`docs/DESIGN-GATE.md`). Record `state.builder_readback` {`understanding_summary`, `files_planned[]`, `assumptions[]`, `questions[]`, `verdict`: `PROCEED|ESCALATE|CORRECT`, `checked_at`}.
 
 ### 2.4 Gemini Validation Protocol (MANDATORY — Every Producing Agent Run)
 
@@ -304,7 +276,13 @@ Scope freezes at the Phase-1 exit, after the spike. Record `scope_freeze` {`stat
 
 ### 2.9 Interface-Level Architecture and Tests as Plan (P7)
 
-The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. It always has a "Security and failure modes" section: for each new field or input, its writer, reader, type, behaviour when absent or malformed, and the trust boundaries it crosses. The test plan is test code: the acceptance tests are written first (tests-as-plan), by the implementer or, where the domain's ladder gives that step to QA before implementation, by QA, whose tests the implementer then completes, including a negative, fail-closed test for every security rule, and the QA review reads that test code and checks each negative test fails when its rule is removed. QA removes rules only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
+The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. Its "Security and failure modes" section names, for each new field or input, its writer, reader, type, behaviour when absent or malformed, the trust boundaries it crosses, and whether it is personal data (then also why it is kept, how long, and who sees it).
+
+**One design step for security, privacy and acceptance.** The threats of the security review, the privacy points and the acceptance criteria become rules in `.conductor/design.json`, one test each (format: `docs/DESIGN-GATE.md`); there is no separate threat register or test-plan document. The tests are written first (tests-as-plan): by QA before implementation where the domain's ladder gives it that step, whose tests the implementer then completes, or by the implementer. They include a negative, fail-closed test for every security rule. On blocking tiers the hook refuses Phase 3 until `record-run.py design --red` has recorded them failing, and `post_implementation` and `pre_release` until `design --green` and `record` have recorded them, and the project's checks, passing on the code as it is.
+
+**A finding closes with a test.** Every closed review finding is named in the `findings` of a rule whose test failed before the fix; MEDIUM and lower may be dropped with a reason. The implementer that fixes a finding adds the rule and its `--red` run first.
+
+The QA review reads the test code and checks each negative test fails when its rule is removed. QA removes rules only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
 
 ### 2.10 Waiting for Agents (No Polling)
 
@@ -391,9 +369,9 @@ TRIVIAL:  analyze-codebase
           → verify
 
 MINOR:    analyze-codebase
-          → implementer (plan)
+          → implementer (plan = READBACK)
           → SPEC-ALIGNMENT-CHECK
-          → implementer (READBACK + implement)
+          → implementer (implement)
           → conductor-kernel:ciso (advisory)
           → conductor-kernel:critic (advisory)
           → verify
@@ -403,7 +381,7 @@ STANDARD: Full multi-phase ladder.
           SPIKE before architecture; SCOPE-FREEZE at the Phase-1 exit.
           Interface-level architecture; tests-as-plan before implementation.
           SPEC-ALIGNMENT-CHECK after architect.
-          BUILDER-READBACK before implementer (the readback precedes any tests the implementer writes).
+          DESIGN RULES red, then BUILDER-READBACK before implementer (an accepted plan).
           REVIEW-WAVE on the implementer's commit: security, spec-alignment and test-code QA reviews in parallel.
           Every review loop under the REVIEW BUDGET (cap, escalation, backlog).
           critic advisory except PRE-RELEASE + POST-PENTEST blocking.

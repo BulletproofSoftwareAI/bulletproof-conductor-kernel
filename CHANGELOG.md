@@ -2,6 +2,27 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased (0.3.0, a minor version: runs that passed before can be refused)
+
+### Added
+
+- **The design gate: failing tests before the code (MC-3, MC-4).** On STANDARD, MAJOR and CRITICAL runs in the dev domain the security, privacy and acceptance rules of the design live in `.conductor/design.json`, one test each. `docs/DESIGN-GATE.md` has the steps, the format and what it does not close.
+  - `record-run.py design --red` records each test failing before the code, `design --green` passing on it (`bulletproof.design-run.v1`, `schemas/design-run.v1.schema.json`). A framework that writes a JUnit report starts once for all rules.
+  - `record-run.py accept-plan` records that a builder's plan was accepted.
+  - A rule can carry the requirements it proves, the findings it closes and `legal_refs`, which `--red` copies to `BRD-tracker.json`.
+- `tests/test-design-gate.py`: every case runs the shipped hooks, among them a small project from an empty folder to `pre_release` without a refusal.
+
+### Changed
+
+- **Refused now on those runs:** a state write that enters Phase 3 without the failing runs; a dispatch of `conductor-dev:conductor-builder` that is neither `MODE: plan-only` nor names an accepted `PLAN:`; `post_implementation` and `pre_release` without the passing run on the code as it is, or while a closed review finding names no test. A CRITICAL or HIGH finding needs a test that failed before the fix; a lower one may be dropped with a reason.
+- **Upgrade:** a run that the previous version already had in Phase 3 is not refused, and its gates say so. Without the kernel's phase record (a fresh clone) it is judged: write the rules of the remaining work and record their failing run.
+- The implementer reads back its task in a dispatch of its own, before it writes code (`lib/dispatcher-core.md` §2.3). §2.9 makes the threats, the privacy points and the acceptance criteria one set of tests, instead of a threat register, a security section and a test plan.
+- A domain plugin that pins `^0.2.x` does not accept 0.3.0: it needs its own release.
+
+### Fixed
+
+- **A run recorded after a release gate round can be tied to the release.** The code fingerprint leaves out the files the release gate writes under `.conductor/rc/<tag>/` and `compliance-evidence/attestations/`, by exact name; any other file there still counts. Where such files were there when a run was recorded, the run now reads as "of other code than is here now": record it again.
+
 ## 0.2.17 — 2026-12-22
 
 ### Added

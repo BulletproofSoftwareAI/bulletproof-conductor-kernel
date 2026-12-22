@@ -4,6 +4,8 @@
     record-run.py record [--project DIR] [--check NAME ...]
     record-run.py exec   [--project DIR] --name NAME [--hook] [--stdin FILE] -- COMMAND [ARG ...]
     record-run.py gate   [--project DIR] --gate GATE
+    record-run.py design [--project DIR] --red | --green      (docs/DESIGN-GATE.md)
+    record-run.py accept-plan [--project DIR] --plan FILE     (docs/DESIGN-GATE.md)
     record-run.py hook                       (PostToolUse on Write|Edit; reads the hook JSON on stdin)
 
 A project declares its lint, type and test commands in `.conductor/checks.json`:
@@ -64,6 +66,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -80,9 +83,18 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800
 GIT_TIMEOUT = [120]  # seconds per git call; the hook lowers it to stay inside its own 30 s budget
-RESERVED_NAMES = {"gate-status"}
+RESERVED_NAMES = {"gate-status", "design-red", "design-green", "design-plans", "design-status"}
 BLOCKING_TIERS = {"STANDARD", "MAJOR", "CRITICAL"}
 ADVISORY_TIERS = {"MINOR", "TRIVIAL"}
+DESIGN_FILE = ".conductor/design.json"
+DESIGN_FORMAT = "bulletproof.design.v1"
+DESIGN_RUN_FORMAT = "bulletproof.design-run.v1"
+DESIGN_KINDS = ("security", "privacy", "acceptance")
+DROPPABLE = {"MEDIUM", "LOW", "INFO"}  # a finding above these closes with a test, never with a reason
+PLAN_SECTIONS = ("Understanding", "Files", "Approach", "Assumptions", "Questions")
+FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}  # as efficiency-guard.py
+OLDER_RUN = "design tests: not applied, run started before this version"
+CHANGED_TEST = "test changed after the failing run"
 
 
 class RunError(Exception):
@@ -194,8 +206,19 @@ _OUTBOX = re.compile(r"^\.conductor-audit-outbox\.(?:json|lock|spill-[0-9a-f]{32
                      r"(?:\.(?:[a-z0-9_]{8}\.tmp|corrupt-[0-9]+-[0-9]+))?$")
 
 
+# The files conductor-dev's release gate writes (scripts/rc-gate.py, GATE_OUTPUT), by name: any other file beside them
+# is code. An artifact counts as output only as a built package.
+_RC_TAG = r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-rc\.[1-9]\d*"
+_RELEASE_OUTPUT = re.compile(
+    rf"compliance-evidence/attestations/{_RC_TAG}\.intoto\.jsonl"
+    rf"|\.conductor/rc/(?:{_RC_TAG}|unversioned)/(?:gate-result\.json|rc-manifest\.json|\.coverage"
+    r"|(?:tests|install|build)(?:-[a-z]+)?\.log|coverage-[a-z]+(?:\.(?:json|info|lcov|xml|txt))?"
+    r"|compliance-report\.(?:json|md|log)|provenance-signing-key\.pub\.pem|scans/[a-z-]+\.(?:json|sarif|log)"
+    rf"|[A-Za-z0-9._-]+-{_RC_TAG}\.src\.tar|artifacts/[A-Za-z0-9._+-]+\.(?:whl|tar\.gz|tgz|zip))")
+
+
 def _excluded(rel: str) -> bool:
-    if _OUTBOX.match(rel):
+    if _OUTBOX.match(rel) or _RELEASE_OUTPUT.fullmatch(rel):
         return True
     return any(rel == p.rstrip("/") or (p.endswith("/") and rel.startswith(p)) for p in FINGERPRINT_EXCLUDE)
 
@@ -334,12 +357,9 @@ def hook_decision(stdout: bytes, exit_code: int | None) -> str | None:
     return None
 
 
-def run_and_record(project: Path, runs_dir: str, name: str, argv: list[str], timeout: int, *,
-                   stdin_raw: bytes | None = None, hook: bool = False, declared: bool = False) -> dict[str, Any]:
-    if not NAME_RE.fullmatch(name) or name in RESERVED_NAMES:
-        raise RunError(f"check name {name!r} is reserved or not lower-case letters, digits, - or _")
-    code = code_fingerprint(project)  # before the run: the code the command was given
-    started, t0 = _now(), time.monotonic()
+def _run_command(project: Path, argv: list[str], timeout: float, stdin_raw: bytes | None = None
+                 ) -> tuple[bytes, bytes, int | None, bool]:
+    """(stdout, stderr, exit code or None, timed out) of one command, run without a shell."""
     timed_out = False
     try:
         # its own process group, so a timeout kills what it started too (a grandchild holding the pipes open
@@ -361,11 +381,26 @@ def run_and_record(project: Path, runs_dir: str, name: str, argv: list[str], tim
             stdout, stderr, exit_code, timed_out = stdout or b"", stderr or b"", None, True
     except OSError as exc:
         stdout, stderr, exit_code = b"", f"record-run: cannot start {argv[0]}: {exc}\n".encode(), 127
-    duration = round(time.monotonic() - t0, 3)
-    after = code_fingerprint(project)
+    return stdout, stderr, exit_code, timed_out
+
+
+def _joined_output(stdout: bytes, stderr: bytes) -> bytes:
     output = stdout + (b"\n--- stderr ---\n" + stderr if stderr else b"")
     if len(output) > MAX_OUTPUT:
         output = output[:MAX_OUTPUT] + b"\n[record-run: output truncated at 64 MiB]\n"
+    return output
+
+
+def run_and_record(project: Path, runs_dir: str, name: str, argv: list[str], timeout: int, *,
+                   stdin_raw: bytes | None = None, hook: bool = False, declared: bool = False) -> dict[str, Any]:
+    if not NAME_RE.fullmatch(name) or name in RESERVED_NAMES:
+        raise RunError(f"check name {name!r} is reserved or not lower-case letters, digits, - or _")
+    code = code_fingerprint(project)  # before the run: the code the command was given
+    started, t0 = _now(), time.monotonic()
+    stdout, stderr, exit_code, timed_out = _run_command(project, argv, timeout, stdin_raw)
+    duration = round(time.monotonic() - t0, 3)
+    after = code_fingerprint(project)
+    output = _joined_output(stdout, stderr)
     decision = hook_decision(stdout, exit_code) if hook else None
     passed = not timed_out and exit_code == 0 and decision is None
     record = {
@@ -408,7 +443,18 @@ def _say_record(rec: dict[str, Any], runs_dir: str) -> str:
 
 # ---------- judging a gate ----------
 
-def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+def _code_now(project: Path):
+    """The fingerprint of the code as it is, taken once and only when a record needs it."""
+    cache: list[dict[str, Any]] = []
+
+    def now() -> dict[str, Any]:
+        if not cache:
+            cache.append(code_fingerprint(project))
+        return cache[0]
+    return now
+
+
+def judge_gate(project: Path, gate: str, gates: dict[str, Any], now=None) -> tuple[bool, list[str], list[str]]:
     """(satisfied, reasons it is not, what backs it)."""
     spec = gates["code_gates"].get(gate)
     if spec is None:
@@ -421,12 +467,7 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
     for name in spec.get("required", []):
         if name not in checks:
             reasons.append(f"the project declares no `{name}` command in {gates['checks_file']}")
-    now_cache: list[dict[str, Any]] = []
-
-    def now() -> dict[str, Any]:  # the fingerprint only when a record needs it: a missing record is cheap to report
-        if not now_cache:
-            now_cache.append(code_fingerprint(project))
-        return now_cache[0]
+    now = now or _code_now(project)
 
     runs = project / gates["runs_dir"]
     rel_parts = Path(gates["runs_dir"]).parts
@@ -484,10 +525,516 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any]) -> tuple[bool, l
     return not reasons, reasons, backing
 
 
+# ---------- the design gate (docs/DESIGN-GATE.md) ----------
+
+def _project_file(project: Path, rel: Any, what: str) -> Path:
+    """A real file inside the project, named by a relative path that cannot read as an option."""
+    if not (isinstance(rel, str) and rel) or rel.startswith("-") or os.path.isabs(rel) or ".." in Path(rel).parts:
+        raise RunError(f"{what} {rel!r} must be a relative path inside the project that does not start with '-'")
+    full = (project / rel).resolve()
+    if project.resolve() not in full.parents or not full.is_file():
+        raise RunError(f"{what} {rel!r} is not a file of the project")
+    return full
+
+
+def _strings(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
+def _check_rule(project: Path, rule: dict[str, Any]) -> None:
+    if rule.get("kind") not in DESIGN_KINDS:
+        raise RunError(f"kind must be one of {', '.join(DESIGN_KINDS)}")
+    if not (isinstance(rule.get("rule"), str) and rule["rule"].strip()):
+        raise RunError("needs \"rule\", the rule in words")
+    for key in ("requirements", "findings", "legal_refs"):
+        if not _strings(rule.get(key, [])):
+            raise RunError(f"{key} must be a list of ids")
+    if "already_met" in rule and not (isinstance(rule["already_met"], str) and rule["already_met"].strip()):
+        raise RunError("already_met must name the existing code that meets the rule")
+    test, full = rule.get("test"), _project_file(project, rule.get("file"), "test file")
+    if not (isinstance(test, str) and test.strip()) or test.startswith("-"):
+        raise RunError(f"test {test!r} must be a test name that does not start with '-'")
+    text = full.read_text(encoding="utf-8", errors="replace")
+    dotted = "" if re.search(r"\s", test) else test.rsplit(".", 1)[-1]
+    if not (test in text or all(part in text for part in re.split(r"::| > ", test)) or (dotted and dotted in text)):
+        raise RunError(f"{rule['file']} has no test named {test!r}")
+
+
+def load_design(project: Path) -> dict[str, Any] | None:
+    """The design's rules and how to run their tests, or None when there is no design file."""
+    path = project / DESIGN_FILE
+    if not os.path.lexists(path):
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RunError(f"cannot read {DESIGN_FILE}: {type(exc).__name__}: {str(exc)[:120]}") from None
+    if not isinstance(data, dict) or data.get("format") != DESIGN_FORMAT or not isinstance(data.get("rules"), list):
+        raise RunError(f"{DESIGN_FILE}: expected {{\"format\": \"{DESIGN_FORMAT}\", \"run\": {{...}}, \"rules\": [...]}}")
+    run, none, dropped = data.get("run"), data.get("none", {}), data.get("dropped", [])
+    argv = run.get("argv") if isinstance(run, dict) else None
+    if not (_strings(argv) and argv) or not any("{test}" in a or "{junit}" in a for a in argv):
+        raise RunError(f"{DESIGN_FILE}: run.argv must be a list of strings with {{test}} (one start per rule) or "
+                       f"{{junit}} (one start for all rules)")
+    limits = {k: run.get(k, d) for k, d in (("timeout_s", 60), ("total_timeout_s", DEFAULT_TIMEOUT))}
+    if not all(type(v) is int and 1 <= v <= 86400 for v in limits.values()):
+        raise RunError(f"{DESIGN_FILE}: run.timeout_s and run.total_timeout_s must be 1 to 86400 seconds")
+    if not isinstance(none, dict) or not isinstance(dropped, list) or not all(
+            isinstance(d, dict) and _strings(d.get("findings")) for d in dropped):
+        raise RunError(f"{DESIGN_FILE}: \"none\" maps a kind to a reason; \"dropped\" lists {{findings, reason}}")
+    rules, problems = {}, []
+    for n, rule in enumerate(data["rules"], 1):
+        rid = rule.get("id") if isinstance(rule, dict) else None
+        if not (isinstance(rid, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", rid)) or rid in rules:
+            problems.append(f"rule {n} needs an id of its own (letters, digits, '.', '_' or '-')")
+            continue
+        rules[rid] = rule
+        try:
+            _check_rule(project, rule)
+        except (RunError, OSError) as exc:
+            problems.append(f"{rid}: {exc}")
+    for kind in DESIGN_KINDS:
+        reason = none.get(kind)
+        if not any(r.get("kind") == kind for r in rules.values()) and (
+                kind == "acceptance" or not (isinstance(reason, str) and reason.strip())):
+            problems.append(f"no {kind} rule" + ("" if kind == "acceptance" else f", and no reason in none.{kind}"))
+    if problems:
+        raise RunError(f"{DESIGN_FILE}: " + "; ".join(problems))
+    return {"rules": rules, "argv": argv, **limits,
+            "dropped": {f for d in dropped if isinstance(d.get("reason"), str) and d["reason"].strip()
+                        for f in d["findings"]}}
+
+
+def _load_record(project: Path, name: str, key: str) -> dict[str, Any]:
+    """The `key` mapping of a record this script wrote under the runs folder; {} when there is none."""
+    path = project / ".conductor" / "runs" / name
+    if path.parent.is_symlink() or path.parent.parent.is_symlink():
+        raise RunError(f"{path.parent} is or sits under a symbolic link; recorded runs must be a real folder")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RunError(f"cannot read {name}: {type(exc).__name__}") from None
+    value = data.get(key) if isinstance(data, dict) else None
+    if key == "rules" and value and data.get("code_changed_during_run") is not False and name == "design-green.json":
+        raise RunError("the design's tests changed the project while they ran; gitignore what they write, then run "
+                       "`scripts/record-run.py design --green`")
+    if not isinstance(value, dict) or not all(isinstance(v, dict) for v in value.values()):
+        raise RunError(f"{name} is not a record this script wrote")
+    return value
+
+
+def _save_record(project: Path, name: str, data: dict[str, Any]) -> None:
+    out_dir = project / ".conductor" / "runs"
+    ensure_runs_dir(out_dir)
+    _atomic_write(out_dir / name, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode())
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def junit_results(report: Path, rules: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """passed, failed, skipped, missing or ambiguous for each rule's test, from a JUnit XML report."""
+    try:
+        raw = report.read_bytes()
+        if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw or b"\0" in raw:  # no entities, no UTF-16 to hide them
+            raise RunError("the JUnit report declares a document type, which this check does not read")
+        cases = [(f"{c.get('classname') or ''} {c.get('file') or ''}", c.get("name") or "",
+                  "skipped" if c.find("skipped") is not None else
+                  "failed" if c.find("failure") is not None or c.find("error") is not None else "passed")
+                 for c in ET.fromstring(raw).iter("testcase")]
+    except (OSError, ET.ParseError):
+        cases = []
+
+    def of_file(where: str, file: str) -> bool:  # by path, or as a dotted module name
+        names = (file, os.path.splitext(file)[0].replace("/", "."))
+        return any(re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", where) for n in names)
+    has_files = any(of_file(where, r["file"]) for where, _, _ in cases for r in rules.values())
+    out = {}
+    for rid, rule in rules.items():
+        *scopes, last = rule["test"].split("::")
+        found = [(name, result) for where, name, result in cases
+                 if (of_file(where, rule["file"]) or not has_files) and all(s in where for s in scopes)
+                 and (name in (rule["test"], last) or name.endswith(" > " + last) or name.startswith(last + "["))]
+        variants = {name for name, _ in found if name.startswith(last + "[")}  # one parametrised test
+        results = {result for _, result in found}
+        out[rid] = ("missing" if not found else
+                    "ambiguous" if len(found) > 1 and len(variants) != len(found) else
+                    next((r for r in ("failed", "skipped") if r in results), "passed"))
+    return out
+
+
+def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], bool]:
+    """(one entry per rule, whether the runs changed the project). A command with {junit} starts once."""
+    code, entries = code_fingerprint(project), {}
+    end = time.monotonic() + design["total_timeout_s"]
+    out_dir = project / ".conductor" / "runs"
+    ensure_runs_dir(out_dir)
+
+    def run(batch: dict[str, dict[str, Any]], shown: list[str], argv: list[str], limit: float, report: Path | None):
+        started, t0 = _now(), time.monotonic()
+        left = min(limit, end - t0)
+        stdout, stderr, exit_code, timed_out = _run_command(project, argv, left) if left > 0 else (b"", b"", None, True)
+        output = _joined_output(stdout, stderr)
+        if timed_out:
+            results = dict.fromkeys(batch, "timeout")
+        elif exit_code < 0 or exit_code >= 126:  # killed by a signal, or never started
+            results = dict.fromkeys(batch, "not_started" if exit_code in (126, 127) else "crashed")
+        elif report:
+            results = junit_results(report, batch)
+        else:
+            results = dict.fromkeys(batch, "failed" if exit_code else "passed")
+        digest = hashlib.sha256(output).hexdigest()
+        _atomic_write(out_dir / f"design-{digest[:16]}.out", output)
+        for rid, rule in batch.items():
+            entries[rid] = {
+                "kind": rule["kind"], "rule": rule["rule"], "file": rule["file"], "test": rule["test"],
+                **{k: rule.get(k, []) for k in ("requirements", "legal_refs", "findings")},
+                "already_met": rule.get("already_met"), "test_sha256": _sha(project / rule["file"]),
+                "test_changed_after_red": False, "result": results[rid], "argv": shown, "exit_code": exit_code,
+                "started_at": started, "duration_s": round(time.monotonic() - t0, 3),
+                "output_file": f"design-{digest[:16]}.out", "output_sha256": digest, "code": code}
+
+    if any("{junit}" in a for a in design["argv"]):
+        files = list(dict.fromkeys(r["file"] for r in rules.values()))
+        shown = [x for a in design["argv"] for x in (files if a == "{files}" else [a])]
+        with tempfile.TemporaryDirectory() as tmp:  # a path of its own: an old report cannot be read
+            report = Path(tmp) / "junit.xml"
+            run(rules, shown, [a.replace("{junit}", str(report)) for a in shown], design["total_timeout_s"], report)
+    else:
+        for rid, rule in rules.items():
+            argv = [re.sub(r"\{(file|test)\}", lambda m: rule[m.group(1)], a) for a in design["argv"]]
+            run({rid: rule}, argv, argv, design["timeout_s"], None)
+    return entries, code_fingerprint(project)["fingerprint"] != code["fingerprint"]
+
+
+def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None) -> bool:
+    """The recorded run before the code is of this rule's test, and is what the rule claims."""
+    return entry is not None and (entry.get("file"), entry.get("test")) == (rule["file"], rule["test"]) and \
+        entry.get("result") == ("passed" if rule.get("already_met") else "failed")
+
+
+def judge_start(project: Path, fresh: bool) -> list[str]:
+    """Why Phase 3 code may not start: every rule needs its run before the code. With `fresh`, of the test as it is."""
+    design = load_design(project)
+    how = "then run `scripts/record-run.py design --red`"
+    if design is None:
+        return [f"there is no {DESIGN_FILE}: write the security, privacy and acceptance rules with one test each "
+                f"(for a run already being built, those of the remaining work), {how}"]
+    red = _load_record(project, "design-red.json", "rules")
+    bad = [rid for rid, rule in design["rules"].items() if not _red_holds(rule, red.get(rid)) or
+           (fresh and red[rid].get("test_sha256") != _sha(project / rule["file"]))]
+    reasons = [f"no recorded run before the code for {', '.join(bad)}: write the tests, {how}"] if bad else []
+    if not bad and all(r.get("already_met") for r in design["rules"].values()):
+        reasons.append(f"no rule has a failing test, so nothing is left to build: add the rules of the new code, {how}")
+    return reasons
+
+
+def _closed_findings(state: dict[str, Any]) -> dict[str, bool]:
+    """Each finding review-budget.py recorded as resolved or fixed, and whether a reason is enough to drop it."""
+    budget = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+    gates = budget.get("gates") if isinstance(budget.get("gates"), dict) else {}
+    closed = [(f"{key}:{f.get('id')}", f) for key, g in gates.items() if isinstance(g, dict)
+              for f in g.get("findings") or [] if isinstance(f, dict) and f.get("resolved") is True]
+    closed += [(f"{b.get('phase')}:{b.get('gate')}:{b.get('finding_id')}", b) for b in budget.get("backlog") or []
+               if isinstance(b, dict) and b.get("status") == "fixed"]
+    out: dict[str, bool] = {}
+    for fid, f in closed:
+        out[fid] = out.get(fid, True) and f.get("severity") in DROPPABLE and not f.get("stop_level")
+    return out
+
+
+def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], list[str]]:
+    """(why the design does not back a gate that ends Phase 3, what backs it)."""
+    reasons = judge_start(project, fresh=False)
+    design = load_design(project)
+    if design is None:
+        return reasons, []
+    rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
+    gone = [rid for rid in red if rid not in rules]
+    if gone:
+        reasons.append(f"{', '.join(gone)} had a recorded run before the code but left {DESIGN_FILE}: put it back")
+    green = _load_record(project, "design-green.json", "rules")
+    again = "run `scripts/record-run.py design --green`"
+    failed = [rid for rid in rules if green.get(rid, {}).get("result") != "passed"]
+    if failed:
+        reasons.append(f"no recorded passing run for {', '.join(failed)}: fix the code, then {again}")
+    elif any(green[rid].get("code", {}).get("fingerprint") != now()["fingerprint"] for rid in rules):
+        reasons.append(f"the design's tests passed on other code than is here now: {again}")
+    else:
+        for name, digest in {(green[rid].get("output_file"), green[rid].get("output_sha256")) for rid in rules}:
+            path = project / ".conductor" / "runs" / str(name)
+            if not path.is_file() or _sha(path) != digest:
+                reasons.append(f"the recorded output {name} is missing or changed: {again}")
+    closed = _closed_findings(state)
+    tested = {f for rid, r in rules.items() if not r.get("already_met") and _red_holds(r, red.get(rid))
+              for f in r.get("findings", [])}
+    weak = {f: rid for rid, r in rules.items() for f in r.get("findings", [])}
+    need = [f + (f" ({weak[f]} never failed)" if f in weak else "") for f, by_reason in closed.items()
+            if f not in tested and not by_reason]
+    either = [f for f, by_reason in closed.items() if f not in tested and by_reason and f not in design["dropped"]]
+    if need:
+        reasons.append(f"closed without a test that failed before the fix: {', '.join(need)}. Name each in the "
+                       f"`findings` of a rule in {DESIGN_FILE} and record its --red run on the code without the fix")
+    if either:
+        reasons.append(f"closed without a test or a reason: {', '.join(either)}. Name each in the `findings` of a "
+                       f"rule, or in `dropped` with a reason, in {DESIGN_FILE}")
+    backing = [f"{len(rules)} design rules passed"]
+    changed = [rid for rid in rules if green.get(rid, {}).get("test_changed_after_red")]
+    if changed:
+        backing.append(f"{CHANGED_TEST}, to be reviewed: {', '.join(changed)}")
+    return reasons, backing
+
+
+def _phase(state: dict[str, Any]) -> float | None:
+    """The phase number as post-state-write.sh reads it; None for a named phase, which it does not order either."""
+    phase = state.get("current_phase")
+    phase = phase.get("number") if isinstance(phase, dict) else phase if not isinstance(phase, str) else None
+    text = "" if isinstance(phase, bool) else re.sub(r"\s", "", str(phase))
+    return float(text) if re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) else None
+
+
+def _read_state(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+        state = json.loads(text[1:] if text.startswith("\ufeff") else text)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RunError(f"cannot read {path.name}: {type(exc).__name__}") from None
+    if not isinstance(state, dict):
+        raise RunError(f"{path.name} is not a JSON object")
+    return state
+
+
+def design_in_use(project: Path) -> bool:
+    return any(os.path.lexists(project / p) for p in (DESIGN_FILE, ".conductor/runs/design-red.json"))
+
+
+def design_scope(project: Path, state_name: str, disk: dict[str, Any], tier: str,
+                 state: dict[str, Any] | None = None, landed: bool = False) -> tuple[str, bool]:
+    """The one place that says whether the design gate judges a run: ("judge" | "older" | "off", first time seen).
+
+    Older: the kernel's own phase record (post-state-write.sh) had this workflow in Phase 3 before this version saw
+    it. That is remembered per workflow, and so is every workflow this version saw first (`landed`: the state on disk
+    is the write just made), so neither a missing design file nor a later phase makes a run an older one."""
+    state = disk if state is None else state
+    domain = state.get("domain")
+    domain = re.sub(r"\s", "", domain).lower() if isinstance(domain, str) else ""
+    try:
+        others = json.loads((KERNEL_ROOT / "schemas" / "gate-contract.json").read_text(encoding="utf-8"))
+        others = others["known_non_dev_domains"]
+    except (OSError, ValueError, KeyError):
+        others = []
+    if tier in ADVISORY_TIERS or domain in others:
+        return "off", False
+    ident = _identity(disk)
+    try:
+        seen = _load_record(project, "design-status.json", "workflows")
+    except RunError:
+        return "judge", False
+    mine = seen.get(state_name, {})
+    if ident and mine.get("workflow") == ident:
+        return ("older" if mine.get("status") == "older" else "judge"), False
+    try:
+        cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
+        last = _phase({"current_phase": {"number": cache.read_text(encoding="utf-8").split()[0]}})
+    except (OSError, ValueError, IndexError):
+        last = None
+    older = bool(ident) and not landed and (_phase(disk) or 0) >= 3 and (last or 0) >= 3
+    if ident and (older or landed):
+        seen[state_name] = {"workflow": ident, "status": "older" if older else "applies", "at": _now()}
+        try:
+            _save_record(project, "design-status.json", {"format": "bulletproof.design-status.v1", "workflows": seen})
+        except (OSError, RunError):
+            pass
+    return ("older" if older else "judge"), older
+
+
+def _hook_dispatch() -> int:
+    """PreToolUse on Agent|Task: an implementing builder starts only on failing tests and an accepted plan."""
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        ti = payload.get("tool_input") or {}
+        implementer = ti.get("subagent_type") in load_gates()["design_gate"]["implementers"]
+    except (ValueError, AttributeError, KeyError, TypeError, RunError) as exc:
+        print(json.dumps({"systemMessage": f"BUILDER DISPATCH NOT CHECKED (design gate): {type(exc).__name__}"}))
+        return 0
+    if not implementer:
+        return 0
+    try:
+        reasons, note = judge_dispatch(Path(payload.get("cwd") or "."), str(ti.get("prompt") or ""))
+    except Exception as exc:  # a builder that cannot be judged does not start
+        reasons, note = [f"it cannot be judged: {str(exc)[:300] or type(exc).__name__}"], ""
+    if reasons:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "BUILDER DISPATCH REFUSED (design gate, docs/DESIGN-GATE.md): "
+                                        + " | ".join(reasons)}}))
+    elif note:
+        print(json.dumps({"systemMessage": note}))
+    return 0
+
+
+def judge_dispatch(cwd: Path, prompt: str) -> tuple[list[str], str]:
+    """(why this builder may not start, a note)."""
+    here = Path(os.path.abspath(cwd))
+    path = next((d / n for d in (here, *here.parents) for n in STATE_FILES if (d / n).is_file()), None)
+    if path is None:
+        return [], ""
+    project, state = path.parent, _read_state(path)
+    status = str(state.get("workflow_status") or state.get("status") or "").lower()
+    if state.get("workflow_complete") is True or status in FINISHED:
+        return [], ""
+    tier = _tier_of(state)
+    if tier in ADVISORY_TIERS:  # a tier the code gates already saw as blocking stays so
+        try:
+            pins = json.loads((project / ".conductor/runs/gate-status.json").read_text(encoding="utf-8"))
+            tier = pins.get(f"_tier:{path.name}") or tier
+        except (OSError, ValueError, AttributeError):
+            pass
+    scope, first = design_scope(project, path.name, state, tier)
+    modes = {m.strip(" \t\r\"'*`,}").lower() for m in re.findall(r"(?im)^[\s\"'{*`-]*mode[\"'*`]*\s*[:=](.*)$", prompt)}
+    if scope != "judge" or modes == {"plan-only"}:
+        return [], OLDER_RUN if first else ""
+    reasons = judge_start(project, fresh=False)
+    phase = _phase(state)
+    if phase is not None and phase < 3:
+        reasons.append("the workflow is not in Phase 3 yet: write that phase to the state first (a dispatch that only "
+                       "plans says `MODE: plan-only` on a line of its own)")
+    plans = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN[\"'*`]*:(.*)$", prompt)]
+    if not plans:
+        reasons.append("the prompt names no accepted plan: have the builder write one (`MODE: plan-only`), read it, "
+                       "run `scripts/record-run.py accept-plan --plan <file>` and put `PLAN: <file>` in the prompt")
+    accepted = _load_record(project, "design-plans.json", "plans")
+    for plan in plans:
+        full = project / plan
+        if not full.is_file() or accepted.get(plan, {}).get("sha256") != _sha(full):
+            reasons.append(f"the plan {plan} is not accepted as it is now: read it, then run "
+                           f"`scripts/record-run.py accept-plan --plan {plan}`")
+    return reasons, ""
+
+
+def cmd_accept_plan(args: argparse.Namespace) -> int:
+    project = Path(args.project)
+    try:
+        full = _project_file(project, args.plan, "plan")
+        parts = re.split(r"(?m)^#+[ \t]*(.*?)[ \t]*$", full.read_text(encoding="utf-8"))
+        sections = {title.casefold(): text.strip() for title, text in zip(parts[1::2], parts[2::2])}
+        empty = [s for s in PLAN_SECTIONS if not sections.get(s.casefold())]
+        if empty:
+            raise RunError(f"{args.plan} has no text under the heading(s) {', '.join(empty)}")
+        if sections["questions"].strip(" .-*").casefold() != "none":
+            raise RunError(f"{args.plan} has open questions: answer them, have the builder write the answers into the "
+                           f"plan and `none` under Questions, then accept it")
+        plans = _load_record(project, "design-plans.json", "plans")
+        plans[args.plan] = {"sha256": _sha(full), "accepted_at": _now()}
+        _save_record(project, "design-plans.json", {"format": "bulletproof.design-plans.v1", "plans": plans})
+    except (RunError, OSError, ValueError) as exc:
+        print(f"record-run: plan not accepted: {exc}", file=sys.stderr)
+        return 2
+    print(f"ACCEPTED {args.plan} (sha256 {plans[args.plan]['sha256'][:16]}...). Assumptions: "
+          f"{' '.join(sections['assumptions'].split())[:400]}")
+    return 0
+
+
+def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
+    """Copy each rule's legal_refs to the requirements it names in BRD-tracker.json; say which have no rule."""
+    path = project / "BRD-tracker.json"
+    try:
+        tracker = json.loads(path.read_text(encoding="utf-8"))
+        items = {r["id"]: r for r in tracker["requirements"] if isinstance(r.get("id"), str)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    before = json.dumps(tracker)
+    for rule in rules.values():
+        for item in [items[q] for q in rule.get("requirements", []) if q in items]:
+            have = item.get("legal_refs") if isinstance(item.get("legal_refs"), list) else []
+            new = [x for x in rule.get("legal_refs", []) if x not in have]
+            if new:
+                item["legal_refs"] = have + new
+    if json.dumps(tracker) != before:
+        path.write_text(json.dumps(tracker, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    named = {q for r in rules.values() for q in r.get("requirements", [])}
+    left = [q for q in items if q not in named]
+    return f"NOTE requirements without a rule: {', '.join(left)}" if left else ""
+
+
+def cmd_design(args: argparse.Namespace) -> int:
+    project = Path(args.project)
+    try:
+        design = load_design(project)
+        if design is None:
+            raise RunError(f"there is no {DESIGN_FILE} (docs/DESIGN-GATE.md)")
+        rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
+        state_path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
+        building = state_path is not None and (_phase(_read_state(state_path)) or 0) >= 3
+        want = "green" == args.run
+        todo = rules if want else {
+            rid: r for rid, r in rules.items() if not _red_holds(r, red.get(rid)) or
+            # once the code is being built, a changed test keeps its first record, so the change stays visible
+            (not building and red[rid].get("test_sha256") != _sha(project / r["file"]))}
+        entries, changed = run_design(project, design, todo) if todo else ({}, False)
+        record = {"format": DESIGN_RUN_FORMAT, "run": args.run, "code_changed_during_run": changed,
+                  "recorder": "bulletproof-conductor-kernel scripts/record-run.py"}
+        problems = []
+        for rid, entry in entries.items():
+            passes = want or bool(rules[rid].get("already_met"))
+            entry["test_changed_after_red"] = want and rid in red and red[rid].get("test_sha256") != entry["test_sha256"]
+            if entry["result"] != ("passed" if passes else "failed"):
+                hint = "" if want or entry["result"] != "passed" else \
+                    "; it must fail before the code, or say in already_met which existing code meets it"
+                problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} is {entry['result']}, not "
+                                f"{'passed' if passes else 'failed'} (.conductor/runs/{entry['output_file']}){hint}")
+            elif not want:
+                red[rid] = entry
+        if want:
+            _save_record(project, "design-green.json", {**record, "rules": entries})
+        else:
+            red = {rid: e for rid, e in red.items() if building or rid in rules}  # before the code a rule may go
+            _save_record(project, "design-red.json", {**record, "rules": red})
+    except (RunError, OSError) as exc:
+        print(f"record-run: {exc}", file=sys.stderr)
+        return 2
+    print("\n".join(problems), end="\n" if problems else "")
+    met = [rid for rid, r in rules.items() if r.get("already_met")]
+    if want:
+        print(f"DESIGN GREEN: {len(rules) - len(problems)} of {len(rules)} rules passed")
+        late = [rid for rid, e in entries.items() if e["test_changed_after_red"]]
+        if late:
+            print(f"NOTE {CHANGED_TEST}, to be reviewed: {', '.join(late)}")
+        if changed:
+            print("WARNING the tests changed the project, so this run backs no gate: gitignore what they write")
+    else:
+        failing = [rid for rid in rules if rid not in met and _red_holds(rules[rid], red.get(rid))]
+        if not failing and not problems:
+            problems.append("no failing test")
+            print("REFUSED: no rule has a failing test: add the rules of the code to be built")
+        print(f"DESIGN RED: {len(failing)} red, {len(met)} already met, of {len(rules)} rules")
+        note = _link_requirements(project, rules)
+        if note:
+            print(note)
+    security = [rid for rid, r in rules.items() if r["kind"] == "security"]
+    if security and all(rid in met for rid in security):
+        print("WARNING every security rule is already_met: no new security test failed before the code")
+    return 1 if problems else 0
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     try:
-        gates = load_gates()
-        ok, reasons, backing = judge_gate(Path(args.project), args.gate, gates)
+        gates, project = load_gates(), Path(args.project)
+        now = _code_now(project)
+        ok, reasons, backing = judge_gate(project, args.gate, gates, now)
+        state_path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
+        state = _read_state(state_path) if state_path else None
+        scope = design_scope(project, state_path.name, state, _tier_of(state))[0] if state is not None else \
+            "judge" if design_in_use(project) else "off"
+        if scope == "judge":
+            design_reasons, design_backing = judge_design(project, state or {}, now)
+            reasons, backing = reasons + design_reasons, backing + design_backing
+        elif scope == "older":
+            backing.append(OLDER_RUN)
+        ok = not reasons
     except RunError as exc:
         print(f"REFUSED {args.gate}: cannot judge the gate: {exc}")
         return 1
@@ -558,6 +1105,8 @@ def _satisfying(status: Any, advisory: bool) -> bool:
 
 
 def cmd_hook(args: argparse.Namespace) -> int:
+    if args.dispatch:
+        return _hook_dispatch()
     GIT_TIMEOUT[0] = 20  # inside the hook's 30 s budget
 
     def _deadline(_sig, _frm):
@@ -597,6 +1146,11 @@ def _after_edit(path: Path, ti: dict[str, Any], tool: str) -> str | None:
             return None
         text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
     return text
+
+
+def _identity(state: dict[str, Any]) -> str:
+    return next((v for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
+                 for v in [state.get(k)] if isinstance(v, str) and v), "")
 
 
 def _tier_of(state: dict[str, Any]) -> str:
@@ -672,6 +1226,7 @@ def _hook(args: argparse.Namespace) -> int:
     state_name = target or named
     gates = gates_cfg
     before_vs: dict[str, Any] = {}
+    before: Any = {}
     if pre:
         try:
             raw_before = state_path.read_text(encoding="utf-8") if state_path.is_file() else ""
@@ -722,8 +1277,7 @@ def _hook(args: argparse.Namespace) -> int:
     except (OSError, ValueError, RecursionError):
         seen = {}
     # one workflow's bookkeeping never vouches for another's: keyed by the state file and the workflow's identity
-    ident = next((v for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
-                  for v in [state.get(k)] if isinstance(v, str) and v), "")
+    ident = _identity(state)
     key = state_name + (f"#{ident}" if ident else "")
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
@@ -738,6 +1292,22 @@ def _hook(args: argparse.Namespace) -> int:
         seen[pin_key] = tier
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
+    # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
+    before = before if isinstance(before, dict) and _identity(before) == ident else {}
+    scope, first = design_scope(project, state_name, before if pre else state,
+                                _tier_of(before) if advisory and before else tier, state, landed=not pre)
+    if first:
+        notes.append(OLDER_RUN)
+    if scope == "judge" and pre and (_phase(state) or 0) >= 3 and (_phase(before) or 0) < 3:
+        try:
+            start = judge_start(project, fresh=True)
+        except RunError as exc:
+            start = [str(exc)]
+        if start:
+            return refuse("PHASE 3 REFUSED (design gate, docs/DESIGN-GATE.md): code starts once the design's tests "
+                          "are recorded failing. " + " | ".join(start))
+    now = _code_now(project)
+    design_reasons: list[str] | None = None
     checks_error = None
     try:
         checks = load_checks(project, gates["checks_file"])
@@ -750,6 +1320,13 @@ def _hook(args: argparse.Namespace) -> int:
             continue
         if seen_here.get(gate) == status and (not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status)):
             continue  # judged when it was set; a later state write does not re-judge it
+        if scope == "judge" and design_reasons is None:
+            try:
+                design_reasons = judge_design(project, state, now)[0]
+            except RunError as exc:
+                design_reasons = [str(exc)]
+        if design_reasons and (checks is None or checks_error):
+            refusals.append(f"{gate} is set to {status}, but {'; '.join(design_reasons)}")
         if checks is None:
             notes.append(f"{gate} is {status} but the project declares no checks ({gates['checks_file']}), so no "
                          f"recorded run backs it (W4-9; docs/RECORDED-RUNS.md)")
@@ -758,9 +1335,11 @@ def _hook(args: argparse.Namespace) -> int:
             refusals.append(f"{gate} is set to {status}, but {checks_error}")
             continue
         try:
-            ok, reasons, _ = judge_gate(project, gate, gates)
+            ok, reasons, _ = judge_gate(project, gate, gates, now)
         except RunError as exc:
             ok, reasons = False, [str(exc)]
+        reasons = reasons + (design_reasons or [])
+        ok = not reasons
         if ok:
             new_seen[gate] = status
         else:
@@ -789,7 +1368,7 @@ def _hook(args: argparse.Namespace) -> int:
             return note(reason.replace("REFUSED", "NOT BACKED (advisory tier)", 1))
         return refuse(reason)
     if notes:
-        return note("CODE GATES NOT BACKED (W4-9): " + " | ".join(notes))
+        return note(("CODE GATES NOT BACKED (W4-9): " if notes != [OLDER_RUN] else "") + " | ".join(notes))
     return 0
 
 
@@ -814,7 +1393,18 @@ def main(argv: list[str] | None = None) -> int:
     g.set_defaults(func=cmd_gate)
     h = sub.add_parser("hook", help="Write/Edit hook for conductor-state.json writes (PostToolUse; --pre: PreToolUse)")
     h.add_argument("--pre", action="store_true", help="judge the write before it happens and deny it")
+    h.add_argument("--dispatch", action="store_true", help="judge an agent dispatch (PreToolUse on Agent|Task)")
     h.set_defaults(func=cmd_hook)
+    d = sub.add_parser("design", help="run the tests of .conductor/design.json and record them")
+    d.add_argument("--project", default=".")
+    which = d.add_mutually_exclusive_group(required=True)
+    which.add_argument("--red", dest="run", action="store_const", const="red", help="before the code: they must fail")
+    which.add_argument("--green", dest="run", action="store_const", const="green", help="on the code: they must pass")
+    d.set_defaults(func=cmd_design)
+    a = sub.add_parser("accept-plan", help="record that a builder's plan was read and accepted")
+    a.add_argument("--project", default=".")
+    a.add_argument("--plan", required=True, help="the plan file, relative to the project")
+    a.set_defaults(func=cmd_accept_plan)
     args = ap.parse_args(argv)
     return args.func(args)
 

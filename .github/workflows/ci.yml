@@ -199,6 +199,9 @@ jobs:
       - name: A code gate is satisfied only by a recorded run of the declared checks (W4-9)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-record-run.py
+      - name: Design gate (failing tests before Phase 3 code, passing after it, accepted plans, closed findings)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-design-gate.py
       - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-orchestration-rules.py
