@@ -1080,12 +1080,12 @@ def test_files_kept():
     with tempfile.TemporaryDirectory() as t:
         p = project(t, rules=refs)
         put(p, "BRD-tracker.json", '{"requirements": [{"id": "REQ-1", "text": "bad \\ud83d end \u00e9"}]}')
-        os.chmod(p / "BRD-tracker.json", 0o644)
+        os.chmod(p / "BRD-tracker.json", 0o600)
         code, out, err = design(p, "--red")
         kept = json.loads((p / "BRD-tracker.json").read_text() or "{}").get("requirements", [{}])[0]
         check("tracker: text that has no UTF-8 form is kept", code == 0 and kept.get("text") == "bad \ud83d end \u00e9"
               and kept.get("legal_refs") == ["law:1"], err)
-        check("tracker: its mode stays", (p / "BRD-tracker.json").stat().st_mode & 0o777 == 0o644)
+        check("tracker: its mode stays", (p / "BRD-tracker.json").stat().st_mode & 0o777 == 0o600)
     with tempfile.TemporaryDirectory() as t:
         p = project(t, rules=refs)
         text = '{"requirements": [{"id": "REQ-1"}]}'

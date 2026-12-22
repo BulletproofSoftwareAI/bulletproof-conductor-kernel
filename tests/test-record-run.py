@@ -755,7 +755,7 @@ def test_fingerprint_of_a_clean_checkout():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
         (p / "run.sh").write_text("#!/bin/sh\n")
-        os.chmod(p / "run.sh", 0o755)
+        os.chmod(p / "run.sh", 0o700)
         (p / "with space \u00e9.txt").write_text("x\n")
         (p / "empty").write_text("")
         (p / "bin.dat").write_bytes(b"a\r\n\0b\r\n")
