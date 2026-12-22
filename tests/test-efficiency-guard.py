@@ -67,6 +67,9 @@ for command in (
         "cat > wait.sh <<'EOF'\nuntil [ -f x ]; do ./tick; sleep 5; done\nEOF", "cat > wait.sh <<'EOF'\nuntil [ -f x ]; do sleep 5; done\nEOF",
         "sleep 60; cat draft.md > published.md", "make build && until test -f ready; do sleep 5; done; make verify",
         "./server > s.log 2>&1 & until grep -q listening s.log; do sleep 3; done; ./run-tests.sh", "sleep 60; echo $(./deploy.sh)",
+        "sleep 60; test/e2e.sh", "sleep 45 && test-runner --all", "for i in 1 2 3; do test/flaky.sh; sleep 5; done",
+        'sleep 45; echo "$STATUS"; npm test; echo "done"', 'for f in 1 2; do echo "$f"; ./import.sh; echo "ok"; sleep 5; done',
+        "sleep 31; git diff --output=report.patch HEAD", "for f in *.json; do jq -c . $f; sleep 3; done",
         "(while true; do echo still running; sleep 30; done) & npm test; kill %1", "sleep 60; echo timeout & ./run-tests.sh",
         "while kill -0 4242 2>/dev/null; do sleep 5; done; tail -5 suite.log", "while x; do sleep 5\n" * 1500, "sleep", "for ((", "'"):
     answer = hook("Bash", {"command": command})

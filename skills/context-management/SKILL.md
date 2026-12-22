@@ -12,7 +12,7 @@ Claude's output quality degrades as context fills. The conductor MUST monitor co
 
 ## The Absolute Cap
 
-Every conductor agent, the orchestrator included, stays under about **150,000 tokens**, whatever the model's window. The cost of a turn is the size of the conversation it re-sends, so a ratio of a 1M window protects nothing.
+Every conductor agent stays under about **150,000 tokens**, whatever the model's window, and so does an orchestrator that was started with the cap (below). Without it, the ratios apply to the window the session really has. The cost of a turn is the size of the conversation it re-sends, so a ratio of a 1M window protects nothing.
 
 - **Subagents:** `autoCompactWindow: 150000` in the agent's frontmatter (Claude Code 2.1.296 or later). Compaction starts about 33,000 tokens below the window.
 - **Orchestrator:** the session itself; start it with `claude --autocompact 150k` (or `CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000`).

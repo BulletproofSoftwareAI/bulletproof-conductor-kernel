@@ -21,21 +21,22 @@ FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped
 SLEEP_FIRST = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?sleep\s+(\d+)\s*(?:;|&&|\n)(.*)", re.S)
 SLEEP_IN_LOOP = re.compile(r"\bsleep\s+(?:[3-9]|\d\d)")
 SERVICE = re.compile(r"curl|wget|\bnc\b|docker|/dev/tcp|pg_isready|https?:|\s-S\s")
-LOOKS = re.compile(r"\s*(?:(?:do|then|if|while|until|!)\s+)*(?:for\s+\w+\s+in\b|done\b|fi\b|\[|test\b|grep\b|cat\b|tail\b|head\b|ls\b|wc\b|stat\b|pgrep\b|"
-                   r"echo\b|date\b|seq\b|sleep\b|break\b|true\b|cd\b|cut\b|tr\b|sed\s+-n\b|jq\b|git\s+(?:log|status|rev-parse|diff|show)\b|\d*$)")
+LOOKS = re.compile(r"\s*(?:(?:do|then|if|while|until|!)\s+)*(?:for\s+\w+\s+in\s*(?:$|\{?\d)|\d*$|(?:done|fi|\[|test|grep|cat|tail|head|ls|wc|stat|pgrep|"
+                   r"echo|date|seq|sleep|break|true|cd|cut|tr|sed\s+-n|jq|git\s+(?:log|status|rev-parse|diff|show))(?=[\s)]|$))")
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S)
 
 
 def only_waits(text):
     """Every part of the whole command waits or looks: no file is written, no job is started."""
     text = re.sub(r"\d?>&\d|\d?>\s*/dev/null", "", text)
     text = text.replace("&&", ";")
-    return not re.search(r"[<>&`]", text) and all(LOOKS.match(part) for part in re.split(r"\$\(|[;|\n]", text))
+    return not re.search(r"[<>&`]|--output", text) and all(LOOKS.match(part) for part in re.split(r"\$\(|[;|\n]", text))
 
 
 def polls(command):
     if SERVICE.search(command):
         return False
-    command = re.sub(r"'[^']*'|\"[^\"$]*\"", "Q", command)
+    command = QUOTED.sub(lambda m: m.group() if m.group()[0] == '"' and re.search(r"[$`]", m.group()) else "Q", command)
     first = SLEEP_FIRST.match(command)
     loop = re.split(r"\bdo\b", command, maxsplit=1)[-1].rpartition("done")[0]
     return bool((first and int(first.group(1)) > MAX_SLEEP) or SLEEP_IN_LOOP.search(loop)) and only_waits(command)
@@ -79,7 +80,7 @@ def decide(event, env):
     else:
         advice = "End your turn: the completion notification of a background agent or command wakes you."
     return {"permissionDecision": "deny", "permissionDecisionReason": "NO POLLING: every look re-sends the whole conversation. "
-            f"{advice} Waiting for a service is fine: `curl -sf --retry 60 --retry-delay 1 --retry-all-errors URL`."}
+            f"{advice} Waiting for a service is fine: `curl -sf --retry 60 --retry-delay 1 --retry-all-errors URL`. If this command does more than wait and look, split it."}
 
 
 def main():

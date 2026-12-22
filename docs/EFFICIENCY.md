@@ -27,6 +27,6 @@ Without a stated performance target, a request of the operator or doubt, conduct
 The same hook denies the two forms of sleep-and-look that recorded runs used, inside a conductor workflow only:
 
 - `sleep N; look`, with N over 30;
-- a loop with sleeps of 3 seconds or more around a file, `grep` or `git` test.
+- a loop with sleeps of 3 seconds or more around a file, process, `grep` or `git` test.
 
 **Scope:** it saves tokens. It is not a security boundary and it does not parse the shell, so other ways to wait get through. It allows every command that does something besides waiting and looking, that names a network tool, or that it does not understand, and it allows everything on an internal error. A command that is denied by mistake can be split, or run with a shorter sleep.
