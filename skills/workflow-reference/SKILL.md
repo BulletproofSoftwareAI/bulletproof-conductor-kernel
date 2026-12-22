@@ -27,22 +27,20 @@ Split planning and implementation. Advisory-only reviews.
 ### STANDARD tier (score 2.4-3.2) — New project
 
 ```
-conductor-project-setup → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso, advisory) → BRD-EXTRACTION → CRITIC(post-extraction, advisory) → [conductor-architect + api-design + database] → conductor-builder(plan, complex-specs) → CRITIC(post-architect, advisory) → conductor-qa → CRITIC(post-qa, advisory) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance(sized) + compliance] → CRITIC(post-implementation, advisory) → [bug-find if failures] → [refactor if debt] → [loop if issues] → FINAL-BRD-VERIFICATION → pentest-coordinator → CRITIC(post-pentest, BLOCKING) → CRITIC(pre-release, BLOCKING) → conductor-doc-gen → conductor-ciso(doc-review) → api-docs → [n8n if automation] → devops → observability → CRITIC(post-deployment) → conductor-completeness-validator(BLOCKING)
+conductor-project-setup → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso, advisory) → BRD-EXTRACTION → CRITIC(post-extraction, advisory) → [conductor-architect + api-design + database] → conductor-builder(plan, complex-specs) → CRITIC(post-architect, advisory) → conductor-qa → CRITIC(post-qa, advisory) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance + compliance] → CRITIC(post-implementation, advisory) → [bug-find if failures] → [refactor if debt] → [loop if issues] → FINAL-BRD-VERIFICATION → pentest-coordinator → CRITIC(post-pentest, BLOCKING) → CRITIC(pre-release, BLOCKING) → conductor-doc-gen → conductor-ciso(doc-review) → api-docs → [n8n if automation] → devops → observability → CRITIC(post-deployment) → conductor-completeness-validator(BLOCKING)
 ```
 
 ### MAJOR tier (score 3.3-4.0) — Full treatment
 
 ```
-conductor-project-setup → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso, BLOCKING) → BRD-EXTRACTION → CRITIC(post-extraction, BLOCKING) → [conductor-architect + api-design + database] → conductor-builder(plan, complex-specs) → CRITIC(post-architect, BLOCKING) → conductor-qa → CRITIC(post-qa, BLOCKING) → frontend-designer(if UI) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance(sized) + compliance] → CRITIC(post-implementation, BLOCKING) → [bug-find if failures] → [refactor if debt] → [loop if issues] → FINAL-BRD-VERIFICATION → pentest-coordinator → CRITIC(post-pentest, BLOCKING) → CRITIC(pre-release, BLOCKING) → conductor-doc-gen → conductor-ciso(doc-review) → api-docs → [n8n if automation] → devops → observability → CRITIC(post-deployment) → conductor-completeness-validator(BLOCKING)
+conductor-project-setup → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso, BLOCKING) → BRD-EXTRACTION → CRITIC(post-extraction, BLOCKING) → [conductor-architect + api-design + database] → conductor-builder(plan, complex-specs) → CRITIC(post-architect, BLOCKING) → conductor-qa → CRITIC(post-qa, BLOCKING) → frontend-designer(if UI) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance + compliance] → CRITIC(post-implementation, BLOCKING) → [bug-find if failures] → [refactor if debt] → [loop if issues] → FINAL-BRD-VERIFICATION → pentest-coordinator → CRITIC(post-pentest, BLOCKING) → CRITIC(pre-release, BLOCKING) → conductor-doc-gen → conductor-ciso(doc-review) → api-docs → [n8n if automation] → devops → observability → CRITIC(post-deployment) → conductor-completeness-validator(BLOCKING)
 ```
 
 ### Existing project workflow (brownfield — STANDARD+ tier)
 
 ```
-analyze-codebase → conductor-builder(plan, change-scope) → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso) → BRD-EXTRACTION → CRITIC(post-extraction) → [conductor-architect + api-design + database] → CRITIC(post-architect) → conductor-qa → CRITIC(post-qa) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance(sized)] → CRITIC(post-implementation) → FINAL-BRD-VERIFICATION → CRITIC(pre-release) → conductor-doc-gen → api-docs → conductor-completeness-validator(BLOCKING)
+analyze-codebase → conductor-builder(plan, change-scope) → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso) → BRD-EXTRACTION → CRITIC(post-extraction) → [conductor-architect + api-design + database] → CRITIC(post-architect) → conductor-qa → CRITIC(post-qa) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance] → CRITIC(post-implementation) → FINAL-BRD-VERIFICATION → CRITIC(pre-release) → conductor-doc-gen → api-docs → conductor-completeness-validator(BLOCKING)
 ```
-
-`performance(sized)`: the full `conductor-performance` phase only when a requirement states a performance target, the operator asks for it or it is unclear, otherwise one short concurrency test (phase-workflows.md, step 13a).
 
 ### Quick fix/bug workflow (TRIVIAL/MINOR tier)
 

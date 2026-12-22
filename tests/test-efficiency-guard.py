@@ -89,8 +89,13 @@ for code, expected in (("exit 0", 0), ("exit 1", 1), ("still working", 1)):
     done = subprocess.run(["bash", "-c", wait.replace("<pid>", "999999").replace("<log>", log)], capture_output=True)
     check(done.returncode == expected, f"the documented wait for a long command returns {expected} after {code!r}")
 check("curl -sf --max-time 5 --retry 60" in core, "the documented wait for a service cannot hang on a silent one")
-with open(os.path.join(ROOT, "skills", "workflow-reference", "references", "phase-workflows.md"), encoding="utf-8") as fh:
-    check("Only software without concurrent callers" in fh.read(), "the kernel names the same exception as conductor-dev")
+texts = ""
+for path in ("CHANGELOG.md", "docs/EFFICIENCY.md", "skills/workflow-reference/SKILL.md", "skills/workflow-reference/references/phase-workflows.md"):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
+        texts += fh.read()
+check("performance(sized)" not in texts and "short concurrency" not in texts and "- `conductor-performance` agent: Load tests" in texts,
+      "the performance phase is the full one: no text names a check that conductor-dev does not ship")
+check("Every figure includes the full performance phase" in texts, "the savings are stated with the full performance phase")
 
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)
