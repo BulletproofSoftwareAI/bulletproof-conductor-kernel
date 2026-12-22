@@ -1882,15 +1882,15 @@ def cmd_run(a):
     if not hit:  # nothing to record: a stop signal may end this process again
         for s in STOP_SIGNALS:
             signal.signal(s, signal.SIG_DFL)
-    try:
+
+    def pass_on():
         sys.stdout.write(stdout)
         if stdout and not stdout.endswith("\n"):
             sys.stdout.write("\n")
         sys.stderr.write(stderr)
-    except OSError:  # nobody reads it any more: the cap hit is recorded all the same
-        if not hit:
-            raise
+
     if not hit:
+        pass_on()
         if rc == 124:
             # Exit 124 from this runner means a budget hit and nothing else.
             print(f"review-budget: the validator itself exited 124 without a budget hit; exiting "
@@ -1903,7 +1903,7 @@ def cmd_run(a):
                   f"exiting {128 - rc}", file=sys.stderr)
             return 128 - rc
         return rc
-    return record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by)
+    return record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by, pass_on)
 
 
 def effective_tier(cli_tier, state_tier):
@@ -1923,7 +1923,7 @@ def effective_tier(cli_tier, state_tier):
                         f"treated as CRITICAL, the strictest")
 
 
-def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None):
+def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None, pass_on=lambda: None):
     """Record one validation timeout as an open item and a cap hit; return 124.
 
     If the state cannot be read or written, a STOP still prints REVIEW-BUDGET: STOP and returns
@@ -1981,6 +1981,14 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
     finally:
         if fd is not None:
             os.close(fd)
+    # The hit is recorded: only now the validator's output, which a caller may never read. A stop signal
+    # may end this process again.
+    for s in STOP_SIGNALS:
+        signal.signal(s, signal.SIG_DFL)
+    try:
+        pass_on()
+    except OSError:  # nobody reads it any more
+        pass
     if timed_out:
         print("VALIDATION-STATUS: TIMEOUT")
         print("VERDICT: ERROR")
