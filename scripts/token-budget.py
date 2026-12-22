@@ -413,14 +413,12 @@ def cmd_guard(event):
         bound = limit - (reserve(limit) if tool in STARTS else 0)
         if not rec["paused"] and (not limit or total < bound):
             if limit and total >= 0.8 * limit and not (rec.get("warned") if agent else rec.get("told")):
-                shown, rec["warned"] = rec.get("warned"), True
-                rec["told"] = not agent  # the user sees the first one; the conductor hears of it at its own next call
+                rec["warned"], rec["told"] = True, not agent  # a headless session does not show an agent's: the conductor gives it again
                 order = list((estimates()["tiers"]["STANDARD"]["phases"] or {}))[1:]
                 ahead = [p for p in order if p[:1] > phase[:1]] if phase[:1].isdigit() else order
                 text = (f"Token warning: {show(total)} of the {show(limit)} cap are used ({100 * total // limit}%), in phase {phase}. "
                         f"Still ahead: the rest of this phase{', then phase ' + ', '.join(ahead) if ahead else ''}. At the cap the run saves and pauses.")
-                told = "The user has seen this." if shown else "Tell the user this now, in one line."
-                hook_output("PreToolUse", None if agent else f"{text} {told} Skip and shorten no check because of it.", **({} if shown else {"systemMessage": text}))
+                hook_output("PreToolUse", None if agent else text + " Tell the user this now, in one line. Skip and shorten no check because of it.", systemMessage=text)
             return
         if tool in STOPS:
             return

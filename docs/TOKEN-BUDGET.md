@@ -24,7 +24,7 @@ For STANDARD and MAJOR in an interactive session without a cap of your own, the 
 The defaults are a judgment, not measured. For STANDARD and MAJOR they lie inside the range of the recorded runs, so a large run pauses there. `lib/token-estimates.json` says how to replace them with measured ones.
 
 - **The tier** of the first estimate decides the default. A smaller tier lowers the cap, a larger one later does not raise it; the estimate always shows the cap that holds.
-- **80%:** one warning, with the phase and the phases still ahead, also when an agent gets there first.
+- **80%:** a warning, with the phase and the phases still ahead. If an agent gets there first, it comes there, and again at the conductor's next call: a headless session does not show the one in the agent.
 - **Just before the cap** (1M tokens, or a tenth of a smaller cap) no new agent starts and the pause begins, so that closing the run fits below it.
 - **100%:** the next tool call of every agent is refused, with the text what to save. Each agent can still read or write the state file and `.md` handoff files, six times. An agent that goes on for more than six replies is stopped.
 - **Paused** is not failed and not done. The conductor-dev release gate refuses a paused run. You can still talk to the session; no agent starts.

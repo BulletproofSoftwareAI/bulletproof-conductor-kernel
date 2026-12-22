@@ -230,14 +230,15 @@ def pause():
     r.reply(2000)
     early = r.call(agent_id="a")
     check("81%" in early.get("systemMessage", "") and "additionalContext" not in early["hookSpecificOutput"] and not denied(early) and r.call(agent_id="b") == {},
-          "80% reached in an agent: the user is told at once, and only once", early)
+          "80% reached in an agent: a warning there, once for all agents", early)
     told = r.call()
-    check("systemMessage" not in told and "81%" in told.get("hookSpecificOutput", {}).get("additionalContext", "") and r.call() == {}, "the conductor hears of it at its own next call", told)
-    r.start("resume --token-cap 100k")
-    warned = r.call()
+    check("Tell the user" in told.get("hookSpecificOutput", {}).get("additionalContext", ""), "and the conductor tells the user at its own next call", told)
+    warned = told
     message = warned.get("systemMessage", "")
     check("81%" in message and "in phase 2" in message and "phase 3, 4" in message and not denied(warned), "80%: a warning with the phase and what is ahead", warned)
-    check(r.call() == {}, "once")
+    check(r.call() == {} and r.call(agent_id="c") == {}, "once")
+    r.start("resume --token-cap 100k")
+    check("81%" in r.call().get("systemMessage", ""), "and again after a resume")
     state = os.path.join(r.work, "conductor-state.json")
     with open(state, encoding="utf-8") as fh:
         before = fh.read()

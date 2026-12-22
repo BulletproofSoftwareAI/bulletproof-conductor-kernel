@@ -9,7 +9,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **A token estimate before the run, a count, and a cap (MC-8).** `scripts/token-budget.py`, `lib/token-estimates.json`, `docs/TOKEN-BUDGET.md`.
   - `/conduct new` shows a range per tier with its source. STANDARD and MAJOR ask once, in an interactive session without a cap of the user's own.
   - Hooks count the tokens from Claude Code's transcripts, subagents included, per phase and across resumed sessions. The agents' own guesses of tokens and money are gone from `lib/dispatcher-core.md` §2.1.
-  - At 80% of the cap one warning; at the cap the run saves its state and pauses. The user sets the cap with `--token-cap 60M` or `CONDUCTOR_TOKEN_CAP`. No gate or check changes. A failure to count never stops a run.
+  - At 80% of the cap a warning; at the cap the run saves its state and pauses. The user sets the cap with `--token-cap 60M` or `CONDUCTOR_TOKEN_CAP`. No gate or check changes. A failure to count never stops a run.
   - **Upgrade:** a run now has a default cap (STANDARD 120M). `--token-cap none` turns it off. "Cost per successful outcome" is counted in tokens.
 - **The audit event `workflow.tier_classified` is sent (MC-10)** when the state's `tier` is set or changes. Opt-in, like every audit event.
 
