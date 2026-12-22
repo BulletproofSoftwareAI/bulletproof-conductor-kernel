@@ -12,12 +12,7 @@ On a STANDARD, MAJOR or CRITICAL run in the dev domain, Phase 3 starts only when
 
 `record-run.py` is short for `python3 <kernel>/scripts/record-run.py`, run in the project folder (or with `--project DIR`).
 
-**Two state files in one folder** (`conductor-state.json` and `workflow-state.json`). A run that goes on counts, and a finished one does not hide it. Finished runs count only when none goes on.
-
-- `design` and `accept-plan` record for the one run there is and print its file. With more than one they refuse, name them, and you choose with `--state <file>`.
-- `gate` is satisfied only if it is for every such run, and it names the file and the run of each.
-- A state file that cannot be read refuses all three commands and a builder's dispatch. Repair it, or move it out of the folder if its run is over.
-- The hook on a state write judges the file that is written.
+**One run per folder.** When `conductor-state.json` and `workflow-state.json` both name a run, `design`, `accept-plan`, `record` and `gate` refuse, and so do a builder's dispatch and every write of a state file that would leave both. The refusal says how to go on; [`ADMINISTRATOR.md`](ADMINISTRATOR.md) has the rule.
 
 ## The rules file
 
@@ -84,8 +79,9 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 - **A session started outside the project's folder.** Without a state file on the way up a builder is not judged; a note says so.
 - **Who writes code.** A planning builder, another agent or the orchestrator itself can write code; only the listed agents' dispatches are judged.
 - **Builders started from a Workflow script.** Claude Code (tried with 2.1.355) shows the hook no Agent call for them, and its SubagentStart event cannot stop them, so they start without a check of the plan or the failing tests. The state write into Phase 3 and both later gates still judge the run.
-- **An open finding, also a CRITICAL or HIGH one.** This gate judges findings that were closed. An open CRITICAL one is refused later, by the release candidate gate of conductor-dev, unless an exception with a reason names it. That gate also refuses a run the review budget stopped or a finding it marked as blocking the run. Any other open HIGH one is refused by neither gate: read `review-budget.py report` before a release.
+- **An open finding, also a CRITICAL or HIGH one.** This gate judges findings that were closed. conductor-dev's release gate refuses an unresolved CRITICAL finding from 1.6.0 on; an unresolved HIGH one is only named. So read `review-budget.py report` before a release.
 - **A finding's id named in a rule before the finding exists.** Ids can be guessed, so a rule whose test failed early can list ids in advance and then counts as the test of those findings. The reviewer compares the rule's text with the finding.
+- **The Gemini validator reads `conductor-state.json` only.** A run in `workflow-state.json` is validated without its review budget.
 - **Findings that were never recorded** as a review round, and whether the severity in the state is the reviewer's.
 - **Whether the operator really answered.** The hook keeps what Claude Code hands it as the result of the question tool. An agent can forge that with a shell command that writes the record or calls the hook, and it words the question itself, so the summary keeps the question.
 - **Going back to Phase 2** allows rules to be changed or removed. `design-red.json` keeps the first form of each under `revised`, and the gate names them for review. A state without an id or start time has no such memory: it also takes over the records and the accepted plan of an earlier run without one in the same folder, and so does a run whose start "time" is only the same date. Give each run a `workflow_id`, or an `initiated_at` with the time. A run whose id is changed or taken away counts as another workflow.

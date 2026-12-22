@@ -15,27 +15,22 @@ import sys
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}
 
 
-def goes_on(path, event):
-    """The state file's workflow is unfinished and not another session's."""
-    with open(path, encoding="utf-8") as fh:
-        state = json.load(fh)
-    run_mode = state.get("run_mode")
-    owner = run_mode.get("session_id") if isinstance(run_mode, dict) else None
-    return (state.get("workflow_complete") is not True
-            and str(state.get("workflow_status") or state.get("status") or "").lower() not in FINISHED
-            and (not owner or owner == event.get("session_id")))
-
-
 def in_workflow(event):
     """A conductor agent, or a session whose directory has its own unfinished workflow."""
     if re.match(r"conductor-(?:dev|kernel):", str(event.get("agent_type") or "")):
         return True
     here = os.path.abspath(event.get("cwd") or ".")
     while True:
-        paths = [os.path.join(here, name) for name in ("conductor-state.json", "workflow-state.json")]
-        paths = [path for path in paths if os.path.isfile(path)]
-        if paths:  # a finished workflow does not hide one that goes on
-            return any(goes_on(path, event) for path in paths)
+        for name in ("conductor-state.json", "workflow-state.json"):
+            path = os.path.join(here, name)
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    state = json.load(fh)
+                run_mode = state.get("run_mode")
+                owner = run_mode.get("session_id") if isinstance(run_mode, dict) else None
+                return (state.get("workflow_complete") is not True
+                        and str(state.get("workflow_status") or state.get("status") or "").lower() not in FINISHED
+                        and (not owner or owner == event.get("session_id")))
         if os.path.dirname(here) == here:
             return False
         here = os.path.dirname(here)

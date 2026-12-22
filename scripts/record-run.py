@@ -60,6 +60,7 @@ import argparse
 import contextlib
 import datetime as _dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -1114,6 +1115,8 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: di
         try:
             cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
             last = _phase({"current_phase": {"number": cache.read_text(encoding="utf-8").split()[0]}})
+            if os.path.lexists(project / ".conductor-cache" / "two_runs"):
+                last = None  # two runs were here: the phase on record may be the other one's
         except (OSError, ValueError, IndexError):
             last = None
         # where nothing is remembered, the half after the write asks it too: the half before refused a new entry
@@ -1193,9 +1196,24 @@ def _is_agent(name: Any, listed: list[str]) -> bool:
         plain(name) in (plain(full), plain(full.partition(":")[2] or full)) for full in listed)
 
 
+def _state_runs() -> Any:
+    """hooks/scripts/lib/state_runs.py, which the phase hook runs too: it alone says when a folder has two runs."""
+    path = KERNEL_ROOT / "hooks" / "scripts" / "lib" / "state_runs.py"
+    try:
+        spec = importlib.util.spec_from_file_location("state_runs", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except (Exception, SystemExit) as exc:
+        raise RunError(f"cannot load {path}: {type(exc).__name__}") from None
+
+
 def _state_files(folder: Path) -> list[Path]:
-    """The folder's state files, also one that cannot be read, such as a link to nothing."""
-    return [folder / n for n in STATE_FILES if os.path.lexists(folder / n)]
+    """The state files that name a run or cannot be read; without one, the first that is there."""
+    there = [folder / n for n in STATE_FILES if os.path.lexists(folder / n)]
+    if len(there) < 2:
+        return there
+    return [folder / name for name, _ in _state_runs().runs(folder)] or there[:1]
 
 
 def _states(cwd: Any) -> list[Path]:
@@ -1213,6 +1231,10 @@ def _states(cwd: Any) -> list[Path]:
 def judge_dispatch(cwd: Path, prompt: str) -> tuple[list[str], str]:
     """(why this builder may not start, a note). A state that is not judged never hides one that is."""
     paths, notes = _states(cwd), []
+    for folder in dict.fromkeys(path.parent for path in paths):
+        said = _state_runs().two_runs(folder)
+        if said:
+            return [f"{folder}: {said}"], ""
     refused: dict[str, list[str]] = {"running": [], "finished": []}
     running = False
     for path in paths:
@@ -1294,12 +1316,12 @@ def _hook_answer() -> int:
     runs = []
     for path in _states(payload.get("cwd")) if chosen else []:
         try:
-            state = _read_state(path)
+            state = _run_state(path.parent)[1]
         except RunError as exc:
             if not _opted_in(path.parent):
                 continue
             print(json.dumps({"systemMessage": f"OPERATOR'S ANSWER NOT KEPT (design gate): {exc}, and it may be the run "
-                                               "the answer is for. Repair the file, then ask the question again"}))
+                                               "the answer is for. Put that right, then ask the question again"}))
             return 0
         if not _unattended(state) and _opted_in(path.parent):
             runs.append((path.parent, state))
@@ -1329,41 +1351,13 @@ def _picked(words: str, labels: list[str], several: bool) -> list[str]:
     return []
 
 
-def _runs(project: Path) -> list[tuple[Path, dict[str, Any]]]:
-    """The runs a command in this folder is about: every one that goes on, or, when none does, the finished ones.
-    A state file that cannot be read refuses: it may hold the run that goes on."""
-    files = _state_files(project)
-    runs, unread = [], []
-    for i, path in enumerate(files):
-        try:
-            state = _read_state(path)
-        except RunError as exc:
-            unread.append(str(exc))
-            continue
-        if os.path.realpath(path) not in map(os.path.realpath, files[:i]):  # not one file under both names
-            runs.append((path, state))
-    if unread:
-        raise RunError(f"{'; '.join(unread)}. Repair the file, or move it out of the folder if its run is over")
-    return [run for run in runs if not _finished(run[1])] or runs
-
-
-def _run_name(path: Path, state: dict[str, Any]) -> str:
-    return f"{path.name} (run {_identity(state) or 'without an id or start time'}, {_tier_of(state)})"
-
-
-def _one_run(project: Path, chosen: str | None) -> tuple[dict[str, Any], str]:
-    """The run to record for, and its name: the only one, or the one whose state file was named."""
-    runs = _runs(project)
-    if chosen is not None:
-        named = [run for run in runs if chosen == run[0].name or os.path.abspath(chosen) == os.path.abspath(run[0])]
-        if not named:
-            raise RunError(f"--state {chosen} names no run to record for; this folder has: "
-                           f"{', '.join(_run_name(*run) for run in runs) or 'no state file'}")
-        runs = named
-    if len(runs) > 1:
-        raise RunError(f"this folder has {len(runs)} runs: {' and '.join(_run_name(*run) for run in runs)}. Say which "
-                       "one with `--state <file>`, or move the state file of a run that is over out of the folder")
-    return (runs[0][1], _run_name(*runs[0])) if runs else ({}, "")
+def _run_state(project: Path) -> tuple[Path | None, dict[str, Any]]:
+    """The folder's state file and state; refuses when two of them name a run."""
+    said = _state_runs().two_runs(project)
+    if said:
+        raise RunError(said)
+    path = next(iter(_state_files(project)), None)
+    return (path, _read_state(path)) if path else (None, {})
 
 
 def _plan_sections(text: str) -> dict[str, str]:
@@ -1391,7 +1385,7 @@ def cmd_accept_plan(args: argparse.Namespace) -> int:
         if sections["questions"].strip(" .-*").casefold() != "none":
             raise RunError(f"{args.plan} has open questions: answer them, have the builder write the answers into the "
                            f"plan and `none` under Questions, then accept it")
-        state, run_name = _one_run(project, args.state)
+        state = _run_state(project)[1]
         entry = {"sha256": _sha(full), "accepted_at": _now(), "workflow": _identity(state)}
         with _locked(project):
             plans = _load_record(project, "design-plans.json", "plans")
@@ -1402,8 +1396,6 @@ def cmd_accept_plan(args: argparse.Namespace) -> int:
         return 2
     print(f"ACCEPTED {args.plan} (sha256 {plans[args.plan]['sha256'][:16]}...). Assumptions: "
           f"{' '.join(sections['assumptions'].split())[:400]}")
-    if run_name:
-        print(f"RECORDED FOR {run_name}")
     return 0
 
 
@@ -1445,7 +1437,7 @@ def cmd_design(args: argparse.Namespace) -> int:
         if design is None:
             raise RunError(f"there is no {DESIGN_FILE} (docs/DESIGN-GATE.md)")
         rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
-        state, run_name = _one_run(project, args.state)
+        state = _run_state(project)[1]
         building = (_phase(state) or 0) >= 3
         want = "green" == args.run
         todo = rules if want else {
@@ -1500,8 +1492,6 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"record-run: {exc}", file=sys.stderr)
         return 2
     print("\n".join(problems), end="\n" if problems else "")
-    if run_name:
-        print(f"RECORDED FOR {run_name}")
     met = [rid for rid, r in rules.items() if r.get("already_met")]
     if want:
         print(f"DESIGN GREEN: {len(rules) - len(problems)} of {len(rules)} rules passed")
@@ -1533,22 +1523,13 @@ def cmd_gate(args: argparse.Namespace) -> int:
         gates = load_gates()
         now = _code_now(project)
         _, reasons, backing = judge_gate(project, args.gate, gates, now)
-        runs = _runs(project)
-        refused = False
-        for path, state in runs:  # satisfied only if it is for every run that goes on
-            name = _run_name(path, state)
-            scope = design_scope(project, path.name, state)[0]
-            if scope == "judge":
-                why, backs = judge_design(project, state, now)
-                refused = refused or bool(why)
-                reasons += [f"{name}: {'; '.join(why)}"] if why else []
-                backing.append(f"{name}: {'; '.join(backs)}")
-            else:
-                backing.append(f"{name}: {OLDER_RUN if scope == 'older' else 'the design gate is not for this run'}")
-        if refused:
-            _drop_summary(project)  # also one that another run's judgement has just written
-            if len(runs) > 1:
-                reasons.append("if one of these runs is over, move its state file out of the folder")
+        path, state = _run_state(project)
+        scope = design_scope(project, path.name, state)[0] if path else "off"
+        if scope == "judge":
+            why, backs = judge_design(project, state, now)
+            reasons, backing = reasons + why, backing + backs
+        elif scope == "older":
+            backing.append(OLDER_RUN)
     except RunError as exc:
         _drop_summary(project)
         print(f"REFUSED {args.gate}: cannot judge the gate: {exc}")
@@ -1566,6 +1547,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     project = Path(args.project)
     try:
         gates = load_gates()
+        _run_state(project)
         checks = load_checks(project, gates["checks_file"])
         if checks is None:
             raise RunError(f"the project declares no checks: write {gates['checks_file']} first")
@@ -1816,6 +1798,15 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     else:
         if not state_path.is_file():
             return "", ""
+        text = None
+    if state_name in STATE_FILES:  # nothing is written while two files name a run, except what leaves one
+        runs = _state_runs()
+        said = runs.two_runs(state_path.parent, (state_name, text) if pre else None)
+        if said:
+            with contextlib.suppress(OSError):
+                runs.mark(state_path.parent)
+            return refuse(f"TWO RUNS IN ONE FOLDER: {said}")
+    if text is None:
         try:
             text = state_path.read_text(encoding="utf-8")
         except (OSError, ValueError) as exc:
@@ -1961,14 +1952,12 @@ def main(argv: list[str] | None = None) -> int:
     h.set_defaults(func=cmd_hook)
     d = sub.add_parser("design", help="run the tests of .conductor/design.json and record them")
     d.add_argument("--project", default=".")
-    d.add_argument("--state", help="the state file of the run to record for, when the folder has more than one")
     which = d.add_mutually_exclusive_group(required=True)
     which.add_argument("--red", dest="run", action="store_const", const="red", help="before the code: they must fail")
     which.add_argument("--green", dest="run", action="store_const", const="green", help="on the code: they must pass")
     d.set_defaults(func=cmd_design)
     a = sub.add_parser("accept-plan", help="record that a builder's plan was read and accepted")
     a.add_argument("--project", default=".")
-    a.add_argument("--state", help="the state file of the run to record for, when the folder has more than one")
     a.add_argument("--plan", required=True, help="the plan file, relative to the project")
     a.set_defaults(func=cmd_accept_plan)
     args = ap.parse_args(argv)

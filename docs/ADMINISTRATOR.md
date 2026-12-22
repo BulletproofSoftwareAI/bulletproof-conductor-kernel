@@ -80,7 +80,25 @@ as well, so moving a tracked file onto an excluded name still blocks): it prints
 The write has already landed; the hook keeps its phase cache at the previous phase,
 so every later state write re-blocks until the gates pass. It checks gate values
 only, not who wrote them, and there is no `state_advance` code to go through.
-Limits: it does not run for state files written through `Bash`; deleting
+
+**One run per folder.** A project has one state file, `conductor-state.json` or
+`workflow-state.json`. When both name a run, nothing shows whose last phase and
+records count, so no gate passes, and every write of a state file is refused
+unless it leaves only one that names a run. It does not matter whether a run is
+finished. A file names a run when it has a value for one of `workflow_id`,
+`initiated_at`, `session_started_at`, `current_phase`, `tier`, `review_budget`; one
+that cannot be read counts too, and another tool's `workflow-state.json` without
+these is ignored. The way out: move the state file of the finished run out of the
+project and commit that; when both go on, finish one of them in a folder of its
+own. The hook marks such a folder (`.conductor-cache/two_runs`). With the mark, the
+next write is judged from phase 1 on, whatever the last phase on record is; the
+mark goes when a write has passed. That one write may also change the tier, because
+the tier on record can be the other run's. Without Python the hook cannot tell: it says
+`NOT CHECKED` and goes on. **Known limit:** when a run's state file is taken away,
+another run works in the folder alone, and the first file is put back later, the
+two files never met: the first run is then judged by the last phase of the other.
+
+Limits: the hook does not run for state files written through `Bash`; deleting
 `.conductor-cache/conductor_last_phase` skips enforcement for one transition
 (reported as `COLD START`); without `jq`, gate enforcement is disabled with a
 warning.

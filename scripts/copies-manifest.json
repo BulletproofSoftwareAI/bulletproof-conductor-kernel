@@ -197,6 +197,17 @@
       "propagated_by": "A12-stage1",
       "added_by": "F2",
       "note": "The emitter had forked: emit_substrate() existed only in the kernel copies, and the dev copies returned early on a missing syslog_target, so a substrate sink in a dev workflow recorded nothing and no error. Resolved kernel-wins (D2 precedent): every root carries the kernel's file byte-for-byte, including the substrate-trust fix. Behavioural regression: tests/test-audit-emitter-parity.py."
+    },
+    {
+      "path": "hooks/scripts/lib/state_runs.py",
+      "roots": [
+        "kernel",
+        "dev",
+        "bp_kernel",
+        "bp_dev"
+      ],
+      "propagated_by": "A12-stage1",
+      "note": "Both copies of post-state-write.sh run it to tell whether two state files name a run. A copy that differs would let one plugin pass what the other refuses. Behavioural regression: tests/test-one-run.py."
     }
   ],
   "$comment_deferred_entries": "NC-27. These entries are NOT in identical_everywhere above, because at A1 (execution order #2) they exist in no root and a declared-but-absent path is EXIT=1 with no skip available. They are added verbatim by the task that creates them, as a Files:-declared edit to this manifest, before that task's own A12 run. (1) tests/test-dispatcher-diff.sh  roots ['kernel','bp_kernel']  added_by A4 — LANDED 2026-09-14 in A4's commit alongside the file itself; it is now declared above and is no longer deferred. (2) scripts/check-canonical-render.sh  roots ['kernel','bp_kernel']  added_by A8 — LANDED 2026-09-14 in A8's commit alongside the file itself (A8 Step 3b); it is now declared above. (3) tests/test-canonical-render.sh  roots ['kernel','bp_kernel']  added_by A8 — LANDED 2026-09-14 in the same commit; it is now declared above. NOTHING REMAINS DEFERRED under NC-27: all three entries have landed with their files. A builder MUST NOT pre-declare a future entry here to 'save a step' — that is exactly the defect NC-27 names.",

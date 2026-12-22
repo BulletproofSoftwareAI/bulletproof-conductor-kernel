@@ -76,8 +76,21 @@ if [ ! -f "$FILE_PATH" ]; then
     exit 0
 fi
 
-# Validate JSON syntax first
+# Two state files that both name a run: nothing passes in this folder (lib/state_runs.py says why and what to do).
+# Python starts only when both files are there. A check that cannot run is reported, like every other one here.
+_one_run() {
+    local dir a b said rc=0
+    dir="$(dirname "$1")"; a="$dir/conductor-state.json"; b="$dir/workflow-state.json"
+    { [ -e "$a" ] || [ -L "$a" ]; } && { [ -e "$b" ] || [ -L "$b" ]; } || return 0
+    said="$(python3 -I "$SCRIPT_DIR/lib/state_runs.py" "$dir" 2>/dev/null)" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    [ "$rc" -eq 3 ] && _block "$(jq -cn --arg r "$said" '{decision:"block", reason:("Blocked: " + $r + ".")}')"
+    _note "NOT CHECKED whether two state files name a run in $dir (lib/state_runs.py, exit $rc): with two, the phase on record may be the other run's."
+}
+
+# Validate JSON syntax first, but ask about two runs before: a file that cannot be read may name one
 if command -v jq &>/dev/null; then
+    _one_run "$FILE_PATH"
     if ! jq empty "$FILE_PATH" 2>/dev/null; then
         _note "WARNING: conductor-state.json has invalid JSON syntax. Fix before proceeding."
         _flush_notes
@@ -710,6 +723,14 @@ _enforce_phase_gates() {
         PREV_PHASE="$CACHE_PREV_PHASE"
     fi
 
+    # Two runs were here until now: the phase, tier and domain on record may be the other one's, also when an older
+    # copy of this hook wrote them. This write is judged from phase 1 on; the mark goes once such a write has passed.
+    local TWO_RUNS="${STATE_DIR}/.conductor-cache/two_runs"
+    if [ -n "$CURR_PHASE" ] && { [ -e "$TWO_RUNS" ] || [ -L "$TWO_RUNS" ]; }; then
+        PREV_PHASE=1; PREV_TIER=""; PREV_DOMAIN=""; CACHE_PREV_PHASE=""; _p=""
+        _phase_gt 1 "$CURR_PHASE" && PREV_PHASE="$CURR_PHASE"
+    fi
+
     # ---- Optional phases: remember every one this hook has seen ----------------
     # Recorded before any gate is judged, on every write (a cold start or a blocked
     # write included): the phase of this write, and both phases the cache line names
@@ -930,9 +951,16 @@ _enforce_phase_gates() {
                     STATUS="$(_gate_status "$STATE_FILE" "$gate")"
 
                     if ! _gate_satisfied "$STATUS" "$gate" "$MODE"; then
+                        # A gate of an optional phase that only the marker shows as entered: say how to go on.
+                        local HINT="" _op
+                        for _op in $OPTIONAL_PHASES; do
+                            case ",$(_gates_for_range "$_op" "$_op")," in *",$gate,"*)
+                                [ -e "$(_phase_marker "$_op")" ] && HINT=" Phase $_op counts as entered because $(_phase_marker "$_op") is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it." ;;
+                            esac
+                        done
                         # Do NOT update the phase cache — keep it at PREV_PHASE so the block persists
-                        _block "$(jq -cn --arg g "$gate" --arg s "$STATUS" --arg p "$PREV_PHASE" --arg t "$TIER" \
-                            '{decision:"block", reason:"Phase transition blocked: gate \($g) is \($s), which does not satisfy the gate contract before leaving phase \($p) (tier \($t))."}')"
+                        _block "$(jq -cn --arg g "$gate" --arg s "$STATUS" --arg p "$PREV_PHASE" --arg t "$TIER" --arg h "$HINT" \
+                            '{decision:"block", reason:"Phase transition blocked: gate \($g) is \($s), which does not satisfy the gate contract before leaving phase \($p) (tier \($t)).\($h)"}')"
                     fi
                 done
             fi
@@ -1014,6 +1042,7 @@ _enforce_phase_gates() {
     # same transition. The write is idempotent across any number of copies.
     if [ -n "$CURR_PHASE" ]; then
         _write_cache "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID"
+        rm -f "$TWO_RUNS" 2>/dev/null || true
     fi
 
     return 0

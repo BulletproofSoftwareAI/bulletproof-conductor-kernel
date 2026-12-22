@@ -771,7 +771,7 @@ def test_unreadable_state():
 def test_old_state_beside():
     """A finished workflow's state does not stop the builder of a run that is in order; alone it is judged."""
     done = state(5, workflow_status="completed", initiated_at="2026-01-01T00:00:00Z")
-    for where, old in {"beside it": "workflow-state.json", "above it": "../conductor-state.json"}.items():
+    for where, old in {"above it": "../conductor-state.json"}.items():
         with tempfile.TemporaryDirectory() as t:
             p = built(t)
             accept(p)
@@ -878,22 +878,6 @@ def test_answer_forms():
         check("answer: a nearer state file does not swallow it", "3:g:F-1" in kept(), kept())
         check("answer: nothing is written beside a state that did not opt in", not (p / "src/.conductor").exists())
     drop, fid = "Drop 3:security_impl:F-1", "3:security_impl:F-1"
-    old = findings_state(status="open") | {"workflow_status": "completed", "initiated_at": "2026-01-01T00:00:00Z"}
-    for name in ("workflow-state.json", "conductor-state.json"):
-        with tempfile.TemporaryDirectory() as t:
-            p = built(t, st=findings_state(status="open"))
-            write_design(p, dropped=[{"findings": [fid], "reason": "the reviewer read the old file"}])
-            if name == "conductor-state.json":
-                (p / name).rename(p / "workflow-state.json")
-            put(p, name, old)
-            going = "workflow-state.json" if name == "conductor-state.json" else "conductor-state.json"
-            for resolved in (True, False):
-                put(p, going, findings_state(status="open", resolved=resolved))
-                answer(p, "Which?", [drop, "Keep"], "Keep")
-                answer(p, "Which?", [drop, "Keep"], drop)
-                have = get(p, ".conductor/runs/design-answers.json").get("answers") or {}
-                check(f"answer: a finished run in {name} does not take it (finding closed: {resolved})",
-                      (have.get(fid) or {}).get("workflow") == "2026-12-22T00:00:00Z", have)
     with tempfile.TemporaryDirectory() as t:
         p = built(t, st=findings_state(status="open"))
         write_design(p, dropped=[{"findings": [fid], "reason": "wrong"}])
@@ -1567,155 +1551,6 @@ def test_single_reasons():
             "tool_response": {"answers": {"Which?": drop}}}))
         check("single: the answer goes to the run that has the finding, not to the nearest",
               fid in kept("") and kept("inner/") == {}, (kept(""), kept("inner/")))
-
-
-BOTH = ("conductor-state.json", "workflow-state.json")
-
-
-def lay(p, first, second):
-    """Put one state (a dict, a text, "->" for a dangling link, or None) under each of the two names."""
-    for name, st in zip(BOTH, (first, second)):
-        path = p / name
-        if os.path.lexists(path):
-            path.unlink()
-        if st == "->":
-            path.symlink_to("nowhere.json")
-        elif st is not None:
-            put(p, name, st)
-
-
-def test_two_states():
-    """Two state files in one folder: the run that goes on counts, a finished one does not hide it."""
-    def run(ident, phase=2, tier="STANDARD", **extra):
-        return state(phase, tier, workflow_id=ident, initiated_at=f"2026-12-22T00:00:0{len(ident)}Z", **extra)
-    over = {"workflow_status": "completed"}
-    kinds = {"none": None, "going": run("going"), "going MINOR": run("minor", tier="MINOR"),
-             "finished": run("old", 5, **over), "finished MINOR": run("oldminor", 5, "MINOR", **over),
-             "broken": "{\"current_phase\": ", "a dangling link": "->"}
-    bad = ("broken", "a dangling link")
-
-    def pairs():
-        for a in kinds:
-            for b in kinds:
-                if (a, b) != ("none", "none") and not (a == b and a not in bad):
-                    yield a, b
-                elif a == b and a in ("going", "finished"):  # two runs of one kind: the second with an id of its own
-                    yield a, b
-
-    def pair(a, b, **change):
-        two = [kinds[a], kinds[b]]
-        if a == b and isinstance(two[1], dict):
-            two[1] = {**two[1], "workflow_id": "second", "initiated_at": "2026-12-22T01:00:00Z"}
-        return [{**s, **change} if isinstance(s, dict) and s.get("workflow_status") != "completed" else s for s in two]
-
-    def goes_on(states):
-        return [n for n, s in zip(BOTH, states) if isinstance(s, dict) and s.get("workflow_status") != "completed"]
-
-    def written(p, name, new):
-        return launch({"tool_name": "Write", "tool_input": {"file_path": str(p / name), "content": json.dumps(new)}},
-                      "--pre")
-    with tempfile.TemporaryDirectory() as t:
-        p = project(t, st=False, rules=RULES[2:], none={"security": "no input", "privacy": "no data"})
-        runs = p / ".conductor/runs"
-        for a, b in pairs():
-            states, label = pair(a, b), f"{a} + {b}"
-            for old in list(runs.glob("*")) if runs.is_dir() else []:
-                old.unlink()
-            lay(p, *states)
-            going, have = goes_on(states), [n for n, s in zip(BOTH, states) if s is not None]
-            unread = [n for n, k in zip(BOTH, (a, b)) if k in bad]
-            mine = going if going else have
-            code, out, err = design(p, "--red")
-            code2, out2, err2 = accept(p)
-            red = get(p, ".conductor/runs/design-red.json")["rules"]
-            plans = get(p, ".conductor/runs/design-plans.json").get("plans", {})
-            if unread:
-                check(f"two states: {label}: design and accept-plan refuse and name the file they cannot read",
-                      code == 2 and code2 == 2 and all(any(n in e for n in unread) for e in (err, err2))
-                      and not red and not plans, (code, err, code2, err2))
-            elif len(mine) == 1:
-                want = dict(zip(BOTH, states))[mine[0]]["workflow_id"]
-                check(f"two states: {label}: design and accept-plan record for the run in {mine[0]} and say so",
-                      code == 0 and code2 == 0 and red["AC-1"]["workflow"] == want
-                      and plans["docs/plans/add.md"]["workflow"] == want and mine[0] in out and mine[0] in out2,
-                      (code, out + err, code2, out2 + err2, red, plans))
-                if going and dict(zip(BOTH, states))[going[0]]["tier"] == "STANDARD":
-                    dec, why, _, _ = written(p, going[0], {**dict(zip(BOTH, states))[going[0]], "current_phase": {"number": 3}})
-                    check(f"two states: {label}: Phase 3 may then start in {going[0]}", dec is None, why)
-            else:
-                check(f"two states: {label}: design and accept-plan refuse, name both files and --state",
-                      code == 2 and code2 == 2 and all(n in e for n in BOTH for e in (err, err2))
-                      and "--state" in err and "--state" in err2 and not red and not plans, (code, err, code2, err2))
-                for name in BOTH:
-                    want = dict(zip(BOTH, states))[name]["workflow_id"]
-                    code, out, err = sh(sys.executable, RECORDER, "design", "--red", "--project", p, "--state", name)
-                    code2, out2, err2 = sh(sys.executable, RECORDER, "accept-plan", "--project", p, "--plan",
-                                           "docs/plans/add.md", "--state", str(p / name))
-                    check(f"two states: {label}: --state {name} chooses it",
-                          code == 0 and code2 == 0
-                          and get(p, ".conductor/runs/design-red.json")["rules"]["AC-1"]["workflow"] == want
-                          and get(p, ".conductor/runs/design-plans.json")["plans"]["docs/plans/add.md"]["workflow"] == want,
-                          (out + err, out2 + err2))
-        lay(p, kinds["finished"], kinds["going"])
-        code, _, err = sh(sys.executable, RECORDER, "design", "--red", "--project", p, "--state", BOTH[0])
-        check("two states: --state cannot choose a finished run beside one that goes on", code == 2 and BOTH[1] in err, err)
-        code, _, err = sh(sys.executable, RECORDER, "design", "--red", "--project", p, "--state", "other.json")
-        check("two states: --state with another file is refused", code == 2 and "other.json" in err, err)
-        lay(p, kinds["going"], None)
-        (p / BOTH[1]).symlink_to(BOTH[0])
-        code, out, err = design(p, "--red")
-        check("two states: one file under both names is one run", code == 0, out + err)
-    with tempfile.TemporaryDirectory() as t:
-        p = project(t, st=run("going", 3), rules=RULES[2:], none={"security": "no input", "privacy": "no data"})
-        design(p, "--red")
-        put(p, "src/app.py", CODE)
-        design(p, "--green")
-        record(p)
-        runs = p / ".conductor/runs"
-        for a, b in pairs():
-            states, label = pair(a, b, current_phase={"number": 3}), f"{a} + {b}"
-            for name in ("design-status.json", "gate-status.json", "design-summary.json"):
-                (runs / name).unlink(missing_ok=True)
-            put(runs, "design-summary.json", {"format": "bulletproof.design-summary.v1", "of": "before"})
-            lay(p, *states)
-            going, by_name = goes_on(states), dict(zip(BOTH, states))
-            judged = going or [n for n in BOTH if by_name[n] is not None]
-            broken = [n for n, k in zip(BOTH, (a, b)) if k in bad]
-            # the records are of the run "going"; MINOR has no design gate; any other STANDARD run has no records
-            good = not broken and all(by_name[n]["workflow_id"] == "going" or by_name[n]["tier"] == "MINOR" for n in judged)
-            code, out, err = gate(p)
-            check(f"two states: {label}: the gate is {'satisfied' if good else 'refused'}",
-                  code == (0 if good else 1) and out.startswith("SATISFIED" if good else "REFUSED"), out + err)
-            named = broken or judged if good else broken or [n for n in judged if by_name[n]["workflow_id"] != "going"
-                                                             and by_name[n]["tier"] != "MINOR"]
-            check(f"two states: {label}: it names the file and the run", all(n in out for n in named) and (
-                broken or all(by_name[n]["workflow_id"] in out for n in named)), out)
-            summary = get(p, ".conductor/runs/design-summary.json")
-            judges = not broken and any(by_name[n]["tier"] == "STANDARD" for n in judged)
-            check(f"two states: {label}: the summary is of this judgement or gone",
-                  summary.get("workflow") == "going" if good and judges else
-                  "of" not in summary if not good else summary.get("of") == "before", summary)
-        for first, second in (("going MINOR", "going"), ("going", "going MINOR")):
-            (p / ".conductor/design.json").rename(p / "away.json")
-            lay(p, *pair(first, second, current_phase={"number": 3}))
-            code, out, _ = gate(p)
-            check(f"two states: {first} + {second}: without a design the STANDARD run is refused",
-                  code == 1 and "there is no .conductor/design.json" in out, out)
-            name = BOTH[(first, second).index("going")]
-            dec, why, _, _ = written(p, name, run("going", 3, vs=PASSED))
-            check(f"two states: {first} + {second}: the hook says the same", dec == "deny" and "design.json" in why, why)
-            (p / "away.json").rename(p / ".conductor/design.json")
-    drop, fid = "Drop 3:security_impl:F-1", "3:security_impl:F-1"
-    for name, other in (BOTH, BOTH[::-1]):
-        with tempfile.TemporaryDirectory() as t:
-            p = built(t, st=findings_state(status="open"))
-            (p / "conductor-state.json").unlink()
-            put(p, name, "{\"review_budget\": ")
-            put(p, other, findings_state(status="open") | over | {"initiated_at": "2026-01-01T00:00:00Z"})
-            code, out, err = answer(p, "Which?", [drop, "Keep"], drop)
-            check(f"two states: with a broken {name} the operator's answer is given to no other run, and a note says so",
-                  not (p / ".conductor/runs/design-answers.json").exists() and name in out and "systemMessage" in out,
-                  out + err)
 
 
 def test_ways_out():
