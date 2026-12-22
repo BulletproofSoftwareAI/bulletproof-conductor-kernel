@@ -1609,19 +1609,25 @@ def run_with_budget(cmd, budget, env):
     env = dict(env, **{RUN_ID_VAR: marker})
     with tempfile.TemporaryDirectory(prefix="review-budget-run.") as work:
         out_p, err_p = os.path.join(work, "stdout"), os.path.join(work, "stderr")
-        with open(out_p, "wb") as out, open(err_p, "wb") as err:
-            start = time.monotonic()
-            try:
-                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                        start_new_session=True, env=env)
-            except OSError as e:
-                raise UsageError(f"cannot start validator {cmd[0]!r}: {e}")
         timed_out = False
         interrupted_by = None
+        # Caught before the validator starts. Until it can be stopped a signal is only noted.
         watched = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-        previous = {s: signal.signal(s, _raise_interrupted) for s in watched}
+        early = []
+        previous = {s: signal.signal(s, lambda signum, _frame: early.append(signum)) for s in watched}
         try:
+            with open(out_p, "wb") as out, open(err_p, "wb") as err:
+                start = time.monotonic()
+                try:
+                    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                            start_new_session=True, env=env)
+                except OSError as e:
+                    raise UsageError(f"cannot start validator {cmd[0]!r}: {e}")
             try:
+                for s in watched:
+                    signal.signal(s, _raise_interrupted)
+                if early:
+                    raise Interrupted(early[0])
                 rc = proc.wait(timeout=budget)
             except subprocess.TimeoutExpired:
                 timed_out = True
