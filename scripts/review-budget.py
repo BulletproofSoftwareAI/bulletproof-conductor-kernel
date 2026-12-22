@@ -581,6 +581,8 @@ def check_budget_block(state, state_path):
             if not isinstance(entry, dict):
                 raise UsageError(f"{where}.{key} entry {n} is not a JSON object")
     for n, entry in enumerate(rb.get("open_items", []), 1):
+        if entry.get("must_fix") is True and not all(isinstance(entry.get(k), str) for k in ("id", "severity", "phase", "gate")):
+            raise UsageError(f"{where}.open_items entry {n} is a must-fix without a string id, severity, phase and gate")
         _check_digest_fields(entry, f"{where}.open_items entry {n}")
     for e in rb.get("escalations", []):
         if e.get("answer") == "authorize_extra_round" and e.get("id") not in bound:
@@ -717,8 +719,54 @@ def full_name(entry):
     return f"{entry['phase']}:{entry['gate']}:{entry['id']}" if "phase" in entry else f"{entry['gate']}:{entry['id']}"
 
 
-def open_must_fix(rb):
-    return [i for i in rb.get("open_items") or [] if i.get("must_fix") is True and i.get("status") != "resolved"]
+def open_fixes(state, doc):
+    """The open findings of must-fix.json: (the name shown and accepted everywhere, the entry, whether it is this run's)."""
+    names = _workflows(state)
+    return [(full_name(e) if e["workflow"] in names else f"{e['workflow']}:{full_name(e)}", e, e["workflow"] in names)
+            for e in doc["findings"] if e.get("closing_review") is None]
+
+
+def fix_names(state, doc, gate):
+    """Every name an open must-fix answers to at `gate`: the digest of that name -> (shown name, own, its entries, one per
+    severity). Names are read nowhere else: the shown one, the one with the run in front, and at its own gate this run's
+    id alone, as shown and whole."""
+    out = {}
+    for shown, e, own in open_fixes(state, doc):
+        here = own and e["gate"] == gate
+        for k in {_id_digest(shown), _id_digest(f"{e['workflow']}:{full_name(e)}"), *([_id_digest(e["id"]), e[DIGEST_FIELD]] if here else [])}:
+            out.setdefault(k, (shown, own, []))[2].append(e)
+    return out
+
+
+def read_names(names, gate, early, findings, resolved):
+    """What a round says about open must-fix findings: (its other findings, its other resolved ids, the entries it closes,
+    the names set aside, the names it lists as resolved that stay open, with the reason). One rule: a round closes a finding
+    only at the finding's own gate, when it lists it as resolved and does not report it again, at whatever severity."""
+    left, others, closes, aside, reported, stay = [], [], [], [], set(), []
+    for f in findings:
+        shown, own, entries = names.get(f[DIGEST_FIELD], (None, None, []))
+        if entries:
+            e = entries[0]
+            reported.add(shown)
+            if own and e["gate"] == gate:
+                f = dict(f, **{"id": e["id"], DIGEST_FIELD: e[DIGEST_FIELD]})
+            elif f["severity"] in {e["severity"] for e in entries} and (early or e["gate"] == gate):
+                aside.append(shown)
+                continue
+        left.append(f)
+    for k, text in resolved:
+        shown, own, entries = names.get(k, (None, None, []))
+        if not entries:
+            others.append((k, text))
+        elif entries[0]["gate"] != gate:
+            stay.append(f"{shown} (only a review of gate {entries[0]['gate']} closes it)")
+        elif shown in reported:
+            stay.append(f"{shown} (reported again in the same round)")
+        else:
+            closes += [e for e in entries if e not in closes]
+            if own:
+                others.append((entries[0][DIGEST_FIELD], entries[0]["id"]))
+    return left, others, closes, sorted(set(aside)), sorted(set(stay))
 
 
 def load_must_fix(state_path, state):
@@ -750,18 +798,11 @@ def load_must_fix(state_path, state):
     return doc
 
 
-def earlier_must_fix(state, doc):
-    """Open findings other runs left in this folder, by the name that closes them: <run>:<phase>:<gate>:<id>."""
-    names = _workflows(state)
-    return {f"{e['workflow']}:{full_name(e)}": e for e in doc["findings"]
-            if e.get("closing_review") is None and e["workflow"] not in names}
-
-
 def note_earlier_runs(state, doc):
-    left = earlier_must_fix(state, doc)
+    left = sorted(shown for shown, _, own in open_fixes(state, doc) if not own)
     if left:
         print(_one_line(f"review-budget: NOTE: must-fix.json holds open finding(s) of an earlier run in this folder: "
-                        f"{', '.join(sorted(left))}. This run goes on; its release is refused until a review of the same "
+                        f"{', '.join(left)}. This run goes on; its release is refused until a review of the same "
                         f"phase and gate lists each of these names under \"resolved\"."), file=sys.stderr)
 
 
@@ -1253,17 +1294,15 @@ def cmd_round(a):
             # next round) already recorded.
             id_label = f"{round_no}a" if int(gate.get("extra_rounds") or 0) else None
         findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"], id_label)
-        # Before the code, another gate (spec alignment, say) that names a stored must-fix by its full name
-        # reports nothing new: the finding already keeps the release closed. At another severity it counts.
-        stored = {(_id_digest(full_name(i)), i["severity"]): full_name(i) for i in open_must_fix(rb)
-                  if early and (i.get("phase"), i.get("gate")) != (a.phase, a.gate)}
-        aside = sorted({stored[k] for f in findings for k in [(f[DIGEST_FIELD], f["severity"])] if k in stored})
-        findings = [f for f in findings if (f[DIGEST_FIELD], f["severity"]) not in stored]
-        mine = {(_key_of(i), i["severity"]) for i in open_must_fix(rb) if (i.get("phase"), i.get("gate")) == (a.phase, a.gate)}
+        # Before the code, another gate (spec alignment, say) that names an open must-fix reports nothing new: the
+        # finding already keeps the release closed. An earlier run's is set aside at its own gate as well.
+        findings, resolved, closes, aside, stay = read_names(fix_names(state, fixes, key), key, early, findings, resolved)
+        mine = {(e[DIGEST_FIELD], e["severity"]) for _, e, own in open_fixes(state, fixes) if own and e["gate"] == key}
         reviews_left = None
         if mine and not early and _unattended(state):
             reviews_left = CLOSING_REVIEWS - gate["repair"]["closing_reviews"] - 1
             if reviews_left < 0:
+                closes = [e for e in closes if (e[DIGEST_FIELD], e["severity"]) not in mine]
                 resolved = [r for r in resolved if r[0] not in {k for k, _ in mine}]
                 if all((f[DIGEST_FIELD], f["severity"]) in mine for f in findings):
                     print("REVIEW-BUDGET: CARRY_FORWARD")
@@ -1295,17 +1334,15 @@ def cmd_round(a):
         backlogged = add_to_backlog(rb, a, round_no, to_backlog)
         resolved_keys = {k for k, _ in resolved}
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
-        for name, entry in earlier_must_fix(state, fixes).items():
-            if entry["gate"] == key and _id_digest(name) in resolved_keys:
-                entry["closing_review"] = {"round": round_no, "reviewer": a.reviewer, "at": now(),
-                                           "workflow": _workflows(state)[0]}
-        for i in open_must_fix(rb):
-            if (i.get("phase"), i.get("gate")) == (a.phase, a.gate) and _key_of(i) in resolved_keys:
+        for e in closes:
+            e["closing_review"] = {"round": round_no, "reviewer": a.reviewer, "at": now(), "workflow": _workflows(state)[0]}
+        closed = {(e[DIGEST_FIELD], e["severity"]) for e in closes if e["workflow"] in _workflows(state)}
+        for i in rb["open_items"]:
+            if (i.get("phase"), i.get("gate")) == (a.phase, a.gate) and i.get("status") != "resolved" and (
+                    (_key_of(i), i.get("severity")) in closed if i.get("must_fix") is True else
+                    # what the cap before the repair round carried forward closes in that round as well
+                    gate.get("repair") and i.get("status") == "open" and "round" in i and _key_of(i) in resolved_keys):
                 i["status"], i["resolved_round"] = "resolved", round_no
-                entry = next(e for e in fixes["findings"] if e["workflow"] in _workflows(state) and e["gate"] == key
-                             and e[DIGEST_FIELD] == _key_of(i) and e["severity"] == i["severity"]
-                             and e.get("closing_review") is None)
-                entry["closing_review"] = {"round": round_no, "reviewer": a.reviewer, "at": now()}
         # Stop level sticks to a finding until a round resolves it: the same id and severity
         # reported again without its security classification is still stop-level.
         sticky = {(_key_of(e), e.get("severity")) for e in gate.get("findings", [])
@@ -1477,7 +1514,10 @@ def cmd_round(a):
                     raise UsageError(f"must-fix.json not written: {e}; round {round_no} of gate {key} was NOT recorded")
         write_error = try_save(a.state, state, lock_error)
         if write_error and json.dumps(fixes) != fixes_before:
-            write_must_fix(a.state, json.loads(fixes_before))  # the state kept its old findings: so does the file
+            try:
+                write_must_fix(a.state, json.loads(fixes_before))  # the state kept its old findings: so does the file
+            except OSError as e:
+                write_error = f"{write_error}; must-fix.json could not be put back either: {e}"
         if not write_error and decision in ("CARRY_FORWARD", "STOP", "REVISE") and (decision != "REVISE" or repair):
             # Still under the lock: the emitter rewrites the state file, and a round or an
             # answer that ran between our write and its rewrite would otherwise be lost.
@@ -1503,6 +1543,8 @@ def cmd_round(a):
         print(f"MUST-FIX-REVIEWS-LEFT: {max(reviews_left, 0)}")
     if aside:
         print(_one_line(f"STORED: {', '.join(aside)}"))
+    if stay:
+        print(_one_line(f"STAYS-OPEN: {', '.join(stay)}"))
     if escalation is not None:
         print(f"ESCALATE: {_one_line(escalation['question'])}")
         print(f"OPTIONS: {', '.join(escalation['options'])}")
@@ -2013,31 +2055,38 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
 
 # ---------------------------------------------------------------- report / config
 
+def print_fixes(fixes):
+    for shown, e, own in fixes:
+        print(_one_line(f"- {shown} ({e['severity']}): {e.get('title') or '-'}" + ("" if own else " (left open by an earlier run)")))
+
+
 def cmd_report(a):
     state = load_state(a.state)
     rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
     items, hits, stopped = rb.get("open_items") or [], rb.get("cap_hits") or [], rb.get("stopped")
     escalations, auths = rb.get("escalations") or [], rb.get("authorizations") or []
+    problem = None
+    try:
+        fixes = open_fixes(state, load_must_fix(a.state, state))
+    except UsageError as e:  # then what the state alone says
+        problem = str(e)
+        fixes = [(full_name(i), i, True) for i in items if isinstance(i, dict) and i.get("must_fix") is True
+                 and i.get("status") != "resolved" and all(isinstance(i.get(k), str) for k in ("id", "severity", "phase", "gate"))]
     if a.format == "json":
-        print(json.dumps({"stopped": stopped, "open_items": items, "cap_hits": hits,
+        print(json.dumps({"must_fix": {"open": [shown for shown, _, _ in fixes], "problem": problem},
+                          "stopped": stopped, "open_items": items, "cap_hits": hits,
                           "escalations": escalations, "authorizations": auths,
                           "backlog": rb.get("backlog") or []}, indent=2))
         return 0
-    earlier = {}
-    try:
-        earlier = earlier_must_fix(state, load_must_fix(a.state, state))
-    except UsageError as e:
-        print(f"**NOT RELEASED: the record of must-fix findings is damaged.** {_one_line(e)}\n")
-    fixes = [(full_name(i), i) for i in open_must_fix(rb)] + sorted(earlier.items())
+    if problem:
+        print(f"**NOT RELEASED: the record of must-fix findings is damaged.** {_one_line(problem)}\n")
     if fixes:
         phase = state.get("current_phase")
         phase = phase.get("number") if isinstance(phase, dict) else phase
-        print(f"**NOT RELEASED: {len(fixes)} {'/'.join(sorted({str(i.get('severity')) for _, i in fixes}))} security finding(s) "
+        print(f"**NOT RELEASED: {len(fixes)} {'/'.join(sorted({str(i.get('severity')) for _, i, _ in fixes}))} security finding(s) "
               f"open.** The run got to phase {_one_line(phase)}; what it built is in this project folder. A review of the "
               f"finding's own gate must close it first.\n")
-        for name, i in fixes:
-            print(_one_line(f"- {name} ({i.get('severity')}): {i.get('title') or '-'}"
-                            + (" (left open by an earlier run)" if name in earlier else "")))
+        print_fixes(fixes)
         print()
     print("## Open items carried forward by the review budget\n")
     if stopped:
@@ -2088,12 +2137,9 @@ def cmd_report(a):
 def cmd_must_fix(a):
     state = load_state(a.state)
     check_budget_block(state, a.state)
-    earlier = earlier_must_fix(state, load_must_fix(a.state, state))
-    fixes = [(full_name(i), i) for i in open_must_fix(state.get("review_budget") or {})] + sorted(earlier.items())
+    fixes = open_fixes(state, load_must_fix(a.state, state))
     print(f"MUST-FIX: {len(fixes) or 'none'}")
-    for name, i in fixes:
-        print(_one_line(f"- {name} ({i.get('severity')}): {i.get('title') or '-'}"
-                        + (" (left open by an earlier run)" if name in earlier else "")))
+    print_fixes(fixes)
     return 0
 
 

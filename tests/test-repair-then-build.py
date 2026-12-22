@@ -328,6 +328,114 @@ run = Run().stored()
 run.phase(3)
 check(run.round([STORED], phase="3", gate="code_review") == 10, "once there is code the stored finding counts everywhere", run.said)
 
+# 7b. A finding reported again is open, whatever "resolved" says; the names the list prints work everywhere.
+OLD = "wf-1:2:qa_tests:QA-1"
+
+
+def both_agree(run):
+    return run.call("must-fix") == 0
+
+
+# The table: what a round says x the name it uses x whose finding it is x before or with code. A round closes a finding only
+# when it lists it as resolved and does not report it; an earlier run's finding has only its whole name.
+for whose in ("this run", "an earlier run"):
+    for form in ("short", "full"):
+        for says in ("reported", "resolved", "both", "neither"):
+            for number in (2, 3):
+                run = Run().stored()
+                if whose != "this run":
+                    run = Run(workflow="wf-2", folder=run.dir)
+                run.phase(number)
+                name = "QA-1" if form == "short" else STORED["id"] if whose == "this run" else OLD
+                means = whose == "this run" or form == "full"  # the name is the stored finding's
+                run.round([dict(QA1, id=name)] if says in ("reported", "both") else [], [name] if says in ("resolved", "both") else [])
+                rc, said = run.rc, run.said
+                shut = means and says == "resolved"
+                listed = STORED["id"] if whose == "this run" else OLD
+                entry = run.read(run.file)["findings"][0]
+                state = [i["status"] for i in run.budget["open_items"] if i.get("must_fix")]
+                run.call("must-fix")
+                check(run.rc == 0 and (f"- {listed} (HIGH)" in run.out) == (not shut) and (entry["closing_review"] is not None) == shut
+                      and state == ([] if whose != "this run" else ["resolved" if shut else "blocks_run"])
+                      and ("STAYS-OPEN: " + listed + " (reported again" in said) == (means and says == "both")
+                      and rc == (10 if not means and says in ("reported", "both") else 0 if whose != "this run" else rc) and rc in (0, 10, 11),
+                      f"table: {whose}, {form} name, {says}, phase {number}: {'closed' if shut else 'open'}", f"{said} | {run.said} {state} {entry}")
+
+for name in ("QA-1", STORED["id"]):
+    for number in (2, 3):
+        run = Run().stored()
+        run.phase(number)
+        run.round([dict(QA1, id=name)], [name])
+        check(run.rc == 11 and [i["status"] for i in run.budget["open_items"]] == ["blocks_run"] and both_agree(run)
+              and run.read(run.file)["findings"][0]["closing_review"] is None,
+              f"phase {number}: {name} reported and resolved in one round stays open, once", run.said)
+    run = Run()
+    run.round([QA1])
+    run.round([QA1])
+    run.round([dict(QA1, id=name)], [name])
+    check(run.rc == 11 and len(run.budget["open_items"]) == 1 and both_agree(run), f"the same in the repair round, {name}", run.said)
+    run = Run().stored()
+    run.phase(3)
+    check(run.round([dict(QA1, id=name)]) == 11 and len(run.budget["open_items"]) == 1, f"after the fix, {name} still open is no new finding", run.said)
+    run.round([], [name])
+    check(run.item()["status"] == "resolved" and both_agree(run), f"and {name} closes it", run.said)
+run = Run().stored()
+run.phase(3)
+check(run.round([dict(QA1, severity="MEDIUM")], ["QA-1"]) in (0, 11) and run.item()["status"] == "blocks_run" and both_agree(run),
+      "reported again at a lower severity it is not closed", run.said)
+for mode in ("unattended", "attended"):
+    for number, gate, phase in ((2, "spec_alignment", "2"), (2, "qa_tests", "2"), (3, "qa_tests", "2")):
+        run = Run().stored()
+        later = Run(mode, workflow="wf-2", folder=run.dir)
+        later.phase(number)
+        codes = [later.round([dict(QA1, id=OLD)], [OLD] if n else [], gate=gate, phase=phase) for n in range(3)]
+        check(codes == [0, 0, 0] and later.line("STORED") == OLD and not later.budget["open_items"] and
+              later.read(later.file)["findings"][0]["closing_review"] is None and len(later.read(later.file)["findings"]) == 1,
+              f"{mode}, phase {number}, {gate}: an earlier run's finding that is reported by its name is set aside and stays open", f"{codes} {later.said}")
+run = Run().stored()
+later = Run(workflow="wf-2", folder=run.dir)
+later.phase(3)
+check(later.round([dict(QA1, id=OLD)], gate="code_review", phase="3") == 10, "once there is code it counts in another gate", later.said)
+run = Run()
+for findings, resolved in (([QA1, QA2], []), ([QA1, QA2], []), ([], ["QA-1", "QA-2"])):
+    run.round(findings, resolved)
+check(run.rc == 0 and run.item("QA-2")["status"] == "resolved", "a plain finding the repair round confirms fixed is closed too", run.said)
+
+run = Run().stored()
+run.round([], [STORED["id"]], gate="post_architect")
+check("only a review of gate 2:qa_tests closes it" in (run.line("STAYS-OPEN") or "") and run.item()["status"] == "blocks_run" and both_agree(run),
+      "a name listed as resolved at another gate closes nothing, and the round says so", run.said)
+run = Run(CONDUCTOR_REVIEW_BACKLOG_SEVERITIES="none")
+run.stored()
+run.edit(lambda s: s["review_budget"]["open_items"].append(dict(s["review_budget"]["open_items"][0], severity="MEDIUM")))
+run.edit(lambda f: f["findings"].append(dict(f["findings"][0], severity="MEDIUM")), run.file)
+run.round([], ["QA-1"])
+check(both_agree(run) and "none" in run.out and {i["status"] for i in run.budget["open_items"]} == {"resolved"},
+      "one id open at two severities closes as one finding", run.said)
+LONG = "Q" * 200
+run = Run()
+for findings, resolved in (([dict(QA1, id=LONG)], []),) * 3:
+    run.round(findings, resolved)
+listed = run.line("MUST-FIX")
+run.phase(3)
+run.round([], [listed])
+check(both_agree(run) and "none" in run.out, "an id too long to show whole closes by the name the list shows", f"{listed} {run.said}")
+
+# 7c. Damaged records say so.
+run = Run().stored()
+run.edit(lambda s: s["review_budget"]["open_items"][0].pop("id"))
+check(run.round([]) == 2 and "Traceback" not in run.err, "a must-fix item without an id is refused cleanly", run.said)
+run = Run().stored()
+run.call("report", "--format", "json")
+check(json.loads(run.out)["must_fix"] == {"open": [STORED["id"]], "problem": None}, "the JSON report lists the must-fix", run.said)
+later = Run(workflow="wf-2", folder=run.dir)
+later.call("report", "--format", "json")
+check(json.loads(later.out)["must_fix"]["open"] == [OLD], "also an earlier run's", later.said)
+run = Run().stored()
+os.unlink(run.file)
+run.call("report", "--format", "json")
+check("must-fix.json" in (json.loads(run.out)["must_fix"]["problem"] or ""), "and says when the file is missing", run.said)
+
 # 8. The list for reviewers and the builder, and the report.
 run = Run().stored()
 check(run.call("must-fix") == 0 and "2:qa_tests:QA-1" in run.out and QA1["title"] in run.out, "must-fix lists the finding", run.said)

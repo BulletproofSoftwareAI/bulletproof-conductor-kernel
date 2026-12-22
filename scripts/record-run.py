@@ -1653,7 +1653,7 @@ def _hook(args: argparse.Namespace) -> int:
         target = Path(file_path)
         if pre:
             return refuse(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
-                          f"written by scripts/record-run.py only. Record a run with `scripts/record-run.py record`.")
+                          f"written by the kernel's scripts only (must-fix.json by review-budget.py). Record a run with `scripts/record-run.py record`.")
         aside = target.with_name(f"{target.name}.tampered-{int(time.time())}")
         fate = f"the written file was moved to {aside.name} and does not count"
         try:
@@ -1663,7 +1663,7 @@ def _hook(args: argparse.Namespace) -> int:
             fate = (f"the written file could not be moved aside ({exc.strerror or type(exc).__name__}): delete it, or "
                     f"it may be taken for a recorded run")
         return _block(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
-                      f"written by scripts/record-run.py only; {fate}. Record a run with `scripts/record-run.py "
+                      f"written by the kernel's scripts only (must-fix.json by review-budget.py); {fate}. Record a run with `scripts/record-run.py "
                       f"record`.")
     real = Path(file_path).resolve()
     canon = {n.casefold(): n for n in STATE_FILES}  # case-insensitive file systems: one file, two spellings
