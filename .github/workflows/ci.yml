@@ -215,3 +215,5 @@ jobs:
       - name: A hook whose script is gone blocks nothing, and a gate says it was not checked
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-hook-missing-script.py
+      - name: The token estimate, count and cap, and the tier audit event (MC-8, MC-10)
+        run: python3 tests/test-token-budget.py

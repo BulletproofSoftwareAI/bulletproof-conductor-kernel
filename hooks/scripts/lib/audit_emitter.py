@@ -43,6 +43,7 @@ The trusted file's "audit_sink" and the state file's use the same key names
             "recovery_success",
             "recovery_exhausted",
             "cost_threshold",
+            "workflow.tier_classified",
             "compliance_overview_generated",
             "workflow_complete"
         ],
@@ -105,6 +106,7 @@ SEVERITY_BY_EVENT = {
     "gate_decision":        "info",
     "gate_pass":            "info",
     "phase_transition":     "info",
+    "workflow.tier_classified": "info",
     "nhi_spawn":            "info",
     "nhi_terminate":        "info",
     "handoff":              "info",
@@ -169,6 +171,16 @@ def detect_events(prior, current):
                 "to_phase": curr_phase,
                 "phase_name": safe_get(current, "current_phase", "name"),
             }
+        })
+
+    # Tier classification: the first tier of a workflow, and every change of it
+    if current.get("tier") and prior.get("tier") != current["tier"]:
+        events.append({
+            "event_type": "workflow.tier_classified",
+            "payload": {"project": project, "from_tier": prior.get("tier"),
+                        **{key: current.get("tier" + field) for key, field in (
+                            ("tier", ""), ("score", "_score"), ("rationale", "_rationale"),
+                            ("signals", "_signals"), ("override", "_override"))}},
         })
 
     # Verification gate transitions

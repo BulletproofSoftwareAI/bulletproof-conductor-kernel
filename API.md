@@ -235,6 +235,8 @@ OUTPUT (tier_result):
 AUDIT EMISSION:
   event_type  : "workflow.tier_classified"
   payload     : full tier_result + caller-provided trace_id
+                (sent by the opt-in audit emitter when `tier` in the state is set or changes:
+                tier, from_tier, score, rationale, signals, override; no weights, no trace_id)
 
 ERRORS:
   KER-TC-001 invalid signals (missing or out of range)
