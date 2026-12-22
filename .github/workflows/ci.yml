@@ -112,6 +112,9 @@ jobs:
       - name: Review rounds are capped and external validations are time-boxed
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-budget.py
+      - name: An unattended run repairs a HIGH security finding once, builds on, and is not released
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-repair-then-build.py
       - name: A review loop over its cap stops and escalates; a recorded operator answer buys at most one more round
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-cap-escalation.py

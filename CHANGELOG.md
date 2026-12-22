@@ -12,6 +12,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
   - A rule changed or removed after Phase 3 had begun, and a changed test or test command, is named at the gate for review.
   - `.conductor/runs/design-summary.json` (`bulletproof.design-summary.v1`) names the judged design's files by hash, for a release gate or a dossier.
   - A rule can carry the requirements it proves, the findings it closes and `legal_refs`, which `--red` copies to `BRD-tracker.json`.
+- **An unattended run repairs once, then builds on.** With a HIGH security finding open at the round cap of a gate in phases 0 to 2 the run used to stop without an app. Now `review-budget.py` gives that gate one repair round for exactly those findings; one that is still open becomes a must-fix, the run goes on, and the release is refused until a review of the same gate closes it. The finding is kept in the state and in `.conductor/runs/must-fix.json`; a difference is refused. `review-budget.py must-fix` lists the open ones. A CRITICAL still stops the run; attended runs and phases 3 to 4 are unchanged. `docs/UNATTENDED.md` has the steps and the limits.
 - `tests/test-design-gate.py`: every case runs the shipped hooks, among them a small project from an empty folder to `pre_release` without a refusal.
 
 ### Changed

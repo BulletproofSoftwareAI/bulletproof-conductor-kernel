@@ -209,7 +209,7 @@
       "anchor": "**Escalation (P1).**",
       "asks": "The operator's answer to a review-budget escalation (accept the open items, authorize one more round, or stop).",
       "unattended": "default",
-      "behaviour": "Ask nobody: the review-budget decision line stands (CARRY_FORWARD continues with the findings as open items unless a phase exit needs the reviewer's passing verdict, where the run ends; STOP ends the run), and review-budget.py answer refuses."
+      "behaviour": "Ask nobody: the review-budget decision line stands (CARRY_FORWARD continues with the findings as open items unless a phase exit needs the reviewer's passing verdict, where the run ends; STOP ends the run), and review-budget.py answer refuses. The script itself decides one case: an open security-critical HIGH finding before the code (phases 0 to 2) gets one repair round, then the run builds on with it as a must-fix and the release stays refused; a CRITICAL ends the run."
     },
     {
       "id": "recovery-unclassifiable",
@@ -313,7 +313,7 @@
       "anchor": "# escalated to the operator (review_budget.escalations); an operator answer",
       "asks": "A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop).",
       "unattended": "default",
-      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
+      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized. The script itself decides one case: an open security-critical HIGH finding before the code (phases 0 to 2) gets one repair round, then the run builds on with it as a must-fix and the release stays refused; a CRITICAL ends the run (\"Repair, then build on\" below); the escalation stays pending and the final report lists it."
     },
     {
       "id": "scope-freeze-classification",

@@ -380,6 +380,17 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "repair": {
+                "type": "object",
+                "required": ["rounds_used", "max_rounds", "closing_reviews"],
+                "properties": {
+                  "at": {"type": "string"},
+                  "rounds_used": {"type": "integer", "minimum": 0},
+                  "max_rounds": {"type": "integer", "minimum": 1},
+                  "closing_reviews": {"type": "integer", "minimum": 0}
+                },
+                "description": "The one repair round an unattended run gets for this gate, before the code, for a security-critical finding below the stop severities (0.3.0)."
+              },
               "extra_rounds": {
                 "type": "integer",
                 "minimum": 0,
@@ -480,6 +491,10 @@
               "gate": {
                 "type": "string"
               },
+              "must_fix": {
+                "type": "boolean",
+                "description": "An unattended run went on with this security finding open. It keeps the release refused until a review of its gate closes it, and .conductor/runs/must-fix.json holds it too (0.3.0)."
+              },
               "status": {
                 "enum": [
                   "open",
@@ -487,7 +502,7 @@
                   "reopened",
                   "resolved"
                 ],
-                "description": "open: carried forward into the final report. blocks_run: it stopped the run. reopened: the operator authorized another review round of its gate (review-budget.py answer); that round lists it under \"resolved\" (status resolved) or it is open again."
+                "description": "open: carried forward into the final report. blocks_run: it stopped the run, or with must_fix it keeps the release refused. reopened: the operator authorized another review round of its gate (review-budget.py answer); that round lists it under \"resolved\" (status resolved) or it is open again."
               }
             }
           }
@@ -515,6 +530,7 @@
                 "enum": [
                   "carry_forward",
                   "stop",
+                  "repair_round",
                   "authorize_extra_round",
                   "accept_open_items"
                 ]
