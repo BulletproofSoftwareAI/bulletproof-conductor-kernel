@@ -409,6 +409,25 @@ os.close(closed)
 hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
 check(len(hits) == 1, "output that nobody reads does not lose the cap hit", json.dumps(hits))
 
+# 2c5b. The caller keeps the output open but stops reading it: the cap hit is recorded, and a stop signal ends the runner.
+d, state = project()
+p = subprocess.Popen([sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                      "--budget", "1", "--", "sh", "-c", "head -c 1000000 /dev/zero; sleep 300"], stdout=subprocess.PIPE, env=clean_env())
+for _ in range(100):
+    hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+    if hits:
+        break
+    time.sleep(0.1)
+time.sleep(0.5)
+p.send_signal(signal.SIGTERM)
+try:
+    rc = p.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = "still running"
+p.stdout.close()
+check(len(hits) == 1 and rc == -signal.SIGTERM, "a reader that has stopped does not hold up the cap hit", f"rc={rc} hits={json.dumps(hits)}")
+
 # 2c6. After a verdict there is nothing to record: a stop signal ends the runner again.
 d, state = project()
 p = subprocess.Popen([sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label",
