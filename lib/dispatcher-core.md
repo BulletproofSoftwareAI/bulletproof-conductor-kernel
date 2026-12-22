@@ -306,6 +306,18 @@ Scope freezes at the Phase-1 exit, after the spike. Record `scope_freeze` {`stat
 
 The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. It always has a "Security and failure modes" section: for each new field or input, its writer, reader, type, behaviour when absent or malformed, and the trust boundaries it crosses. The test plan is test code: the acceptance tests are written first (tests-as-plan), by the implementer or, where the domain's ladder gives that step to QA before implementation, by QA, whose tests the implementer then completes, including a negative, fail-closed test for every security rule, and the QA review reads that test code and checks each negative test fails when its rule is removed. QA removes rules only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
 
+### 2.10 Waiting for Agents (No Polling)
+
+A turn that only sleeps and looks re-sends the whole conversation and does no work. Never wait with `sleep`, and never read a running task's output file to see whether it is done.
+
+- **Headless (`claude -p`):** dispatch every agent in the foreground (`run_in_background: false`); send independent agents as several calls in ONE message, so they run at the same time. The calls return when the agents finish and cost no turn. Do not use the background here: after 10 idle minutes `claude -p` stops a background agent and drops its result.
+- **Interactive:** after dispatching a background agent, continue with independent work or end the turn. Its completion notification starts the next turn.
+- **Workers** run a long command in the foreground with a `timeout` (up to 600000 ms), or start it with `&` and `wait` in the same call. An agent that ends its turn loses its background commands.
+- A service that is starting is waited for in ONE command that probes it (`for i in $(seq 1 60); do curl -sf <url> && break; sleep 1; done`).
+- In a headless run a later round goes to a **fresh** agent that is given the files (the spec, the findings, the commit), not to the finished agent through `SendMessage`: a resumed agent runs in the background and re-reads its whole old conversation.
+
+`hooks/scripts/efficiency-guard.sh` enforces this inside a workflow (`docs/EFFICIENCY.md`).
+
 ---
 
 ## 3. Gate Enforcement
@@ -350,7 +362,10 @@ The base state schema is `schemas/workflow-state.schema.json` (kernel v3.0). Dom
 The `conductor-kernel:context-management` skill is the canonical reference for context-budget rules. Key invariants:
 
 - Maximum 3 specs per planning session.
-- Monitor context budget (60% rule — the orchestrator stops absorbing new context at 60% of the model's window and starts shedding via handoff documents).
+- **Absolute cap: about 150,000 tokens for every agent, the orchestrator included**, whatever the model's window. Each kernel and domain agent sets `autoCompactWindow: 150000` in its frontmatter, so Claude Code compacts it before the cap. The orchestrator is the session itself and has no frontmatter: start it with `claude --autocompact 150k`. A hook refuses new dispatches from an orchestrator over the cap; then bring the state file up to date and pause or compact. The cap never drops a check: every open check stays open in the state.
+- State lives on disk, not in the conversation: after a compaction, or in a new session, re-read the state file and the latest handoff, not the old transcript.
+- Below the cap, the 60% rule applies to the effective window: stop absorbing new context at 60% of it and start shedding via handoff documents.
+- Small chunks: one implementer dispatch covers one TODO spec, two at most, and ends with a handoff file that the next one reads.
 - Generate handoff documents at phase boundaries.
 - Spawn subagents with fresh context for each TODO spec.
 

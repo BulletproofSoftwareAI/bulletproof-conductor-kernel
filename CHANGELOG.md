@@ -2,6 +2,19 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Added
+
+- **No polling (MC-1).** New PreToolUse hook `hooks/scripts/efficiency-guard.sh` (`scripts/efficiency-guard.py`), active only inside a conductor workflow, for the orchestrator and its agents. It denies commands that wait for an agent or a background task by sleeping, and leaves short waits, network probes of a starting service, working loops and sleeps inside programs alone. In a headless session it runs every agent in the foreground and denies resuming a finished agent through `SendMessage`. `lib/dispatcher-core.md` §2.10 states the rule.
+- **Context cap of about 150,000 tokens (MC-2).** All 19 agents set `autoCompactWindow: 150000`; models are unchanged. The hook reads the real size of the last request: over the cap, a subagent may only write its handoff and commit, and the orchestrator may not dispatch. `lib/dispatcher-core.md` §5, the context-management skill. `CONDUCTOR_CONTEXT_CAP` changes or disables the hook's check.
+- `docs/EFFICIENCY.md`: what is enforced by what, and how to start the orchestrator.
+
+### Changed
+
+- **Start the orchestrator with `claude --autocompact 150k`.** Without it, a run whose orchestrator passes 150,000 tokens saves its state and pauses instead of dispatching more agents.
+- The performance step in the workflow references is sized to the requirements (MC-6): the full phase only for a stated performance target, otherwise one short concurrency test.
+
 ## 0.2.16 — 2026-12-21
 
 ### Added

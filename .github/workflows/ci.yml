@@ -164,3 +164,5 @@ jobs:
         run: python3 tests/test-record-run.py
       - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
         run: python3 tests/test-orchestration-rules.py
+      - name: No polling, foreground dispatch when headless, and a context cap for every agent (MC-1, MC-2)
+        run: python3 tests/test-efficiency-guard.py

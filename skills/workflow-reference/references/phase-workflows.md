@@ -155,7 +155,7 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 - Accessibility (Pa11y) for UI projects
 
 ### Step 13a: Parallel Quality Gates
-- `conductor-performance` agent: Load tests, Lighthouse, bundle size
+- Performance, sized to the requirements: `conductor-performance` (load tests, Lighthouse, bundle size) only when a requirement states a performance target; otherwise one short concurrency test. The step is never skipped
 - `conductor-compliance` agent: SBOM, license scan, policy-as-code
 
 ### Step 14: CRITIC CHECKPOINT: POST-IMPLEMENTATION

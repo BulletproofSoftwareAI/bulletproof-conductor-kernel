@@ -6,6 +6,7 @@ description: >
   vulnerabilities. Runs adversarial test suites against the governance framework and
   reports findings with severity ratings.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Glob", "Write", "Edit", "Bash"]
 ---
 

@@ -7,6 +7,7 @@ description: >
   executes, every endpoint responds, every dependency resolves. Produces a structured
   completeness-report-<timestamp>.json with itemized pass/fail per check.
 model: opus[1m]
+autoCompactWindow: 150000
 tools: ["Read", "Grep", "Glob", "Write", "Edit", "Bash", "WebFetch"]
 ---
 

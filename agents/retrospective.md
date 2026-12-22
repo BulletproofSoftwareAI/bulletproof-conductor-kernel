@@ -8,6 +8,7 @@ description: >
   memories. Distinct from conductor-outcome-collector (which tracks metrics) —
   this agent captures the narrative of what happened and why.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "Skill", "mcp__claude-memory__memory_recall", "mcp__bulletproof-memory__memory_recall", "mcp__claude-memory__memory_store", "mcp__bulletproof-memory__memory_store"]
 ---
 

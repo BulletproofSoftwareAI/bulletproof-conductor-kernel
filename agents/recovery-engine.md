@@ -7,6 +7,7 @@ description: >
   and either retries, reroutes, degrades, or escalates — recording every decision in the
   audit trail.
 model: sonnet
+autoCompactWindow: 150000
 tools: ["Read", "Write", "Edit", "Bash", "Task"]
 ---
 

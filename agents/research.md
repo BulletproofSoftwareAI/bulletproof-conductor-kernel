@@ -3,6 +3,7 @@ name: research
 description: >
   Research and requirements gathering agent for comprehensive research, BRD/PRD creation, and adversarial document review. Uses web search for research and multi-model review for document validation.
 model: opus[1m]
+autoCompactWindow: 150000
 tools: ["Read", "Bash", "WebFetch", "WebSearch", "Write", "Edit"]
 ---
 

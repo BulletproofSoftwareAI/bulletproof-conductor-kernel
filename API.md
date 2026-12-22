@@ -108,10 +108,11 @@ conductor-kernel/
 │   ├── lib/paths.sh                      # shared path resolution (audit DB, fallback, state dir)
 │   └── …                                 # maintainer instruments, code-mode and skill-promotion tooling
 ├── hooks/
-│   ├── hooks.json                        # SessionStart + PostToolUse (matcher Write|Edit)
+│   ├── hooks.json                        # SessionStart + PreToolUse + PostToolUse
 │   └── scripts/
 │       ├── session-start.sh              # writes a workflow status summary (conductor-last-status.txt)
 │       ├── post-state-write.sh           # warn-only schema check + phase-gate enforcement
+│       ├── efficiency-guard.sh           # no polling, foreground dispatch when headless, context cap (docs/EFFICIENCY.md)
 │       └── lib/audit_emitter.py          # opt-in workflow-mode audit sink (audit_sink)
 ├── workflows/_shared/                    # shared n8n workflow templates per REQ-XCT-009
 │   └── README.md

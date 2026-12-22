@@ -6,6 +6,7 @@ description: >
   data to forecast demand and recommend optimal configurations. Statistical analysis only —
   no ML models.
 model: haiku
+autoCompactWindow: 150000
 tools: ["Read", "Bash", "mcp__claude-memory__memory_recall", "mcp__bulletproof-memory__memory_recall"]
 ---
 

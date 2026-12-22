@@ -39,6 +39,11 @@ Resolve the real number at runtime, in this order:
 > tripped at 120K of a 500K window (24%), not at 60%. `lib/dispatcher-core.md`
 > had it right all along: "60% of the model's window", a ratio, not a constant.
 
+> **The 150K cap is the window, not a threshold.** Inside a conductor workflow the
+> effective window itself is set to 150,000 (`autoCompactWindow` in each agent's
+> frontmatter, `claude --autocompact 150k` for the orchestrator). The ratios above
+> still apply to it: 60% of 150K is 90,000 tokens.
+
 ## Code Quality vs Context Usage
 
 Percentages below are of the effective window, same as everywhere else on this

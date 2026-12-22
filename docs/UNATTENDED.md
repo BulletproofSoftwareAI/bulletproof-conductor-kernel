@@ -14,6 +14,8 @@ This follows the settled intent for unattended runs: the conductor stops only fo
 
 The escalation points of the canonical dispatcher block (`lib/dispatcher-core.md`) are classified here, and conductor-dev classifies its own copy in `commands/conduct.md`.
 
+Start a headless run with `claude --autocompact 150k -p "..."`. Without the flag, an orchestrator that passes the 150,000-token cap saves its state and ends the run, and a driver has to continue it with the resume command ([`EFFICIENCY.md`](EFFICIENCY.md)).
+
 ## The table
 
 | Ask point | Where | What it waits for | Unattended | What happens |

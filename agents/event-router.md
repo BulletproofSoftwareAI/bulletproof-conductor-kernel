@@ -6,6 +6,7 @@ description: >
   rules, dead letter queue for failed processing, and workflow health monitoring.
   Formalizes n8n workflows as a core architectural domain.
 model: haiku
+autoCompactWindow: 150000
 tools: ["Read", "Write", "Edit", "Bash"]
 ---
 
