@@ -89,14 +89,22 @@ finished. A file names a run when it has a value for one of `workflow_id`,
 `initiated_at`, `session_started_at`, `current_phase`, `tier`, `review_budget`; one
 that cannot be read counts too, and another tool's `workflow-state.json` without
 these is ignored. The way out: move the state file of the finished run out of the
-project and commit that; when both go on, finish one of them in a folder of its
-own. The hook marks such a folder (`.conductor-cache/two_runs`). With the mark, the
-next write is judged from phase 1 on, whatever the last phase on record is; the
-mark goes when a write has passed. That one write may also change the tier, because
-the tier on record can be the other run's. Without Python the hook cannot tell: it says
-`NOT CHECKED` and goes on. **Known limit:** when a run's state file is taken away,
-another run works in the folder alone, and the first file is put back later, the
-two files never met: the first run is then judged by the last phase of the other.
+project and commit that. When both go on, finish one first and keep the other's
+file outside the project until then. Without Python the hook cannot tell: it says
+`NOT CHECKED` and goes on.
+
+Two commands still write with two runs: `record-run.py exec`, whose record no gate
+accepts, and `review-budget.py`, which works on the state file named in its call.
+
+**Whose phase is on record.** The hook keeps the last phase in
+`.conductor-cache/conductor_last_phase`, with the run it belongs to: `initiated_at`
+and `workflow_id` of the state, else `session_started_at`. When the record names
+another run or none, the write is judged from phase 1 on: every gate of the phases
+before has to be satisfied, and everything has to be committed. That lasts until one
+write has passed. A state without any of the three is judged so on every write; the
+block names `initiated_at` as the way out. A write that also lowers the tier, or
+leaves the dev domain, is blocked while the record holds the higher one: when it is
+another run, write its state once in phase 1, then in its phase.
 
 Limits: the hook does not run for state files written through `Bash`; deleting
 `.conductor-cache/conductor_last_phase` skips enforcement for one transition

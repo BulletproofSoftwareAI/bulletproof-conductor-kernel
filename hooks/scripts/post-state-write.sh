@@ -32,7 +32,10 @@ _MSGS=""
 _note() { _MSGS="${_MSGS}${_MSGS:+ }$1"; }
 # _block <json>: deliver a block decision and stop. The JSON (built by jq) goes to
 # stdout, its reason to stderr, exit 2 -- see "Exit codes" above.
+# BLOCK_HINT, when set, is added to the reason.
+BLOCK_HINT=""
 _block() {
+    [ -z "$BLOCK_HINT" ] || set -- "$(printf '%s' "$1" | jq -c --arg h "$BLOCK_HINT" '.reason += $h')"
     printf '%s\n' "$1"
     printf '%s\n' "$1" | jq -r '.reason // "Phase transition blocked."' >&2 2>/dev/null \
         || printf 'Phase transition blocked.\n' >&2
@@ -501,14 +504,23 @@ _valid_write_id() {
     [ "${#1}" -ge 16 ]
 }
 
+# Which run a state file names, as one word for the phase record: `initiated_at` and `workflow_id`, else
+# `session_started_at`. Empty when it has none of them as text. scripts/record-run.py (_run_token) builds the same.
+_run_token() {
+    jq -r 'def text: strings | select(test("\\S"));
+           [.initiated_at, .workflow_id | text] | if . == [] then empty else . end | join("\n") | @base64' "$1" 2>/dev/null \
+        | grep . || jq -r '.session_started_at | strings | select(test("\\S")) | @base64' "$1" 2>/dev/null || true
+}
+
 # H3: write the cache atomically — mktemp in the cache dir, then mv -f into place,
 # so a concurrent reader sees either the whole old line or the whole new one and
 # never a half-written token. The symlink check is repeated immediately before the
 # replace: mv -f REPLACES a symlink rather than writing through it, but a symlink
 # planted after the earlier read would otherwise survive as the cache path.
 #
-# A2/NC-5: the line carries FIVE fields, not three —
-#   <phase> <tier> <domain> <prev_phase> <write_id>
+# A2/NC-5: the line carries SIX fields, not three —
+#   <phase> <tier> <domain> <prev_phase> <write_id> <run>
+# Field 6 is the run that the line belongs to (_run_token); a state without an id leaves it out, as older copies do.
 # Fields 4 and 5 are what make concurrent evaluation order-independent. Field 4 is
 # the phase this write transitioned FROM (normalised exactly as field 1, literal
 # "-" when there was none); field 5 identifies the write that advanced the cache.
@@ -517,12 +529,12 @@ _valid_write_id() {
 # "no transition". Three fields could not express this: field 1 is the phase the
 # cache moved TO, and there was nowhere to record the phase it moved FROM.
 #
-# $1 phase, $2 tier, $3 effective domain, $4 prev phase, $5 write id.
+# $1 phase, $2 tier, $3 effective domain, $4 prev phase, $5 write id, $6 run.
 # Fail-open: never blocks a state write.
 _write_cache() {
     local tmp
     tmp="$(mktemp "${CACHE_DIR}/.phase.XXXXXX" 2>/dev/null)" || return 0
-    if ! printf '%s %s %s %s %s\n' "$1" "$2" "$3" "${4:--}" "${5:--}" > "$tmp" 2>/dev/null; then
+    if ! printf '%s %s %s %s %s%s\n' "$1" "$2" "$3" "${4:--}" "${5:--}" "${6:+ $6}" > "$tmp" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null || true
         return 0
     fi
@@ -657,7 +669,7 @@ _enforce_phase_gates() {
     if [ -L "$PHASE_CACHE_FILE" ]; then
         rm -f "$PHASE_CACHE_FILE" 2>/dev/null || return 0
     fi
-    # H2: the cache line is "<phase> <tier> <domain> <prev_phase> <write_id>". The
+    # H2: the cache line is "<phase> <tier> <domain> <prev_phase> <write_id> <run>". The
     # tier and domain fields are the enforcement baseline the PREVIOUS write was
     # judged under, so a write cannot both move phase and downgrade the rules it is
     # judged by. A legacy one-, two-, three- or four-field cache parses with the
@@ -665,17 +677,18 @@ _enforce_phase_gates() {
     # checks are then skipped, never guessed. A shorter line is an OLDER WRITER,
     # not an attack (A2 Step 4).
     local CACHE_PRESENT=0 PREV_PHASE="" PREV_TIER="" PREV_DOMAIN="" CACHE_RAW=""
-    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" SAME_WRITE=0
+    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" SAME_WRITE=0
     if [ -f "$PHASE_CACHE_FILE" ]; then
         CACHE_PRESENT=1
         CACHE_RAW="$(cat "$PHASE_CACHE_FILE" 2>/dev/null || printf '')"
-        local _p _t _d _pp _w
-        # FIVE names, not three. `read` funnels every field past the LAST name into
+        local _p _t _d _pp _w _r
+        # SIX names, not three. `read` funnels every field past the LAST name into
         # that last name, so `read -r _p _t _d` against a five-field line set
         # _d="dev 3 <write_id>" — and the prefix glob below then ACCEPTED it as a
-        # domain, silently disabling the H2 dev -> non-dev guard. Naming all five
+        # domain, silently disabling the H2 dev -> non-dev guard. Naming all six
         # fields is what makes field 3 mean field 3.
-        read -r _p _t _d _pp _w <<< "$CACHE_RAW" || true
+        read -r _p _t _d _pp _w _r <<< "$CACHE_RAW" || true
+        CACHE_RUN="${_r:-}"
         # Symmetric with _read_phase: the cache holds a phase token written by a
         # previous run, so it gets the same normalisation and the same rejection
         # of anything that is not an integer/decimal.
@@ -723,12 +736,21 @@ _enforce_phase_gates() {
         PREV_PHASE="$CACHE_PREV_PHASE"
     fi
 
-    # Two runs were here until now: the phase, tier and domain on record may be the other one's, also when an older
-    # copy of this hook wrote them. This write is judged from phase 1 on; the mark goes once such a write has passed.
-    local TWO_RUNS="${STATE_DIR}/.conductor-cache/two_runs"
-    if [ -n "$CURR_PHASE" ] && { [ -e "$TWO_RUNS" ] || [ -L "$TWO_RUNS" ]; }; then
-        PREV_PHASE=1; PREV_TIER=""; PREV_DOMAIN=""; CACHE_PREV_PHASE=""; _p=""
+    # The phase on record counts only for the run it names. For another run, for a state without an id and for a record
+    # of an older version, which names none, this write is judged from phase 1 on. The tier and domain on record still
+    # hold: else a write with a new id could shed the gates.
+    local RUN
+    RUN="$(_run_token "$STATE_FILE")"
+    _others_record() { [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && { [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ]; }; }
+    if _others_record; then
+        PREV_PHASE=1
         _phase_gt 1 "$CURR_PHASE" && PREV_PHASE="$CURR_PHASE"
+        if [ -z "$RUN" ]; then
+            BLOCK_HINT=" Every write is judged from phase 1 on, because the state has no \`initiated_at\` that shows whose the phase on record is: add it, as text, with the time the run started."
+        else
+            BLOCK_HINT=" This write is judged from phase 1 on, because the phase on record is another run's or an older version's. That lasts until one write has passed."
+            [ -z "$CACHE_RUN" ] || { _p=""; CACHE_PREV_PHASE=""; }  # another run's phase 6 is not this one's
+        fi
     fi
 
     # ---- Optional phases: remember every one this hook has seen ----------------
@@ -824,11 +846,14 @@ _enforce_phase_gates() {
     # off the dev domain, in the SAME write that advances the phase would otherwise
     # shed the gates on the way past them.
     if [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
+        [ -z "$BLOCK_HINT" ] || local NEW_RUN=" If this is another run than the one before, write its state once in phase 1, then in its phase."
         if [ -n "$PREV_TIER" ] && [ "$(_tier_mode "$PREV_TIER")" = "blocking" ] && [ "$MODE" = "advisory" ]; then
+            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN:-}"
             _block "$(jq -cn --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
                 '{decision:"block", reason:"Phase transition blocked: tier downgraded from \($pt) to \($nt) in the same write that moves phase \($f) -> \($t). Reclassify without moving phase, then transition."}')"
         fi
         if [ "$PREV_DOMAIN" = "dev" ] && [ "$DOMAIN" != "dev" ]; then
+            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN:-}"
             _block "$(jq -cn --arg nd "$DOMAIN" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
                 '{decision:"block", reason:"Phase transition blocked: domain changed from dev to \($nd) in the same write that moves phase \($f) -> \($t), which sheds the dev-domain gates. Change domain without moving phase, then transition."}')"
         fi
@@ -1041,8 +1066,7 @@ _enforce_phase_gates() {
     # one reproduces the identical line and a third copy still re-evaluates the
     # same transition. The write is idempotent across any number of copies.
     if [ -n "$CURR_PHASE" ]; then
-        _write_cache "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID"
-        rm -f "$TWO_RUNS" 2>/dev/null || true
+        _write_cache "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID" "$RUN"
     fi
 
     return 0

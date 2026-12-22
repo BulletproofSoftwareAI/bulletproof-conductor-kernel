@@ -57,6 +57,7 @@ Standard library only; Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime as _dt
 import hashlib
@@ -1055,14 +1056,17 @@ def _phase(state: dict[str, Any]) -> float | None:
     return float(text) if re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) else None
 
 
+REPAIR = "Repair the file, or move it out of the project if its run is over"
+
+
 def _read_state(path: Path) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
         state = json.loads(text[1:] if text.startswith("\ufeff") else text)
     except (OSError, ValueError, RecursionError) as exc:
-        raise RunError(f"cannot read {path}: {type(exc).__name__}") from None
+        raise RunError(f"cannot read {path}: {type(exc).__name__}. {REPAIR}") from None
     if not isinstance(state, dict):
-        raise RunError(f"{path} is not a JSON object")
+        raise RunError(f"{path} is not a JSON object. {REPAIR}")
     return state
 
 
@@ -1086,6 +1090,14 @@ def _judged(state: dict[str, Any]) -> bool:
 def _opted_in(project: Path) -> bool:
     """Whether the project uses the recorder. In any other project the hooks write nothing."""
     return any(os.path.lexists(project / name) for name in (".conductor/checks.json", DESIGN_FILE))
+
+
+def _run_token(state: dict[str, Any]) -> str:
+    """Which run a state names, as hooks/scripts/post-state-write.sh (_run_token) writes it into its phase record."""
+    def texts(*keys: str) -> list[str]:
+        return [v for v in map(state.get, keys) if isinstance(v, str) and v.strip()]
+    ids = texts("initiated_at", "workflow_id") or texts("session_started_at")
+    return base64.b64encode("\n".join(ids).encode("utf-8", "replace")).decode()
 
 
 def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: dict[str, Any] | None = None,
@@ -1114,9 +1126,10 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: di
     if was is None:
         try:
             cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
-            last = _phase({"current_phase": {"number": cache.read_text(encoding="utf-8").split()[0]}})
-            if os.path.lexists(project / ".conductor-cache" / "two_runs"):
-                last = None  # two runs were here: the phase on record may be the other one's
+            line = cache.read_text(encoding="utf-8").split()
+            last = _phase({"current_phase": {"number": line[0]}})
+            if len(line) > 5 and line[5] != _run_token(disk):
+                last = None  # another run's
         except (OSError, ValueError, IndexError):
             last = None
         # where nothing is remembered, the half after the write asks it too: the half before refused a new entry
@@ -1743,6 +1756,12 @@ def _hook(args: argparse.Namespace) -> int:
         known_name = canon.get(link.name.casefold())
         if link.parent != first[0].parent and _opted_in(link.parent) and (known_name or link.parent not in by_folder):
             by_folder[link.parent] = (link, known_name or link.name)
+    for link in chain[:-1] if pre else ():  # the phase hook asks in the folder of the link, and would ask too late
+        name, text = canon.get(link.name.casefold()), _after_edit(link, ti, tool if isinstance(tool, str) else "")
+        if name and text is not None and link.parent != first[0].parent and link.parent not in by_folder:
+            two = _state_runs().two_runs(link.parent, (name, text))
+            if two:
+                return refuse(f"TWO RUNS IN ONE FOLDER: {two}")
     places = [first, *by_folder.values()]
     if len(places) > 1:  # one limit for both: when it is over, one of them may not be judged at all
         AT_STAKE[0] = refuse
@@ -1800,11 +1819,8 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             return "", ""
         text = None
     if state_name in STATE_FILES:  # nothing is written while two files name a run, except what leaves one
-        runs = _state_runs()
-        said = runs.two_runs(state_path.parent, (state_name, text) if pre else None)
+        said = _state_runs().two_runs(state_path.parent, (state_name, text) if pre else None)
         if said:
-            with contextlib.suppress(OSError):
-                runs.mark(state_path.parent)
             return refuse(f"TWO RUNS IN ONE FOLDER: {said}")
     if text is None:
         try:

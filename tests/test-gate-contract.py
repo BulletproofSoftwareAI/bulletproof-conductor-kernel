@@ -35,6 +35,7 @@ they are run through a thread pool and their results re-serialised into
 submission order before anything is reported. See run_cases().
 """
 
+import base64
 import atexit
 import concurrent.futures
 import json
@@ -273,6 +274,12 @@ def _set_path(state, dotted, value):
     node[parts[-1]] = value
 
 
+def own_record(line):
+    """A phase record of base_state()'s run: the fields given, "-" for the others, and the run's id in the sixth."""
+    fields = (str(line).split() + ["-"] * 5)[:5]
+    return " ".join([*fields, base64.b64encode(b"2026-08-12T00:00:00Z").decode()]) + "\n"
+
+
 def base_state(phase, tier, domain=None):
     """A state at `phase` with EVERY gate of EVERY phase satisfied."""
     state = {
@@ -341,7 +348,7 @@ def run_hook(state, prev_phase, extra_files=None, workdir=None, keep=False, path
     if prev_phase is not None:
         os.makedirs(cache, exist_ok=True)
         with open(os.path.join(cache, "conductor_last_phase"), "w") as f:
-            f.write(str(prev_phase) + "\n")
+            f.write(own_record(prev_phase))
     for rel, content in (extra_files or {}).items():
         dst = os.path.join(tmp, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -889,7 +896,7 @@ def specials():
     rc1, out1, _ = run_hook(st, 3, workdir=work)
     check("S8/first-write-blocks", rc1, out1, "block")
     cachef = os.path.join(work, ".conductor-cache", "conductor_last_phase")
-    held = Path(cachef).read_text().strip() == "3"
+    held = Path(cachef).read_text() == own_record(3)
     RESULTS.append(("S8/cache-NOT-advanced-on-block", held, rc1, "", "held-at-3"))
     if not held:
         print(f"FAIL S8/cache-NOT-advanced-on-block: cache={Path(cachef).read_text()!r}")
@@ -923,7 +930,7 @@ def specials():
     subprocess.run(["git", "-C", gwork, "add", "-A"], check=True)
     subprocess.run(["git", "-C", gwork, "commit", "-qm", "ignore"], check=True)
     with open(os.path.join(gwork, ".conductor-cache", "conductor_last_phase"), "w") as f:
-        f.write("3\n")
+        f.write(own_record("3"))
     rc, out, _ = run_hook(st, None, workdir=gwork)
     check("S9/git-ratchet-allows-on-clean-tree", rc, out, "allow")
 
@@ -944,7 +951,7 @@ def specials():
     # any OTHER dirty file still ratchets
     Path(mwork, "README").write_text("dirty\n")
     with open(os.path.join(mwork, ".conductor-cache", "conductor_last_phase"), "w") as f:
-        f.write("3\n")
+        f.write(own_record("3"))
     rc, out, _ = run_hook(st, None, workdir=mwork)
     check("M1/ratchet-still-blocks-on-any-other-dirty-file", rc, out, "block")
 
@@ -972,7 +979,7 @@ def specials():
     # any other file under .conductor/ still ratchets
     Path(cwork, ".conductor", "other.json").write_text('{"dirty":true}\n')
     with open(os.path.join(cwork, ".conductor-cache", "conductor_last_phase"), "w") as f:
-        f.write("3\n")
+        f.write(own_record("3"))
     rc, out, _ = run_hook(st, None, workdir=cwork)
     check("M1b/ratchet-still-blocks-on-other-conductor-dir-files", rc, out, "block")
 
@@ -1092,18 +1099,17 @@ def specials():
     cfile = os.path.join(cdir, "conductor_last_phase")
     line = Path(cfile).read_text().split()
     leftovers = [f for f in os.listdir(cdir) if f.startswith(".phase.")]
-    # A2 Step 5: the line is FIVE fields — <phase> <tier> <domain> <prev_phase>
-    # <write_id>. Field 4 is the phase this write transitioned FROM (here "3", the
+    # A2 Step 5: the line is SIX fields — <phase> <tier> <domain> <prev_phase>
+    # <write_id> <run>. Field 4 is the phase this write transitioned FROM (here "3", the
     # phase the fixture's cache was seeded at) or the literal "-" when there was
-    # none. Field 5 is the write identity digest. Asserting len == 3 would make a
-    # correct five-field writer fail its own suite; asserting len == 5 is what
-    # makes fields 4 and 5 a contract rather than an accident.
-    ok = (len(line) == 5
+    # none. Field 5 is the write identity digest, field 6 the run. Asserting the
+    # length is what makes them a contract rather than an accident.
+    ok = (len(line) == 6 and line[5] == own_record(0).split()[5]
           and line[:3] == ["4", "MAJOR", "dev"]
           and line[3] == "3"
           and re.match(r"^[0-9a-f]{16,}$", line[4]) is not None
           and not leftovers and not os.path.islink(cfile))
-    RESULTS.append(("H3/cache-line-is-phase-tier-domain-prevphase-writeid-and-no-temp-left-behind",
+    RESULTS.append(("H3/cache-line-is-phase-tier-domain-prevphase-writeid-run-and-no-temp-left-behind",
                     ok, rc, f"line={line} leftovers={leftovers}", "atomic"))
     if not ok:
         print(f"FAIL H3/cache-line... line={line} leftovers={leftovers}")
@@ -1226,7 +1232,7 @@ def specials():
         with open(target, "w") as f:
             json.dump(st, f)
         with open(os.path.join(nwork, ".conductor-cache", "conductor_last_phase"), "w") as f:
-            f.write("3 MAJOR dev\n")
+            f.write(own_record("3 MAJOR dev"))
         proc = subprocess.run(["bash", HOOK], input=json.dumps({"tool_input": {"file_path": target}}),
                               capture_output=True, text=True, check=False, cwd=nwork)
         got = proc.returncode == BLOCK_RC
@@ -1321,7 +1327,7 @@ def specials():
     dsp = os.path.join(dproj, "conductor-state.json")
     Path(dsp).write_text(json.dumps(st, indent=2))
     os.makedirs(os.path.join(dproj, ".conductor-cache"), exist_ok=True)
-    Path(dproj, ".conductor-cache", "conductor_last_phase").write_text("3 MAJOR dev\n")
+    Path(dproj, ".conductor-cache", "conductor_last_phase").write_text(own_record("3 MAJOR dev"))
 
     rc_a, out_a = _fire(hook_a, dsp, dproj)
     check("S13/copy-A-allows-and-advances-the-shared-cache", rc_a, out_a, "allow")
@@ -1709,7 +1715,7 @@ def optional_phase_6_skip():
     d = mkdtemp(prefix="gcx-opt6-legacy-")
     os.makedirs(os.path.join(d, ".conductor-cache"))
     with open(os.path.join(d, ".conductor-cache", "conductor_last_phase"), "w") as f:
-        f.write("5 STANDARD dev 6 00000000000000000000000000000000\n")
+        f.write(own_record("5 STANDARD dev 6 00000000000000000000000000000000"))
     rc, out, _ = run_hook(_skip6_state(7), None, workdir=d)
     _expect("OPT6/older-cache-names-phase-6-in-field-4-BLOCKS", rc, out, "block", "post_deployment")
     # ...a marker that is a symlink still counts as entered (never followed, never ignored).
@@ -1784,7 +1790,7 @@ def block_delivery_tier_and_ratchet():
     sp = os.path.join(d, "conductor-state.json")
     Path(sp).write_text(json.dumps(st, indent=2))
     os.makedirs(os.path.join(d, ".conductor-cache"), exist_ok=True)
-    Path(d, ".conductor-cache", "conductor_last_phase").write_text("2 MAJOR dev\n")
+    Path(d, ".conductor-cache", "conductor_last_phase").write_text(own_record("2 MAJOR dev"))
     env = dict(os.environ)
     env.pop("SESSION_DIR", None)
     proc = subprocess.run(["bash", HOOK], input=json.dumps({"tool_input": {"file_path": sp}}),
@@ -1797,7 +1803,7 @@ def block_delivery_tier_and_ratchet():
     # Negative control: an allowed transition writes nothing to stderr and exits 0.
     st = base_state(3, "MAJOR")
     Path(sp).write_text(json.dumps(st, indent=2))
-    Path(d, ".conductor-cache", "conductor_last_phase").write_text("2 MAJOR dev\n")
+    Path(d, ".conductor-cache", "conductor_last_phase").write_text(own_record("2 MAJOR dev"))
     proc = subprocess.run(["bash", HOOK], input=json.dumps({"tool_input": {"file_path": sp}}),
                           capture_output=True, text=True, env=env, cwd=d, check=False)
     _rec("B1/allow-exits-0-with-empty-stderr",
@@ -1830,14 +1836,14 @@ def block_delivery_tier_and_ratchet():
     wsp = os.path.join(wwork, "workflow-state.json")
     Path(wsp).write_text(json.dumps(base_state(4, "MAJOR"), indent=2))
     os.makedirs(os.path.join(wwork, ".conductor-cache"), exist_ok=True)
-    Path(wwork, ".conductor-cache", "conductor_last_phase").write_text("3 MAJOR dev\n")
+    Path(wwork, ".conductor-cache", "conductor_last_phase").write_text(own_record("3 MAJOR dev"))
     proc = subprocess.run(["bash", HOOK], input=json.dumps({"tool_input": {"file_path": wsp}}),
                           capture_output=True, text=True, env=env, cwd=wwork, check=False)
     check("C14/ratchet-ignores-the-tracked-workflow-state-file-it-was-triggered-by",
           proc.returncode, proc.stdout, "allow")
     # Negative control: any other dirty file still ratchets.
     Path(wwork, "README").write_text("dirty\n")
-    Path(wwork, ".conductor-cache", "conductor_last_phase").write_text("3 MAJOR dev\n")
+    Path(wwork, ".conductor-cache", "conductor_last_phase").write_text(own_record("3 MAJOR dev"))
     proc = subprocess.run(["bash", HOOK], input=json.dumps({"tool_input": {"file_path": wsp}}),
                           capture_output=True, text=True, env=env, cwd=wwork, check=False)
     check("C14/ratchet-still-blocks-on-any-other-dirty-file", proc.returncode, proc.stdout, "block")

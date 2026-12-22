@@ -6,8 +6,9 @@ Every case runs the shipped hooks and scripts/record-run.py as processes on real
 post-state-write.sh that runs on the same writes; PEER_HOOK names a real one, else the hook without the new rule stands
 in for the copy of an older version.
 
-Run: python3 tests/test-one-run.py
+Run: python3 tests/test-one-run.py [alone | beside]   (without a word: both parts. GitHub runs each in a job of its own)
 """
+import base64
 import importlib.util
 import json
 import os
@@ -43,6 +44,11 @@ CLEAN = {k: v for k, v in os.environ.items() if k not in ("SESSION_DIR", "CLAUDE
 GATES = {1: ("post_ciso", "post_extraction"), 2: ("post_architect", "post_qa"),
          3: ("post_implementation",),
          4: ("pre_release", "post_pentest"), 5: ("post_documentation", "post_supply_chain")}
+
+
+def token(name):
+    """What the phase record holds for a run of this workflow_id."""
+    return base64.b64encode(name.encode()).decode()
 
 
 def run(name, phase, passed=(), **more):
@@ -102,7 +108,17 @@ class Folder:
         (self.dir.parent / f"away-{name}").rename(self.dir / (to or name))
         self.commit()
 
-    marker = property(lambda self: (self.dir / ".conductor-cache/two_runs").exists())
+    def full(self, name, *state, **more):
+        """The same write with every shipped hook in its order: the check before, the write, the phase hook."""
+        ok, self.said = pre(self.dir, name, run(name[0], *state, **more))
+        return ok and self.write(name, *state, **more)
+
+    def found(self, record, **states):
+        """The folder as an update finds it: nothing of it was written through this version's hooks."""
+        put(self.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+        for name, st in states.items():
+            put(self.dir, {"a": A, "b": B}[name], st)
+        self.commit()
 
 
 def after(p, name, launcher=None):
@@ -148,8 +164,6 @@ def test_table():
                     code, said = after(p, name, hook)
                     check(f"table: {label}: after the write of {name} the {who} {'blocks' if two else 'does not speak of it'}",
                           (code == 2 and TWO in said) if two else TWO not in said, said)
-            check(f"table: {label}: the folder is {'' if two else 'not '}marked",
-                  (p / ".conductor-cache/two_runs").exists() == two)
     for one in kinds:
         for other in (*kinds, "no object"):
             later(pair, one, other)
@@ -195,7 +209,8 @@ def test_words():
         out = base.gate(p)[1]
         check("words: both runs and the ways out", all(w in out for w in (
             f"{A} names the run \"one\"", f"{B} names the run \"two\"", "Move the state file of the finished run out of the "
-            "project and commit that", "if it is one run, remove one of them", "in a folder of its own", "another tool's")), out)
+            "project and commit that", "if it is one run, remove one of them", "if both go on, finish one first", "another tool's")), out)
+        check("words: no way out leads to a folder without a phase on record", "worktree" not in out and "one of them in a folder" not in out, out)
         check("words: never bring it back", "bring" not in out and "back" not in out, out)
         put(p, B, {"tier": "gold"})
         out = base.gate(p)[1]
@@ -205,7 +220,15 @@ def test_words():
                                    ("created_at", "x", False), ("review_budget", {}, True), ("current_phase", 0, True)):
             put(p, B, {key: value})
             check(f"words: {key}={value!r} {'names a run' if counts else 'names none'}", (TWO in base.gate(p)[1]) == counts)
+        put(p, A, "[1]")
+        put(p, B, run("two", 2))
+        check("words: a conductor-state.json that is no object counts", f"{A} cannot be read and may name a run" in base.gate(p)[1])
         (p / B).unlink()
+        for text in ("[1]", "{"):
+            put(p, A, text)
+            check(f"words: {text!r} alone: the gate and a builder's refusal say how to go on",
+                  "Repair the file" in base.gate(p)[1] and "Repair the file" in base.dispatch(p)[1], base.dispatch(p)[1])
+        put(p, A, run("one", 2))
         (p / B).symlink_to("nowhere.json")
         check("words: a link to nothing counts", "cannot be read and may name a run" in base.gate(p)[1])
 
@@ -216,14 +239,12 @@ def test_before_the_write():
         p = base.project(t, st=run("one", 2, (1,)))
         ok, said = pre(p, B, run("two", 1))
         check("before: a second run does not start", not ok and TWO in said, said)
-        check("before: and leaves no mark, for it was never there", not (p / ".conductor-cache/two_runs").exists())
         ok, said = pre(p, B, run("two", 1), CONDUCTOR_UNATTENDED="1")
         check("before: nor in an unattended run", not ok and TWO in said, said)
         check("before: the first run goes on", pre(p, A, run("one", 2, (1,), note="n"))[0])
         put(p, B, run("two", 1))
         ok, said = pre(p, A, run("one", 3, (1, 2)))
-        check("before: with both there the first is refused too, and the folder is marked",
-              not ok and TWO in said and (p / ".conductor-cache/two_runs").exists(), said)
+        check("before: with both there the first is refused too", not ok and TWO in said, said)
         ok, said = pre(p, B, {"jobs": []})
         check("before: a write that leaves one run passes", ok and TWO not in said, said)
         ok, said = pre(p, A, {"notes": 1})
@@ -233,6 +254,17 @@ def test_before_the_write():
         (p.parent / "link.json").symlink_to(p / B)
         ok, said = pre(p.parent, "link.json", run("two", 2))
         check("before: a write through a link is refused too", not ok and TWO in said, said)
+        q = Path(t) / "q"
+        put(q, B, run("two", 1))
+        put(p, "far.json", run("one", 1))
+        (q / A).symlink_to(p / "far.json")
+        ok, said = pre(q, A, run("one", 1, note="n"))
+        check("before: a state file that is a link counts in the folder of the link, too", not ok and TWO in said, said)
+        ok, said = pre(q, A, {"notes": 1})
+        check("before: and may be emptied", ok and TWO not in said, said)
+        (q / B).unlink()
+        ok, said = pre(q, A, run("one", 1, note="n"))
+        check("before: and is written when it is the only one", ok and TWO not in said, said)
         text = json.dumps({"tool_name": "AskUserQuestion", "cwd": str(p)})
         put(p, A, base.findings_state(status="open"))
         out = base.answer(p, "Which?", ["Drop 3:security_impl:F-1", "Keep"], "Drop 3:security_impl:F-1")
@@ -261,13 +293,13 @@ def orders(peer):
             for phase, passed in ((1, ()), (2, (1,)), (3, (1, 2))):
                 says(f"the second is refused in phase {phase}", not f.write(other, phase, passed) and TWO in f.said)
             says("the first is refused as well", not f.write(one, 3, (1,)) and TWO in f.said)
-            says("the folder is marked", f.marker)
             f.away(other)
             says("moved away, it has opened no phase for the first", not f.write(one, 3, (1,)) and "spec_alignment" in f.said)
-            says("which stays blocked", not f.write(one, 3, (1,)) and f.marker)
-            says("a jump is judged from phase 1", not f.write(one, 4, (1, 3)) and "spec_alignment" in f.said)
-            says("with its gates it goes on and the mark is gone", f.write(one, 3, (1, 2)) and not f.marker)
-            says("and is judged as always from then on", f.write(one, 3) and not f.write(one, 4, (1, 2))
+            says("which stays blocked", not f.write(one, 3, (1,)))
+            says("a jump is judged by every phase it passes", not f.write(one, 4, (1, 3)) and "spec_alignment" in f.said)
+            says("with its gates it goes on", f.write(one, 3, (1, 2)))
+            passed = (1, 2) if peer else ()  # beside an older copy every write is judged from phase 1: its record names no run
+            says("and is judged as always from then on", f.write(one, 3, passed) and not f.write(one, 4, (1, 2))
                  and "builder_readback" in f.said)
             f.back(other)
             says("the other back again: refused", not f.write(one, 3, (1, 2)) and TWO in f.said)
@@ -290,7 +322,7 @@ def orders(peer):
             f.write(other, 2, (1,))
             f.away(one)
             (f.dir / other).rename(f.dir / one)
-            says("the renamed file takes nothing over", not f.write(one, 3, (1,)) and "spec_alignment" in f.said)
+            says("the renamed file takes nothing over", not f.write(one, 3, (1,), workflow_id=other[0]) and "spec_alignment" in f.said)
         case(f"{one} moved away, {other} renamed to it", renamed)
 
         def update(f, says):
@@ -306,7 +338,11 @@ def orders(peer):
             f.write(one, 2, (1,))
             f.write(other, 2, tier="MINOR")
             f.away(one)
-            says("a MINOR run is not held to the other's tier", f.write(other, 3, tier="MINOR"))
+            if not peer:  # an older copy has put the refused write's tier on record
+                says("a tier below the one on record moves no phase, and the block says how to go on",
+                     not f.write(other, 3, tier="MINOR") and "tier downgraded" in f.said and "write its state once in phase 1" in f.said)
+            says("written once in phase 1, the MINOR run is not held to the other's tier",
+                 f.write(other, 1, tier="MINOR") and f.write(other, 3, tier="MINOR"))
         case(f"{other} is MINOR beside {one}", small)
 
         def deployed(f, says):
@@ -321,6 +357,131 @@ def orders(peer):
             says("phase 6 of the other run: " + ("not asked of this one" if not peer else "asked only with the way out"),
                  ok or (peer and "phase_entered_6" in f.said))
         case(f"{other} in phase 6 beside {one}", deployed)
+
+        # the rows of the rule: the phase on record counts only for the run that it names. No refused write comes first.
+        a, b = "ab" if one == A else "ba"
+        ended = run(other[0], 7, (1, 2, 3, 4, 5), workflow_status="completed")
+
+        def ended_run_moved(first):
+            def steps(f, says):
+                f.found("7 STANDARD dev 5 -", **{a: run(one[0], 1), b: ended})
+                first(f)
+                f.away(other)
+                says("its phase opens nothing", not f.full(one, 2) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+                says("nor on a second try", not f.full(one, 2) and "post_ciso" in f.said)
+                says("with its gates the run goes on", f.full(one, 2, (1,)))
+                says("and is judged as always from then on", not f.write(one, 3, (1,)) and "spec_alignment" in f.said)
+            return steps
+        for what, first in (("at once", lambda f: None), ("after a refused gate", lambda f: base.gate(f.dir)),
+                            ("after a refused record", lambda f: base.record(f.dir)),
+                            ("after a refused accept-plan", lambda f: base.accept(f.dir)),
+                            ("after a refused builder", lambda f: base.dispatch(f.dir)),
+                            ("after a refused write", lambda f: f.full(one, 2, (1,)))):
+            if peer is None or what in ("at once", "after a refused gate"):
+                case(f"finished {other} moved away {what}", ended_run_moved(first))
+
+        def emptied(f, says):
+            f.found("7 STANDARD dev 5 -", **{a: run(one[0], 1), b: ended})
+            says("the write that empties it passes", pre(f.dir, other, {})[0])
+            put(f.dir, other, {})
+            says("its phase opens nothing", not f.full(one, 2) and "post_ciso" in f.said)
+        case(f"finished {other} emptied", emptied)
+
+        def same_phase(record):
+            def steps(f, says):
+                f.found(record, **{a: run(one[0], 2, (1,)), b: run(other[0], 3, (1, 2))})
+                f.away(other)
+                says("the step into the other's phase is judged", not f.write(one, 3, (1,)) and "spec_alignment" in f.said)
+                says("again on a second try", not f.write(one, 3, (1,)) and "spec_alignment" in f.said)
+                says("and passes with its gates", f.write(one, 3, (1, 2)))
+            return steps
+        case(f"{other} in phase 3 moved away, {one} goes from 2 to 3", same_phase("3 STANDARD dev 2 -"))
+
+        def comes_back(phases):
+            def steps(f, says):
+                f.write(one, 1)
+                f.away(one)
+                for phase in phases:
+                    f.write(other, phase, tuple(range(1, phase)))
+                f.away(other)
+                f.back(one)
+                says("the other's phase opens nothing", not f.write(one, 2) and "post_ciso" in f.said)
+                says("nor on a second try", not f.write(one, 2) and "post_ciso" in f.said)
+                says("with its gates it goes on", f.write(one, 2, (1,)))
+            return steps
+        case(f"{one} back after {other} reached phase 2 alone", comes_back((1, 2)))
+        case(f"{one} back after {other} reached phase 5 alone", comes_back((1, 2, 3, 4, 5)))
+
+        def alone(f, says):
+            says("starts", f.full(one, 1))
+            says("is blocked without its gates", not f.write(one, 2) and "post_ciso" in f.said and (peer or "on record" not in f.said))
+            says("goes on with them", f.write(one, 2, (1,)) and f.write(one, 3, (1, 2)))
+            if peer:
+                says("is judged from phase 1 beside an older copy", not f.write(one, 3, (2,)) and "from phase 1 on" in f.said)
+            else:
+                put(f.dir, "src.py", "x = 1\n")
+                put(f.dir, one, run(one[0], 3, (1, 2), note="n"))
+                says("works in its phase without a commit", after(f.dir, one)[0] == 0)
+                says("steps back", f.write(one, 2, (1,)) and "ROLLBACK" in f.said)
+            says("a new run in the same file starts", f.write(one, 1, workflow_id="next", tier="MINOR"))
+        case(f"only {one}", alone)
+
+        def in_the_middle(f, says):
+            f.found("3 STANDARD dev 2 -", **{a: run(one[0], 3, (1, 2))})
+            put(f.dir, "src.py", "x = 1\n")
+            put(f.dir, one, run(one[0], 3, (1, 2), note="n"))
+            code, said = after(f.dir, one)
+            says("uncommitted files block once, and the block says why and that it is once",
+                 code == 2 and "Commit before" in said and "from phase 1 on" in said and "until one write has passed" in said)
+            f.commit()
+            says("after a commit it goes on", after(f.dir, one)[0] == 0)
+            put(f.dir, "src.py", "x = 2\n")
+            put(f.dir, one, run(one[0], 3, (1, 2), note="m"))
+            says("and then works without a commit as always", after(f.dir, one)[0] == 0)
+            says("and its next step is judged as always", not f.write(one, 4, (1, 2)) and "builder_readback" in f.said
+                 and "on record" not in f.said)
+        if not peer:
+            case(f"update in the middle of {one}", in_the_middle)
+
+        def gates_missing(f, says):
+            f.found("4 STANDARD dev 3 -", **{a: run(one[0], 4, (2, 3))})
+            says("a gate it passed without blocks once and is named", not f.write(one, 4, (2, 3), note="n") and "post_ciso" in f.said
+                 and "from phase 1 on" in f.said)
+            says("with it the run goes on", f.write(one, 4, (1, 2, 3)))
+        case(f"update of {one} that skipped a gate at a cold start or a lower tier", gates_missing)
+
+        def phase_6(f, says):
+            f.found("6 STANDARD dev 5 -", **{a: run(one[0], 6, (1, 2, 3, 4, 5))})
+            says("phase 6 is not forgotten", not f.write(one, 7, (1, 2, 3, 4, 5)) and "post_deployment" in f.said)
+        case(f"update of {one} in phase 6", phase_6)
+
+        def no_id(f, says):
+            nameless = {"workflow_id": None}
+            f.write(one, 1, **nameless)
+            says("a step without its gates is blocked", not f.write(one, 2, **nameless) and "post_ciso" in f.said)
+            says("and the missing field is named", "initiated_at" in f.said and "from phase 1 on" in f.said)
+            says("with its gates it passes", f.write(one, 2, (1,), **nameless))
+            says("the next step is judged from phase 1, too", not f.write(one, 3, (2,), **nameless) and "post_ciso" in f.said)
+            (f.dir / one).rename(f.dir / other)
+            says("also under the other name", not f.write(other, 3, (2,), **nameless) and "post_ciso" in f.said)
+            says("the id makes it a run", f.write(other, 3, (1, 2), workflow_id=None, initiated_at="2026-12-22T00:00:00Z"))
+            put(f.dir, other, run("x", 3, (1, 2), workflow_id=None, initiated_at="2026-12-22T00:00:00Z", note="n"))
+            says("of its own", (after(f.dir, other)[0] == 0) and not f.write(other, 2, (2,), workflow_id=7) and "post_ciso" in f.said)
+        case(f"{one} without an id", no_id)
+
+        def shed(f, says):
+            f.write(one, 1)
+            f.write(one, 2, (1,))
+            for what, more in (("another id", {"workflow_id": "new"}), ("no id", {"workflow_id": None})):
+                says(f"{what} and a lower tier in one write shed no gate", not f.write(one, 3, tier="MINOR", **more) and "tier downgraded" in f.said)
+                says(f"{what} and another domain neither", not f.write(one, 3, (1,), domain="soc", **more) and "domain changed" in f.said)
+        case(f"{one} changes its id", shed)
+
+        def new_folder(f, says):
+            f.write(one, 2)
+            says("a folder without a record starts cold, as before", "COLD START" in f.said and not f.write(one, 3, (1,)))
+        if not peer:
+            case(f"{one} in a new folder", new_folder)
 
         # with one state file at a time nothing is new: these were blocked before and stay so
         def rename_alone(f, says):
@@ -368,13 +529,9 @@ def test_left_behind():
     """A mark or a phase 6 that an earlier run left: a new run starts, and a block says what to do."""
     with tempfile.TemporaryDirectory() as t:
         f = Folder(t)
-        put(f.dir, ".conductor-cache/two_runs", "")
-        check("left behind: a new run starts in phase 0 and 1", f.write(A, 0) and f.write(A, 1), f.said)
-        check("left behind: and the mark is gone", not f.marker)
-        put(f.dir, ".conductor-cache/two_runs", "")
-        put(f.dir, A, run("a", 3, (1, 2), current_phase="building"))
-        subprocess.run(["bash", str(HOOK)], input=event(f.dir / A), env=f.vars, capture_output=True, text=True, cwd=f.dir)
-        check("left behind: a phase without a number settles nothing", f.marker)
+        put(f.dir, ".conductor-cache/conductor_last_phase", "7 STANDARD dev 5 -\n")
+        check("left behind: a new run starts in phase 0, and that is no step back", f.write(A, 0) and "ROLLBACK" not in f.said, f.said)
+        check("left behind: and goes on to phase 1", f.write(A, 1), f.said)
     with tempfile.TemporaryDirectory() as t:
         f = Folder(t)
         put(f.dir, ".conductor-cache/conductor_last_phase", "5 STANDARD dev 4 -\n")
@@ -385,13 +542,13 @@ def test_left_behind():
     with tempfile.TemporaryDirectory() as t:
         p = base.project(t, st=run("one", 3), design=False)
         put(p, ".conductor-cache/conductor_last_phase", "3 STANDARD dev 2 -\n")
-        put(p, ".conductor-cache/two_runs", "")
         base.record(p)
-        check("left behind: with the mark the record is no sign of a run older than the design gate",
-              base.OLDER not in base.gate(p, "post_implementation")[1])
-        (p / ".conductor/runs/design-status.json").unlink(missing_ok=True)
-        (p / ".conductor-cache/two_runs").unlink()
-        check("left behind: without it it is", base.OLDER in base.gate(p, "post_implementation")[1])
+        check("left behind: a record without a run is a sign of a run older than the design gate", base.OLDER in base.gate(p, "post_implementation")[1])
+        for whose, name in (("another run's", "two"), ("its own", "one")):
+            (p / ".conductor/runs/design-status.json").unlink(missing_ok=True)
+            put(p, ".conductor-cache/conductor_last_phase", f"3 STANDARD dev 2 - {token(name)}\n")
+            check(f"left behind: {whose} record is {'no' if name == 'two' else 'a'} sign",
+                  (base.OLDER in base.gate(p, "post_implementation")[1]) == (name == "one"))
 
 
 def test_not_checked():
@@ -436,6 +593,16 @@ def test_not_checked():
 if __name__ == "__main__":
     for key in ("CONDUCTOR_UNATTENDED", "SESSION_DIR", "CLAUDE_PROJECT_DIR"):
         os.environ.pop(key, None)
+    groups = {"test_table": test_table}  # each puts its cases into JOBS
+    for test in (test_early_exits, test_words, test_before_the_write, test_left_behind, test_not_checked):
+        groups[test.__name__] = lambda test=test: later(test)
+    for side in (None, "first", "second"):
+        groups[f"orders-{side}"] = lambda side=side: orders(side)
+    beside = ["orders-first", "orders-second"]
+    parts = {"beside": beside, "alone": [name for name in groups if name not in beside]}
+    wanted = [name for arg in sys.argv[1:] for name in parts.get(arg, [arg])] or list(groups)
+    if set(wanted) - set(groups):
+        sys.exit(f"no such part: {sorted(set(wanted) - set(groups))}; there are {', '.join([*parts, *groups])}")
     with tempfile.TemporaryDirectory() as tmp:
         if os.environ.get("PEER_HOOK"):
             PEER = Path(os.environ["PEER_HOOK"])
@@ -444,14 +611,15 @@ if __name__ == "__main__":
             shutil.copytree(HOOK.parent, older)
             shutil.copytree(ROOT / "schemas", Path(tmp) / "schemas")
             PEER = older / HOOK.name
-            PEER.write_text(HOOK.read_text().replace('_one_run "$FILE_PATH"', ":").replace("/two_runs", "/unknown"))
-        wanted = sys.argv[1:]
-        for test in (test_table, test_early_exits, test_words, test_before_the_write, test_left_behind, test_not_checked):
-            if not wanted or test.__name__ in wanted:
-                test() if test is test_table else later(test)
-        for side in (None, "first", "second"):
-            if not wanted or f"orders-{side}" in wanted:
-                orders(side)
+            text = HOOK.read_text()
+            for new, old in (('_one_run "$FILE_PATH"', ":"), ("if _others_record; then", "if false; then"), ("_pp _w _r <<<", "_pp _w <<<"),
+                             ('RUN="$(_run_token "$STATE_FILE")"', 'RUN=""')):
+                if text.count(new) != 1:
+                    sys.exit(f"the stand-in for an older copy cannot be made: {new!r}")
+                text = text.replace(new, old)
+            PEER.write_text(text)
+        for name in wanted:
+            groups[name]()
         with ThreadPoolExecutor(int(os.environ.get("TEST_WORKERS") or min(4, os.cpu_count() or 1))) as pool:
             for (work, args), done in [(job, pool.submit(job[0], *job[1])) for job in JOBS]:
                 if done.exception():
