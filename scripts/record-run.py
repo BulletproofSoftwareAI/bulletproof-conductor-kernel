@@ -61,6 +61,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -74,6 +75,7 @@ RUN_FORMAT = "bulletproof.recorded-run.v1"
 CHECKS_FORMAT = "bulletproof.checks.v1"
 KERNEL_ROOT = Path(__file__).resolve().parent.parent
 GATES_FILE = KERNEL_ROOT / "gates.yaml"
+SELF = f"python3 {shlex.quote(str(KERNEL_ROOT / 'scripts' / 'record-run.py'))}"  # a refusal names a command that runs
 STATE_FILES = ("conductor-state.json", "workflow-state.json")
 # The build's own bookkeeping changes during a build without changing the code a check ran on.
 FINGERPRINT_EXCLUDE = (".conductor/runs/", ".conductor/change-log.jsonl", ".conductor/change-log-archive/",
@@ -619,7 +621,7 @@ def _load_record(project: Path, name: str, key: str) -> dict[str, Any]:
     value = data.get(key) if isinstance(data, dict) else None
     if key == "rules" and value and data.get("code_changed_during_run") is not False and name == "design-green.json":
         raise RunError("the design's tests changed the project while they ran; gitignore what they write, then run "
-                       "`scripts/record-run.py design --green`")
+                       f"`{SELF} design --green`")
     if not isinstance(value, dict) or not all(isinstance(v, dict) for v in value.values()):
         raise RunError(f"{name} is not a record this script wrote")
     return value
@@ -719,7 +721,7 @@ def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None) -> bool:
 def judge_start(project: Path, fresh: bool) -> list[str]:
     """Why Phase 3 code may not start: every rule needs its run before the code. With `fresh`, of the test as it is."""
     design = load_design(project)
-    how = "then run `scripts/record-run.py design --red`"
+    how = f"then run `{SELF} design --red`"
     if design is None:
         return [f"there is no {DESIGN_FILE}: write the security, privacy and acceptance rules with one test each "
                 f"(for a run already being built, those of the remaining work), {how}"]
@@ -757,7 +759,7 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
     if gone:
         reasons.append(f"{', '.join(gone)} had a recorded run before the code but left {DESIGN_FILE}: put it back")
     green = _load_record(project, "design-green.json", "rules")
-    again = "run `scripts/record-run.py design --green`"
+    again = f"run `{SELF} design --green`"
     failed = [rid for rid in rules if green.get(rid, {}).get("result") != "passed"]
     if failed:
         reasons.append(f"no recorded passing run for {', '.join(failed)}: fix the code, then {again}")
@@ -807,10 +809,6 @@ def _read_state(path: Path) -> dict[str, Any]:
     return state
 
 
-def design_in_use(project: Path) -> bool:
-    return any(os.path.lexists(project / p) for p in (DESIGN_FILE, ".conductor/runs/design-red.json"))
-
-
 def design_scope(project: Path, state_name: str, disk: dict[str, Any], tier: str,
                  state: dict[str, Any] | None = None, landed: bool = False) -> tuple[str, bool]:
     """The one place that says whether the design gate judges a run: ("judge" | "older" | "off", first time seen).
@@ -841,7 +839,7 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], tier: str
         last = _phase({"current_phase": {"number": cache.read_text(encoding="utf-8").split()[0]}})
     except (OSError, ValueError, IndexError):
         last = None
-    older = bool(ident) and not landed and (_phase(disk) or 0) >= 3 and (last or 0) >= 3
+    older = bool(ident) and not landed and min(_phase(disk) or 0, last or 0) >= 3
     if ident and (older or landed):
         seen[state_name] = {"workflow": ident, "status": "older" if older else "applies", "at": _now()}
         try:
@@ -905,13 +903,13 @@ def judge_dispatch(cwd: Path, prompt: str) -> tuple[list[str], str]:
     plans = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN[\"'*`]*:(.*)$", prompt)]
     if not plans:
         reasons.append("the prompt names no accepted plan: have the builder write one (`MODE: plan-only`), read it, "
-                       "run `scripts/record-run.py accept-plan --plan <file>` and put `PLAN: <file>` in the prompt")
+                       f"run `{SELF} accept-plan --plan <file>` and put `PLAN: <file>` in the prompt")
     accepted = _load_record(project, "design-plans.json", "plans")
     for plan in plans:
         full = project / plan
         if not full.is_file() or accepted.get(plan, {}).get("sha256") != _sha(full):
             reasons.append(f"the plan {plan} is not accepted as it is now: read it, then run "
-                           f"`scripts/record-run.py accept-plan --plan {plan}`")
+                           f"`{SELF} accept-plan --plan {plan}`")
     return reasons, ""
 
 
@@ -1027,8 +1025,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
         ok, reasons, backing = judge_gate(project, args.gate, gates, now)
         state_path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
         state = _read_state(state_path) if state_path else None
-        scope = design_scope(project, state_path.name, state, _tier_of(state))[0] if state is not None else \
-            "judge" if design_in_use(project) else "off"
+        if state is not None:
+            scope = design_scope(project, state_path.name, state, _tier_of(state))[0]
+        else:  # no workflow: judged when the project has a design
+            files = (DESIGN_FILE, ".conductor/runs/design-red.json")
+            scope = "judge" if any(os.path.lexists(project / f) for f in files) else "off"
         if scope == "judge":
             design_reasons, design_backing = judge_design(project, state or {}, now)
             reasons, backing = reasons + design_reasons, backing + design_backing
@@ -1281,11 +1282,12 @@ def _hook(args: argparse.Namespace) -> int:
     key = state_name + (f"#{ident}" if ident else "")
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
-    # a write cannot relax the tier this hook already saw for the workflow
+    before = before if isinstance(before, dict) and _identity(before) == ident else {}
+    # a write cannot relax the tier this hook already saw for the workflow, nor the one on disk
     tier = _tier_of(state)
     pin_key = f"_tier:{state_name}"  # per state file: a write that renames the workflow keeps the pin
-    if tier in ADVISORY_TIERS and seen.get(pin_key) in BLOCKING_TIERS:
-        tier = seen[pin_key]
+    if tier in ADVISORY_TIERS:
+        tier = next((t for t in (seen.get(pin_key), before and _tier_of(before)) if t in BLOCKING_TIERS), tier)
     advisory = tier in ADVISORY_TIERS
     pin_changed = not pre and seen.get(pin_key) != tier  # only a write that landed pins the tier
     if not pre:
@@ -1293,9 +1295,7 @@ def _hook(args: argparse.Namespace) -> int:
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
-    before = before if isinstance(before, dict) and _identity(before) == ident else {}
-    scope, first = design_scope(project, state_name, before if pre else state,
-                                _tier_of(before) if advisory and before else tier, state, landed=not pre)
+    scope, first = design_scope(project, state_name, before if pre else state, tier, state, landed=not pre)
     if first:
         notes.append(OLDER_RUN)
     if scope == "judge" and pre and (_phase(state) or 0) >= 3 and (_phase(before) or 0) < 3:
@@ -1325,22 +1325,17 @@ def _hook(args: argparse.Namespace) -> int:
                 design_reasons = judge_design(project, state, now)[0]
             except RunError as exc:
                 design_reasons = [str(exc)]
-        if design_reasons and (checks is None or checks_error):
-            refusals.append(f"{gate} is set to {status}, but {'; '.join(design_reasons)}")
-        if checks is None:
+        reasons = [checks_error] if checks_error else []
+        if checks is None:  # nothing is stored as seen then: the note repeats until the project declares checks
             notes.append(f"{gate} is {status} but the project declares no checks ({gates['checks_file']}), so no "
                          f"recorded run backs it (W4-9; docs/RECORDED-RUNS.md)")
-            continue  # not stored as seen: the note repeats until the project declares checks
-        if checks_error:
-            refusals.append(f"{gate} is set to {status}, but {checks_error}")
-            continue
-        try:
-            ok, reasons, _ = judge_gate(project, gate, gates, now)
-        except RunError as exc:
-            ok, reasons = False, [str(exc)]
-        reasons = reasons + (design_reasons or [])
-        ok = not reasons
-        if ok:
+        elif not checks_error:
+            try:
+                reasons = judge_gate(project, gate, gates, now)[1]
+            except RunError as exc:
+                reasons = [str(exc)]
+        reasons += design_reasons or []
+        if not reasons:
             new_seen[gate] = status
         else:
             new_seen.pop(gate, None)  # judged again on every later write, whatever it was before
@@ -1362,7 +1357,7 @@ def _hook(args: argparse.Namespace) -> int:
                 pass
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "
-                  "declared checks. " + " | ".join(refusals) + ". Run `scripts/record-run.py record` in the "
+                  "declared checks. " + " | ".join(refusals) + f". Run `{SELF} record` in the "
                   "project and fix what fails, or set the gate back.")
         if advisory:
             return note(reason.replace("REFUSED", "NOT BACKED (advisory tier)", 1))

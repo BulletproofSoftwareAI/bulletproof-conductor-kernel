@@ -136,13 +136,13 @@ Record the result in `state.spec_alignment`:
 
 ### 2.3 Builder Readback (MANDATORY — Before Implementation Starts)
 
-The implementer plans in a dispatch of its own, and you accept that plan before any code is written. One plan may cover several specs.
+The implementer plans in a dispatch of its own, and you accept the plan before any code is written. One plan may cover several specs.
 
-1. **Plan.** Dispatch the implementer with the line `MODE: plan-only`. It writes `docs/plans/<name>.md` with the headings Understanding, Files, Approach, Assumptions and Questions (`none` when there are none), and no code.
-2. **Read it.** Questions → escalate to the operator (unattended: ask point `readback-questions`). Assumptions → flag for operator review. A contradiction of the architecture → send it back with corrections.
-3. **Accept it** with `record-run.py accept-plan --plan <file>`, then dispatch the implementer with the lines `MODE: implement-only` and `PLAN: <file>`. A dispatch that fixes findings names the same plan: no new readback.
+1. Dispatch it with the line `MODE: plan-only`. It writes `docs/plans/<name>.md` with the headings Understanding, Files, Approach, Assumptions and Questions, and no code.
+2. Read the plan. If it lists assumptions → flag them for operator review. If the implementer lists questions → escalate to operator. If it contradicts the architecture → send it back with corrections.
+3. Run `record-run.py accept-plan --plan <file>` and dispatch it with the lines `MODE: implement-only` and `PLAN: <file>`. A dispatch that fixes findings names the same plan.
 
-On blocking tiers the hook refuses an implementer without an accepted, unchanged plan (`docs/DESIGN-GATE.md`). Record `state.builder_readback` {`understanding_summary`, `files_planned[]`, `assumptions[]`, `questions[]`, `verdict`: `PROCEED|ESCALATE|CORRECT`, `checked_at`}.
+On blocking tiers a hook refuses an implementer without an accepted, unchanged plan. Record `state.builder_readback` {`understanding_summary`, `files_planned[]`, `assumptions[]`, `questions[]`, `verdict`: `PROCEED|ESCALATE|CORRECT`, `checked_at`}.
 
 ### 2.4 Gemini Validation Protocol (MANDATORY — Every Producing Agent Run)
 
@@ -276,13 +276,13 @@ Scope freezes at the Phase-1 exit, after the spike. Record `scope_freeze` {`stat
 
 ### 2.9 Interface-Level Architecture and Tests as Plan (P7)
 
-The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. Its "Security and failure modes" section names, for each new field or input, its writer, reader, type, behaviour when absent or malformed, the trust boundaries it crosses, and whether it is personal data (then also why it is kept, how long, and who sees it).
+The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. Its "Security and failure modes" section names, for each new field or input, its writer, reader, type, behaviour when absent or malformed, the trust boundaries it crosses, and whether it is personal data.
 
-**One design step for security, privacy and acceptance.** The threats of the security review, the privacy points and the acceptance criteria become rules in `.conductor/design.json`, one test each (format: `docs/DESIGN-GATE.md`); there is no separate threat register or test-plan document. The tests are written first (tests-as-plan): by QA before implementation where the domain's ladder gives it that step, whose tests the implementer then completes, or by the implementer. They include a negative, fail-closed test for every security rule. On blocking tiers the hook refuses Phase 3 until `record-run.py design --red` has recorded them failing, and `post_implementation` and `pre_release` until `design --green` and `record` have recorded them, and the project's checks, passing on the code as it is.
+**One design step.** Threats, privacy points and acceptance criteria are rules in `.conductor/design.json`, one test each (steps and format: the kernel's `docs/DESIGN-GATE.md`), instead of a threat register and a test-plan document. The tests are written first (tests-as-plan), by QA where the domain's ladder says so, else by the implementer, with a negative, fail-closed test for every security rule. On blocking tiers a hook refuses Phase 3 until `record-run.py design --red` recorded them failing, and `post_implementation` and `pre_release` until `design --green` and `record` passed on the code as it is.
 
-**A finding closes with a test.** Every closed review finding is named in the `findings` of a rule whose test failed before the fix; MEDIUM and lower may be dropped with a reason. The implementer that fixes a finding adds the rule and its `--red` run first.
+**A finding closes with a test.** A closed review finding is named in the `findings` of a rule whose test failed before the fix: the implementer adds both first. MEDIUM and lower may be dropped with a reason.
 
-The QA review reads the test code and checks each negative test fails when its rule is removed. QA removes rules only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
+The QA review reads the test code and checks each negative test fails when its rule is removed, only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
 
 ### 2.10 Waiting for Agents (No Polling)
 
