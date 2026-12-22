@@ -370,6 +370,29 @@ if survived:
 check(len(hits) == 1 and hits[0].get("interrupted_by_signal") == signal.SIGTERM,
       "SIGTERM right after the validator's start still records the cap hit", json.dumps(hits))
 
+# 2c4. A signal after the validator's end, before the cap hit is written: sent when the runner takes the
+# state's lock.
+late = """
+import fcntl, os, runpy, signal, sys
+real = fcntl.flock
+def held(*args):
+    fcntl.flock = real
+    os.kill(os.getpid(), signal.SIGTERM)
+    return real(*args)
+fcntl.flock = held
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+for how, cmd in (("runner_budget", ["sleep", "300"]), ("validator_report", [selfrep])):
+    d, state = project()
+    p = subprocess.run([sys.executable, "-c", late, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g",
+                        "--label", "agy", "--budget", "1", "--", *cmd],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=clean_env())
+    hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+    check(p.returncode == 124 and [h.get("detected_by") for h in hits] == [how],
+          f"SIGTERM before the cap hit is written does not lose it ({how})",
+          f"rc={p.returncode} hits={json.dumps(hits)} err={p.stderr.decode()[-300:]!r}")
+
 # 2d. A normal answer passes through untouched and records nothing.
 d, state = project()
 rc, out, _ = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--",

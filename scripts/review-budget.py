@@ -287,18 +287,6 @@ class UsageError(Exception):
     pass
 
 
-class Interrupted(Exception):
-    """The runner itself was told to stop (SIGTERM, SIGINT or SIGHUP) while a validation ran."""
-
-    def __init__(self, signum):
-        super().__init__(signum)
-        self.signum = signum
-
-
-def _raise_interrupted(signum, _frame):
-    raise Interrupted(signum)
-
-
 def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1831,39 +1819,26 @@ def run_with_budget(cmd, budget, env):
     env = dict(env, **{RUN_ID_VAR: marker})
     with tempfile.TemporaryDirectory(prefix="review-budget-run.") as work:
         out_p, err_p = os.path.join(work, "stdout"), os.path.join(work, "stderr")
-        timed_out = False
-        interrupted_by = None
-        # Caught before the validator starts. Until it can be stopped a signal is only noted.
-        watched = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-        early = []
-        previous = {s: signal.signal(s, lambda signum, _frame: early.append(signum)) for s in watched}
-        try:
-            with open(out_p, "wb") as out, open(err_p, "wb") as err:
-                start = time.monotonic()
-                try:
-                    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True, env=env)
-                except OSError as e:
-                    raise UsageError(f"cannot start validator {cmd[0]!r}: {e}")
+        # Noted from before the validator starts until this process ends, so that no signal can leave the
+        # validator running or lose the cap hit.
+        caught = []
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, lambda signum, _frame: caught.append(signum))
+        with open(out_p, "wb") as out, open(err_p, "wb") as err:
+            start = time.monotonic()
             try:
-                for s in watched:
-                    signal.signal(s, _raise_interrupted)
-                if early:
-                    raise Interrupted(early[0])
-                rc = proc.wait(timeout=budget)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-            except Interrupted as e:
-                timed_out, interrupted_by = True, e.signum
-            if timed_out:
-                # A second signal during the cleanup must not leave the group running.
-                for s in watched:
-                    signal.signal(s, signal.SIG_IGN)
-                _stop_group(proc, marker)
-                rc = 124
-        finally:
-            for s, h in previous.items():
-                signal.signal(s, h)
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        start_new_session=True, env=env)
+            except OSError as e:
+                raise UsageError(f"cannot start validator {cmd[0]!r}: {e}")
+        while proc.poll() is None and not caught and time.monotonic() - start < budget:
+            time.sleep(0.05)
+        rc = proc.poll()
+        timed_out = rc is None
+        interrupted_by = caught[0] if timed_out and caught else None
+        if timed_out:
+            _stop_group(proc, marker)
+            rc = 124
         elapsed = time.monotonic() - start
         # A process the validator left behind (in its group, or carrying its run marker after a
         # setsid) must not outlive it.
