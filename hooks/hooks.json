@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\" --answer",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\" --answer; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
             "timeout": 30
           }
         ]
@@ -70,7 +70,7 @@
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\" --dispatch",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\" --dispatch; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
             "timeout": 30
           }
         ]
