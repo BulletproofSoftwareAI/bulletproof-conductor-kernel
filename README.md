@@ -162,6 +162,13 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.2.17** — the release after v0.2.16. Fewer tokens per run:
+
+- In headless runs (`claude -p`, the Agent SDK), agents now run in the foreground, so the orchestrator no longer spends turns polling. This does not change interactive sessions.
+- What helps there is the context cap: every agent compacts at about 150,000 tokens, and you cap your own session by starting it with `claude --autocompact 150k`.
+
+No check was removed. See `CHANGELOG.md` and `docs/EFFICIENCY.md`.
+
 **v0.2.16** — the release after v0.2.15. It ports the efficiency proposals and adds recorded runs for code gates:
 
 - A review loop over its cap escalates. `review-budget.py answer` records an attended operator's answer, and an unattended run asks nobody.
