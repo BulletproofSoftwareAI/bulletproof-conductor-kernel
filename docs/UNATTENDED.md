@@ -75,10 +75,11 @@ An open CRITICAL, or a severity the operator put under `stop_severities`, stops 
 
 `review-budget.py must-fix --state <state file>` lists the open findings by full name, `<phase>:<gate>:<id>`. Give the list to the builder and to the reviewers of later gates before the code, such as spec alignment: they judge everything else and report a stored finding under its full name. Such a report is set aside (`STORED:`), so it cannot end the run at that exit; at another severity, or under a name that is not stored, it counts.
 
-**Where it is stored.** In `review_budget.open_items` (`must_fix`, status `blocks_run`) and in `.conductor/runs/must-fix.json`, which the kernel's hook lets no Write or Edit change. Before every decision the script compares the two. If they differ, or the file is missing, it refuses and repairs nothing. Closed findings stay in the file with the review that closed them. A later run in the same folder goes on and is told what an earlier run left open.
+**Where it is stored.** In `review_budget.open_items` (`must_fix`, status `blocks_run`) and in `.conductor/runs/must-fix.json`, which the kernel's hook lets no Write or Edit change. Before every decision the script compares the two. If they differ, or the file is missing, it refuses and repairs nothing. Closed findings stay in the file with the review that closed them. A finding that an earlier run left open keeps the release of every later run in the same folder refused, whatever the state says about the run. The later run goes on and is told so from its first review; `must-fix` lists it as `<run>:<phase>:<gate>:<id>`. Only a review closes it: a round of the same phase and gate that lists this whole name under `resolved`.
 
 **What this does not close.**
 
 - A shell command that changes both places still can drop or close a finding (REQ-E-13, `docs/RECORDED-RUNS.md`). If both the file and the mark in the state are removed, nothing is left to compare.
 - Whether a review really confirmed the fix, and whether a reviewer named the right stored finding: the script reads what the orchestrator writes into the findings file.
+- For a finding of an earlier run, the design gate does not ask for a rule with a failing test: its record is not in the new run's state.
 - A crash between writing the file and writing the state leaves the two different, and the run is refused until a person decides.

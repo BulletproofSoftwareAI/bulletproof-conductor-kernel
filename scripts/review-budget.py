@@ -758,12 +758,19 @@ def load_must_fix(state_path, state):
     return doc
 
 
+def earlier_must_fix(state, doc):
+    """Open findings other runs left in this folder, by the name that closes them: <run>:<phase>:<gate>:<id>."""
+    names = _workflows(state)
+    return {f"{e['workflow']}:{full_name(e)}": e for e in doc["findings"]
+            if e.get("closing_review") is None and e["workflow"] not in names}
+
+
 def note_earlier_runs(state, doc):
-    left = sorted({f"{full_name(e)} (run {e['workflow'] or 'without an id'})" for e in doc["findings"]
-                   if e.get("closing_review") is None and e["workflow"] not in _workflows(state)})
+    left = earlier_must_fix(state, doc)
     if left:
         print(_one_line(f"review-budget: NOTE: must-fix.json holds open finding(s) of an earlier run in this folder: "
-                        f"{', '.join(left)}. This run goes on; a release needs a person to settle them."), file=sys.stderr)
+                        f"{', '.join(sorted(left))}. This run goes on; its release is refused until a review of the same "
+                        f"phase and gate lists each of these names under \"resolved\"."), file=sys.stderr)
 
 
 def write_must_fix(state_path, doc):
@@ -1296,6 +1303,10 @@ def cmd_round(a):
         backlogged = add_to_backlog(rb, a, round_no, to_backlog)
         resolved_keys = {k for k, _ in resolved}
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
+        for name, entry in earlier_must_fix(state, fixes).items():
+            if entry["gate"] == key and _id_digest(name) in resolved_keys:
+                entry["closing_review"] = {"round": round_no, "reviewer": a.reviewer, "at": now(),
+                                           "workflow": _workflows(state)[0]}
         for i in open_must_fix(rb):
             if (i.get("phase"), i.get("gate")) == (a.phase, a.gate) and _key_of(i) in resolved_keys:
                 i["status"], i["resolved_round"] = "resolved", round_no
@@ -2009,19 +2020,21 @@ def cmd_report(a):
                           "escalations": escalations, "authorizations": auths,
                           "backlog": rb.get("backlog") or []}, indent=2))
         return 0
+    earlier = {}
     try:
-        load_must_fix(a.state, state)
+        earlier = earlier_must_fix(state, load_must_fix(a.state, state))
     except UsageError as e:
         print(f"**NOT RELEASED: the record of must-fix findings is damaged.** {_one_line(e)}\n")
-    fixes = open_must_fix(rb)
+    fixes = [(full_name(i), i) for i in open_must_fix(rb)] + sorted(earlier.items())
     if fixes:
         phase = state.get("current_phase")
         phase = phase.get("number") if isinstance(phase, dict) else phase
-        print(f"**NOT RELEASED: {len(fixes)} {'/'.join(sorted({str(i.get('severity')) for i in fixes}))} security finding(s) "
+        print(f"**NOT RELEASED: {len(fixes)} {'/'.join(sorted({str(i.get('severity')) for _, i in fixes}))} security finding(s) "
               f"open.** The run got to phase {_one_line(phase)}; what it built is in this project folder. A review of the "
               f"finding's own gate must close it first.\n")
-        for i in fixes:
-            print(_one_line(f"- {full_name(i)} ({i.get('severity')}): {i.get('title') or '-'}"))
+        for name, i in fixes:
+            print(_one_line(f"- {name} ({i.get('severity')}): {i.get('title') or '-'}"
+                            + (" (left open by an earlier run)" if name in earlier else "")))
         print()
     print("## Open items carried forward by the review budget\n")
     if stopped:
@@ -2072,11 +2085,12 @@ def cmd_report(a):
 def cmd_must_fix(a):
     state = load_state(a.state)
     check_budget_block(state, a.state)
-    note_earlier_runs(state, load_must_fix(a.state, state))
-    fixes = open_must_fix(state.get("review_budget") or {})
+    earlier = earlier_must_fix(state, load_must_fix(a.state, state))
+    fixes = [(full_name(i), i) for i in open_must_fix(state.get("review_budget") or {})] + sorted(earlier.items())
     print(f"MUST-FIX: {len(fixes) or 'none'}")
-    for i in fixes:
-        print(_one_line(f"- {full_name(i)} ({i.get('severity')}): {i.get('title') or '-'}"))
+    for name, i in fixes:
+        print(_one_line(f"- {name} ({i.get('severity')}): {i.get('title') or '-'}"
+                        + (" (left open by an earlier run)" if name in earlier else "")))
     return 0
 
 

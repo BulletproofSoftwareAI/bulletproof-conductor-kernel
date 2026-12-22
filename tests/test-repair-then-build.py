@@ -253,6 +253,22 @@ check(run.round([QA1]) == 20 and not os.listdir(target), "nothing is written thr
 run = Run().stored()
 later = Run(workflow="wf-2", folder=run.dir)
 check(later.round([]) == 0 and "wf-1" in later.err, "a later run goes on and is told of the earlier run's finding", later.said)
+check(later.call("must-fix") == 0 and "- wf-1:2:qa_tests:QA-1 (HIGH)" in later.out, "its list names that finding from the start", later.said)
+later.call("report")
+check(later.out.startswith("**NOT RELEASED: 1 HIGH") and "earlier run" in later.out, "and so does its report", later.said)
+entry = lambda n=0: later.read(later.file)["findings"][n]["closing_review"]
+for names, gate, what in ((["QA-1"], "qa_tests", "its short id"), (["2:qa_tests:QA-1"], "qa_tests", "its name without the run"),
+                          (["wf-1:2:qa_tests:QA-1"], "post_architect", "a review of another gate")):
+    later.round([], names, gate=gate)
+    check(entry() is None, f"{what} does not close it", later.said)
+later.round([], ["wf-1:2:qa_tests:QA-1"])
+check((entry() or {}).get("workflow") == "wf-2", "a review of the same gate that names it in full does, and the file says which run", later.said)
+check(later.round([], gate="post_architect") == 0 and "wf-1" not in later.err, "then nothing is left of it", later.said)
+run = Run().stored()
+run.edit(lambda s: (s.update(workflow_id="wf-9"), s.pop("review_budget")))
+check(run.call("must-fix") == 0 and "wf-1:2:qa_tests:QA-1" in run.out, "a state given another run id does not lose the finding", run.said)
+run = Run().stored()
+later = Run(workflow="wf-2", folder=run.dir)
 later.stored()
 check([f["workflow"] for f in later.read(later.file)["findings"]] == ["wf-1", "wf-2"], "both runs' findings are kept", later.said)
 
