@@ -98,9 +98,12 @@ Subcommands
           tier at all as a lower tier.
           That report is believed only together with a non-zero exit: a validator that exits 0
           gave a verdict, whatever its output says. If the runner itself gets SIGTERM, SIGINT or
-          SIGHUP, it kills the validator's group, records the cap hit and exits 124 as well. Keep
-          the budget below any limit the caller puts on the runner (Claude Code's Bash tool stops
-          a foreground command after at most 600 s; the 300 s default fits inside it).
+          SIGHUP, it kills the validator's group, records the cap hit and exits 124 as well. The
+          output follows only after the cap hit is recorded, and a caller that stops reading it
+          cannot hold the runner: it ends after 60 s, or 10 s if a stop signal came before the hit
+          was recorded (exit by SIGALRM). Keep the budget below any limit the caller puts on the
+          runner (Claude Code's Bash tool stops a foreground command after at most 600 s; the
+          300 s default fits inside it).
 
   answer  Record the operator's answer to one pending escalation, exactly once (P1).
             review-budget.py answer --state conductor-state.json --escalation ESC-3 \\
@@ -277,6 +280,20 @@ class UsageError(Exception):
 
 
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+NOTED = []  # stop signals `run` has caught and not acted on yet
+READ_SECONDS = {"stopped": 10, "hit": 60}  # how long a caller has to read the result of `run`
+
+
+def stop_signals_act(seconds=None):
+    """From here on a stop signal ends this process at once. One that was only noted so far ends it once the caller has
+    had some seconds to read the result. With `seconds`, a caller that stops reading cannot hold it for longer."""
+    for s in STOP_SIGNALS:
+        signal.signal(s, signal.SIG_DFL)
+    if NOTED:  # looked at after the handlers are gone: nothing is noted any more
+        seconds = READ_SECONDS["stopped"]
+    if seconds is not None:
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
 
 
 def now():
@@ -703,7 +720,7 @@ def save_state(state_path, state):
         raise
 
 
-def run_emitter(state_path):
+def run_emitter(state_path, say=lambda text: sys.stderr.write(text)):
     """Hand the new cap hits to the audit emitter now: a write from this script is not an
     Edit/Write tool call, so the PostToolUse hook does not see it. Fail-open, like the emitter."""
     if not os.path.isfile(EMITTER):
@@ -712,9 +729,9 @@ def run_emitter(state_path):
         r = subprocess.run([sys.executable, EMITTER, state_path], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         if r.stderr:
-            sys.stderr.write(r.stderr.decode("utf-8", "replace"))
+            say(r.stderr.decode("utf-8", "replace"))
     except (OSError, subprocess.SubprocessError) as e:
-        print(f"review-budget: audit emitter not run: {e}", file=sys.stderr)
+        say(f"review-budget: audit emitter not run: {e}\n")
 
 
 def budget_block(state, cfg):
@@ -1604,7 +1621,7 @@ def run_with_budget(cmd, budget, env):
         out_p, err_p = os.path.join(work, "stdout"), os.path.join(work, "stderr")
         # Only noted, from before the validator starts until its result is recorded (cmd_run), so that no
         # signal can leave the validator running or lose the cap hit.
-        caught = []
+        caught = NOTED
         for s in STOP_SIGNALS:
             signal.signal(s, lambda signum, _frame: caught.append(signum))
         with open(out_p, "wb") as out, open(err_p, "wb") as err:
@@ -1657,9 +1674,8 @@ def cmd_run(a):
     # to turn that verdict into a timeout.
     self_reported = rc != 0 and bool(BUDGET_LINE_RE.search(stdout))
     hit = timed_out or self_reported
-    if not hit:  # nothing to record: a stop signal may end this process again
-        for s in STOP_SIGNALS:
-            signal.signal(s, signal.SIG_DFL)
+    if not hit:  # nothing to record
+        stop_signals_act()
 
     def pass_on():
         sys.stdout.write(stdout)
@@ -1713,6 +1729,7 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
         detected_by = "runner_budget" if timed_out else "validator_report"
     fd, lock_error = try_lock(a.state)
     state_error = None
+    notes = []
     try:
         try:
             state = load_state(a.state)
@@ -1754,17 +1771,18 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
                              "finding_ids": [item["id"]]}
         if state_error is None:
             state_error = try_save(a.state, state, lock_error)
+        stop_signals_act()  # the hit is recorded, or cannot be
         if state_error is None:
-            run_emitter(a.state)  # under the lock, as in cmd_round
+            run_emitter(a.state, notes.append)  # under the lock, as in cmd_round
     finally:
         if fd is not None:
             os.close(fd)
-    # The hit is recorded: only now the validator's output, which a caller may never read. A stop signal
-    # may end this process again.
-    for s in STOP_SIGNALS:
-        signal.signal(s, signal.SIG_DFL)
+    # The hit is recorded. Only now, without the lock, everything that a caller may never read.
+    stop_signals_act(READ_SECONDS["hit"])
     try:
         pass_on()
+        for text in notes:
+            sys.stderr.write(text)
     except OSError:  # nobody reads it any more
         pass
     if timed_out:

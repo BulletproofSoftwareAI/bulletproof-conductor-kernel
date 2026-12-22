@@ -28,6 +28,7 @@ Every case works on a temp copy of a state file; nothing outside temp dirs is wr
 Usage: python3 tests/test-review-budget.py      Exit 0 = all pass.
 """
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -427,6 +428,82 @@ except subprocess.TimeoutExpired:
     rc = "still running"
 p.stdout.close()
 check(len(hits) == 1 and rc == -signal.SIGTERM, "a reader that has stopped does not hold up the cap hit", f"rc={rc} hits={json.dumps(hits)}")
+
+# 2c5c. A stop signal that the runner only noted (while the validator ran, or just before its handlers go) still ends it
+# when the reader has stopped, and a caller that reads gets the whole result.
+noted = """
+import os, runpy, signal, sys
+real = signal.signal
+def held(s, h):
+    if h == signal.SIG_DFL and s == signal.SIGTERM and not done:
+        done.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return real(s, h)
+done = []
+signal.signal = held
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+for when, before, tail in (("while the validator runs", [], "sleep 300"), ("before its handlers go", ["-c", noted], "sleep 300"),
+                           ("after an answer", ["-c", noted], "exit 0")):
+    for reads in (False, True):
+        d, state = project()
+        p = subprocess.Popen([sys.executable, *before, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label",
+                              "agy", "--budget", "2", "--", "sh", "-c", f"head -c 1000000 /dev/zero; {tail}"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env())
+        if not before:
+            time.sleep(1)
+            p.send_signal(signal.SIGTERM)
+        try:
+            out = p.communicate(timeout=60)[0] if reads else b""
+            rc = p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            rc = p.wait() and "still running"
+        p.stdout.close()
+        hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+        hit = tail != "exit 0"
+        check(len(hits) == hit and (rc == (124 if hit else 0) and len(out) >= 1000000 if reads else rc == -signal.SIGALRM),
+              f"a stop signal noted {when}: {'a reader gets the result' if reads else 'a stopped reader does not hold the runner'}",
+              f"rc={rc} hits={len(hits)} out={len(out)}")
+
+# 2c5d. Without any signal: a reader that has stopped holds the runner for a limited time only, and never the state's lock.
+patched = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("review_budget", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.READ_SECONDS["hit"], m.EMITTER = 6, sys.argv[2]
+sys.argv = sys.argv[1:2] + sys.argv[3:]
+sys.exit(m.main())
+"""
+d, state = project()
+loud = os.path.join(d, "emitter.py")
+with open(loud, "w") as f:
+    f.write("import sys\nsys.stderr.write('note ' * 200000)\n")
+p = subprocess.Popen([sys.executable, "-c", patched, SCRIPT, loud, "run", "--state", state, "--phase", "2", "--gate", "g",
+                      "--label", "agy", "--budget", "1", "--", "sleep", "300"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=clean_env())
+p.stderr.read(1)  # the audit emitter's notes have begun, and nobody reads on
+locks = [os.path.join(top, n) for top, _, names in os.walk(d) for n in names if n == "review-budget.lock"]
+free = bool(locks)
+for name in locks:
+    with open(name) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            free = False
+running = p.poll() is None
+try:
+    rc = p.wait(timeout=60)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = p.wait() and "still running"
+p.stderr.close()
+hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+check(running and free and rc == -signal.SIGALRM and len(hits) == 1,
+      "a reader that has stopped holds the runner for a limited time, and not the state's lock",
+      f"running={running} locks={locks} free={free} rc={rc} hits={len(hits)}")
 
 # 2c6. After a verdict there is nothing to record: a stop signal ends the runner again.
 d, state = project()
