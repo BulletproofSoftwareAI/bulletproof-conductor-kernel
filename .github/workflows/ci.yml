@@ -92,10 +92,10 @@ jobs:
     if: ${{ !cancelled() }}  # required: it runs what checks docs/, also for documentation alone
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: The docs-only fast path skips jobs for documentation only
-        run: python3 tests/test-docs-only-rule.py
       - name: Install jq
         run: command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y jq; }
+      - name: The docs-only fast path skips jobs for documentation only
+        run: python3 tests/test-docs-only-rule.py
       - name: Install sqlite3 and python3-jsonschema when missing
         if: needs.changes.outputs.code != 'false'
         # test-stream-audit-fallback.sh needs the sqlite3 command; test-hook-injection.sh skips its
