@@ -62,13 +62,13 @@ to 16). Do not hardcode either value.
 Standard spawn. Include: spec file, BRD-tracker excerpt, interface summaries.
 
 ### L1 (<=30% remaining)
-Lean spawn. Include ONLY: spec file (essential sections), BRD requirement ID and acceptance criteria, minimal interface signatures.
+Lean spawn. Include: spec file (essential sections), BRD requirement ID and acceptance criteria, minimal interface signatures, and the paths of everything the task or review needs.
 
 ### L2 (<=15% remaining)
 Checkpoint-first spawn:
 1. Generate handoff document (see format below)
 2. Store checkpoint
-3. Spawn subagent with checkpoint summary + current spec only
+3. Spawn subagent with checkpoint summary + current spec, and the paths of everything the task or review needs
 4. Clear working state for current task
 
 ### L3/L4 (<=7% remaining)
@@ -125,8 +125,8 @@ At every phase boundary:
 - Maximum 3 specs per planning session
 - After 3 specs OR hitting APPROACHING → reset counter, generate checkpoint
 - Each TODO spec executed in isolated subagent with fresh context
-- INCLUDE: single spec, BRD excerpt, interface definitions, project conventions
-- EXCLUDE: other specs, full history, unrelated code, previous attempts
+- INCLUDE: single spec, BRD excerpt, interface definitions, project conventions, and the paths of everything the task or review needs (a handoff file, findings)
+- EXCLUDE: other specs, full history, unrelated code
 
 For handoff template, see `references/handoff-format.md`.
 For budget action matrix, see `references/budget-thresholds.md`.

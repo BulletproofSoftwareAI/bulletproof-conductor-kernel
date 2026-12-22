@@ -92,5 +92,12 @@ check("performance(sized)" not in texts and "short concurrency" not in texts and
 check("Every figure includes the full performance phase" in texts, "the savings are stated with the full performance phase")
 check("Agent SDK sessions that a person attends" in texts, "EFFICIENCY.md names attended SDK sessions, which the hook leaves alone")
 
+# Every place that limits what a dispatch passes on: L1, L2 and the fresh context list; the rows MONITOR, APPROACHING, CRITICAL.
+for path in ("SKILL.md", "references/budget-thresholds.md"):
+    with open(os.path.join(ROOT, "skills", "context-management", path), encoding="utf-8") as fh:
+        text = fh.read()
+    check(text.count("and the paths of everything the task or review needs") == 3 and not re.search(r"Include ONLY|(?:spec|summary) only|previous attempts", text),
+          f"at every context level a dispatch keeps the inputs of its task or review: {path}")
+
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)
