@@ -10,6 +10,7 @@ to pre_release through every kernel hook on a state write and counts the refusal
 Run: python3 tests/test-design-gate.py
 """
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -634,6 +636,494 @@ def test_scope_changes():
             check(f"scope: {tool} that creates the state in Phase 3 is judged", dec == "deny" and "PHASE 3" in why, why)
 
 
+def answer(p, question, options, words, multi=False):
+    return sh("bash", LAUNCHER, "--answer", stdin=json.dumps({"tool_name": "AskUserQuestion", "cwd": str(p),
+              "tool_input": {"questions": [{"question": question, "multiSelect": multi,
+                                            "options": [{"label": o} for o in options]}]},
+              "tool_response": {"answers": {question: words}}}))
+
+
+def test_deadline():
+    """A check that runs out of time refuses, also when valid records are there and the time ends inside git."""
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        design(p, "--green")
+        record(p)
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        shutil.copy(ROOT / "gates.yaml", k)
+        code = k / "scripts/record-run.py"
+        text = code.read_text()
+        start = "def code_fingerprint(project: Path) -> dict[str, Any]:\n"
+        assert text.count(start) == 1 and text.count("signal.alarm(25)") == 1
+        code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)").replace(
+            start, start + "    time.sleep(5)\n"))
+        for flag, st in (("--pre", state(3, vs=PASSED)), ("", state(3, vs=PASSED))):
+            if not flag:
+                put(p, "conductor-state.json", st)
+            began = time.monotonic()
+            _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", *([flag] if flag else []), stdin=json.dumps({
+                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                     "content": json.dumps(st)}}))
+            took = time.monotonic() - began
+            check(f"deadline: {flag or 'after the write'} refuses at the limit, not after it",
+                  ('"deny"' in out or '"block"' in out) and "longer than" in out and took < 4.5, f"{took:.1f} s {out}")
+
+
+def test_unread_edit():
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2), design=False, checks=False)
+        for old, new in {"\u201cnumber\u201d: 2": '"number": 3', "not there": "x"}.items():
+            dec, why, _, _ = launch({"tool_name": "Edit", "tool_input": {
+                "file_path": str(p / "conductor-state.json"), "old_string": old, "new_string": new}}, "--pre")
+            check(f"edit: one whose result is not known is refused on a judged run ({old!r})",
+                  dec == "deny" and "Write" in why, why)
+        put(p, "conductor-state.json", state(2, "MINOR"))
+        dec, _, _, _ = launch({"tool_name": "Edit", "tool_input": {
+            "file_path": str(p / "conductor-state.json"), "old_string": "not there", "new_string": "x"}}, "--pre")
+        check("edit: also on a MINOR run, which the edit could raise", dec == "deny")
+        put(p, "conductor-state.json", {"other": "tool"})
+        dec, _, _, _ = launch({"tool_name": "Edit", "tool_input": {
+            "file_path": str(p / "conductor-state.json"), "old_string": "not there", "new_string": "x"}}, "--pre")
+        check("edit: in any file of that name, since the edit could complete a key", dec == "deny")
+        dec, _, _, _ = launch({"tool_name": "Edit", "tool_input": {
+            "file_path": str(p / "conductor-state.json"), "old_string": "tool", "new_string": "x"}}, "--pre")
+        check("edit: control, one whose result is known is left alone there", dec is None)
+
+
+def test_unseen_changes():
+    """What was changed on the way to a passing gate is named there."""
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        write_design(p, [{**RULES[0], "test": "test_finding"}] + RULES[1:])
+        design(p, "--red")
+        put(p, "src/app.py", CODE.replace("x or None", "x") + "LIMIT = 5\n")
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p)
+        check("unseen: a rule given another test inside Phase 3 is named", code == 0 and "SEC-1 (" in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        write_design(p, [{**RULES[0], "findings": ["3:security_impl:F-1"]}] + RULES[1:])
+        put(p, "src/app.py", "")
+        design(p, "--red")
+        put(p, "src/app.py", CODE)
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p)
+        check("unseen: a finding added to a rule, with its new failing run, is no changed rule",
+              code == 0 and "rules changed" not in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        put(p, ".gitignore", ".conductor/\nconductor-state.json\n")
+        git(p, "rm", "-r", "-q", "--cached", ".conductor", "conductor-state.json")
+        git(p, "add", ".gitignore")
+        git(p, "commit", "-q", "-m", "ignore")
+        put(p, "src/app.py", CODE.replace("x or None", "x"))
+        write_design(p, [{**RULES[0], "test": "test_old"}] + RULES[1:])
+        design(p, "--green")
+        write_design(p)
+        record(p)
+        code, out, _ = gate(p)
+        check("unseen: the passing run of another test does not count for the rule", code == 1 and "SEC-1" in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        landed(p, state(3))
+        landed(p, state(2, initiated_at="2026-12-23T00:00:00Z"))
+        write_design(p, RULES[2:], none={"security": "x", "privacy": "x"})
+        design(p, "--red")
+        landed(p, state(2))
+        design(p, "--red")
+        landed(p, state(3))
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p)
+        check("unseen: another workflow id in between does not erase the note",
+              code == 0 and "PRIV-1 (removed)" in out and "SEC-1 (removed)" in out, out)
+
+
+def test_unreadable_state():
+    """What Python cannot parse but jq can read is refused before it lands, also without checks.json."""
+    big = '{"n": ' + "9" * 5000 + ", "
+    ways = {"a number too long for Python": lambda s: big + json.dumps(s)[1:], "a second document": lambda s: json.dumps(s) + "\n{}"}
+    for tier in ("STANDARD", "MINOR"):
+        for design_file in (True, False):
+            with tempfile.TemporaryDirectory() as t:
+                p = project(t, st=state(2, tier), design=design_file, checks=False)
+                for name, form in ways.items():
+                    dec, why, _, _ = launch({"tool_name": "Write", "tool_input": {
+                        "file_path": str(p / "conductor-state.json"), "content": form(state(3, vs=PASSED))}}, "--pre")
+                    check(f"unreadable: {name} is refused (on disk {tier}, design {design_file})",
+                          dec == "deny" and "CANNOT READ" in why, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=False, design=False, checks=False)
+        for text, want in ((ways["a second document"](state(3)), "deny"), ("[1, 2]", None)):
+            dec, _, _, _ = launch({"tool_name": "Write", "tool_input": {
+                "file_path": str(p / "workflow-state.json"), "content": text}}, "--pre")
+            check(f"unreadable: a first write of {text[:12]!r} is {want or 'left alone'}", dec == want, dec)
+        text = ways["a number too long for Python"](state(3)).replace("current_phase", "current\\u005fphase")
+        dec, _, _, _ = launch({"tool_name": "Write", "tool_input": {
+            "file_path": str(p / "workflow-state.json"), "content": text}}, "--pre")
+        check("unreadable: a phase whose name is written with an escape is seen too", dec == "deny", dec)
+
+
+def test_old_state_beside():
+    """A finished workflow's state does not stop the builder of a run that is in order; alone it is judged."""
+    done = state(5, workflow_status="completed", initiated_at="2026-01-01T00:00:00Z")
+    for where, old in {"beside it": "workflow-state.json", "above it": "../conductor-state.json"}.items():
+        with tempfile.TemporaryDirectory() as t:
+            p = built(t)
+            accept(p)
+            if old.startswith(".."):
+                shutil.rmtree(p / ".git")
+                (p.parent / ".git").mkdir()
+            check(f"old state {where}: control, without it the builder starts", dispatch(p)[0] is None)
+            put(p, old, done)
+            dec, why, _, _ = dispatch(p)
+            check(f"old state {where}: a finished one does not stop the builder", dec is None, why)
+            check(f"old state {where}: the running one is still judged", dispatch(p, "Build.")[0] == "deny")
+            put(p, old, state(2, initiated_at="2026-01-01T00:00:00Z"))
+            dec, why, _, _ = dispatch(p)
+            check(f"old state {where}: an abandoned one refuses and says what to do",
+                  dec == "deny" and "move its state file" in why, why)
+            put(p, old, done)
+            put(p, "conductor-state.json", state(3, "MINOR", initiated_at="other"))
+            check(f"old state {where}: a MINOR run does not hide the finished one", dispatch(p)[0] == "deny")
+
+
+def test_older_run_beside():
+    """A run from before this version still starts its builder when a finished state lies above it."""
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3), design=False, checks=False)
+        shutil.rmtree(p / ".git")
+        (p.parent / ".git").mkdir()
+        put(p, ".conductor-cache/conductor_last_phase", "3")
+        check("older run: control, alone it starts", dispatch(p, "Build.")[0] is None)
+        put(p.parent, "conductor-state.json", state(5, workflow_status="completed", initiated_at="old"))
+        dec, why, _, _ = dispatch(p, "Build.")
+        check("older run: also below a finished one", dec is None, why)
+        put(p.parent, "conductor-state.json", "[1]")
+        dec, why, _, _ = dispatch(p, "Build.")
+        check("older run: a state that cannot be read refuses and is named with its folder",
+              dec == "deny" and str(p.parent / "conductor-state.json") in why, why)
+
+
+def test_round_trip_changes():
+    """Changes on the way back to Phase 2, or behind an added finding, are named."""
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2))
+        landed(p, state(2))
+        late = {"workflow_id": "W-1"}
+        landed(p, state(2, **late))
+        design(p, "--red")
+        landed(p, state(3, **late))
+        put(p, "src/app.py", CODE)
+        landed(p, state(2, **late))
+        write_design(p, RULES[2:], none={"security": "x", "privacy": "x"})
+        design(p, "--red")
+        landed(p, state(3, **late))
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p)
+        check("changes: rules removed in a run that got its id later are named",
+              code == 0 and "SEC-1 (removed)" in out and "PRIV-1 (removed)" in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        put(p, "tests/check.py", TESTS.replace("def test_refuses_empty():", "def test_refuses_empty():\n    assert 'LIMIT' in open('src/app.py').read()\n    return"))
+        write_design(p, [{**RULES[0], "findings": ["3:security_impl:F-1"]}] + RULES[1:])
+        design(p, "--red")
+        put(p, "src/app.py", CODE + "LIMIT = 5\n")
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p)
+        check("changes: a test replaced together with an added finding is named", code == 0 and "SEC-1 (" in out, out)
+
+
+def test_raised_at_the_limit():
+    """A MINOR run raised to STANDARD in Phase 3 is refused when the time runs out."""
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3, "MINOR"))
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        shutil.copy(ROOT / "gates.yaml", k)
+        code = k / "scripts/record-run.py"
+        text = code.read_text()
+        start = "def load_design("
+        assert text.count(start) == 1 and text.count("signal.alarm(25)") == 1
+        head = text.index("\n", text.index(start)) + 1
+        code.write_text((text[:head] + "    time.sleep(5)\n" + text[head:]).replace("signal.alarm(25)", "signal.alarm(2)"))
+        _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
+            "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                 "content": json.dumps(state(3))}}))
+        check("limit: a run raised to STANDARD in Phase 3 is refused", '"deny"' in out and "longer than" in out, out)
+
+
+def test_answer_forms():
+    """Only offered labels count, and every judged state above the session gets the answer."""
+    drop = "Drop 3:g:F-1"
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        kept = lambda: get(p, ".conductor/runs/design-answers.json").get("answers") or {}
+        for words, want in ((f"Keep, never do this, {drop}", False), (f"Keep, it is fine, {drop}", True), (drop, True)):
+            answer(p, "Which?", [drop, "Keep, it is fine"], words, multi=True)
+            check(f"answer: {words!r} {'counts' if want else 'is typed text, no drop'}",
+                  bool(kept()) is want and (not want or kept()["3:g:F-1"]["words"] == words), kept())
+        answer(p, "Which?", [drop, "Keep"], "Keep")
+        put(p, "src/conductor-state.json", state(3, "MINOR", initiated_at="other"))
+        sh("bash", LAUNCHER, "--answer", stdin=json.dumps({"tool_name": "AskUserQuestion", "cwd": str(p / "src"),
+           "tool_input": {"questions": [{"question": "Which?", "options": [{"label": drop}, {"label": "Keep"}]}]},
+           "tool_response": {"answers": {"Which?": drop}}}))
+        check("answer: a nearer state file does not swallow it", "3:g:F-1" in kept(), kept())
+        check("answer: nothing is written beside a state that did not opt in", not (p / "src/.conductor").exists())
+    drop, fid = "Drop 3:security_impl:F-1", "3:security_impl:F-1"
+    old = findings_state(status="open") | {"workflow_status": "completed", "initiated_at": "2026-01-01T00:00:00Z"}
+    for name in ("workflow-state.json", "conductor-state.json"):
+        with tempfile.TemporaryDirectory() as t:
+            p = built(t, st=findings_state(status="open"))
+            write_design(p, dropped=[{"findings": [fid], "reason": "the reviewer read the old file"}])
+            if name == "conductor-state.json":
+                (p / name).rename(p / "workflow-state.json")
+            put(p, name, old)
+            going = "workflow-state.json" if name == "conductor-state.json" else "conductor-state.json"
+            for resolved in (True, False):
+                put(p, going, findings_state(status="open", resolved=resolved))
+                answer(p, "Which?", [drop, "Keep"], "Keep")
+                answer(p, "Which?", [drop, "Keep"], drop)
+                have = get(p, ".conductor/runs/design-answers.json").get("answers") or {}
+                check(f"answer: a finished run in {name} does not take it (finding closed: {resolved})",
+                      (have.get(fid) or {}).get("workflow") == "2026-12-22T00:00:00Z", have)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t, st=findings_state(status="open"))
+        write_design(p, dropped=[{"findings": [fid], "reason": "wrong"}])
+        design(p, "--green")
+        record(p)
+        put(p, "inner/conductor-state.json", findings_state(status="open") | {"initiated_at": "inner"})
+        put(p, "inner/.conductor/checks.json", {})
+        said = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [
+            {"question": "Which?", "options": [{"label": drop}, {"label": "Keep"}]}]}, "tool_response": {"answers": {"Which?": drop}}}
+        sh("bash", LAUNCHER, "--answer", stdin=json.dumps({**said, "cwd": str(p / "inner")}))
+        check("answer: one about the inner run's finding does not drop the outer run's of the same name",
+              not (p / ".conductor/runs/design-answers.json").exists()
+              and fid in get(p, "inner/.conductor/runs/design-answers.json").get("answers", {}))
+        sh("bash", LAUNCHER, "--answer", stdin=json.dumps({**said, "cwd": str(p)}))
+        check("answer: control, asked in the outer project it does",
+              fid in get(p, ".conductor/runs/design-answers.json").get("answers", {}))
+
+
+def test_which_state():
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        dec, _, data, _ = dispatch(p, "Build.", cwd=p.parent)
+        check("which state: from above the project a note says that nothing was judged",
+              dec is None and "no workflow state" in json.dumps(data), data)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(p)
+        try:
+            check("which state: the session's project folder is judged too",
+                  dispatch(p, "Build.", cwd=p.parent)[0] == "deny")
+        finally:
+            del os.environ["CLAUDE_PROJECT_DIR"]
+        put(p, "src/conductor-state.json", state(3, "MINOR", initiated_at="other"))
+        dec, why, _, _ = dispatch(p, "Build.", cwd=p / "src")
+        check("which state: a MINOR state in a subfolder does not hide the project's", dec == "deny" and "proj" in why, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=False)
+        put(p, "workflow-state.json", state(3))
+        put(p, "conductor-state.json", state(3, "MINOR", initiated_at="other"))
+        dec, why, _, _ = dispatch(p, "Build.")
+        check("which state: nor does a second state file beside it", dec == "deny" and "workflow-state.json" in why, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        for name in ("Conductor-Dev:Conductor_Builder", "conductor-builder", "conductor-dev:conductor builder"):
+            check(f"which agent: {name!r} is the builder", dispatch(p, "Build.", agent=name)[0] == "deny")
+        check("which agent: control, another one is not", dispatch(p, "x", agent="conductor-dev:conductor-qa")[0] is None)
+
+
+def test_honest_runs():
+    """Runs that did nothing wrong are not stopped, or are told a way out that works."""
+    def seen_by_kernel(p):
+        sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3), design=False, checks=False)
+        seen_by_kernel(p)
+        done = state(3, vs=PASSED)
+        dec, _, before, _ = write_hook(p, done)
+        put(p, "conductor-state.json", done)
+        seen_by_kernel(p)
+        _, _, after, _ = landed(p, done)
+        check("honest: an older run without opt-in passes before and after the write",
+              dec is None and OLDER in json.dumps(before) and "block" not in json.dumps(after), after)
+        check("honest: and nothing is written there", not (p / ".conductor").exists())
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3, "MINOR"))
+        landed(p, state(3, "MINOR"))
+        check("honest: a MINOR run raised in Phase 3 is refused first", write_hook(p, state(3))[0] == "deny")
+        design(p, "--red")
+        put(p, "tests/check.py", TESTS + "\ndef test_more(): pass\n")
+        design(p, "--red")
+        dec, why, _, _ = write_hook(p, state(3))
+        check("honest: with its failing run it is raised, also when a test was added to the file", dec is None, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(4), design=False)
+        seen_by_kernel(p)
+        landed_old = write_hook(p, state(4))
+        dec, why, _, _ = write_hook(p, state(4, workflow_id="W-1"))
+        check("honest: an older run that gets an id stays one", landed_old[0] is None and dec is None, why)
+        dec, _, _, _ = write_hook(p, state(4, workflow_id="W-1", initiated_at="2026-12-23T00:00:00Z"))
+        check("honest: control, a new id with a new start time is a new run", dec == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        put(p, "conductor-state.json", findings_state())
+        _, out, _ = design(p, "--red")
+        check("honest: --red names the closed findings that no rule has", "3:security_impl:F-1" in out, out)
+        write_design(p, [{**RULES[0], "findings": ["3:security_impl:F-1"]}] + RULES[1:],
+                     dropped=[{"findings": ["3:qa_tests:M-1"], "reason": "wording"}])
+        put(p, "src/app.py", "")
+        _, out, _ = design(p, "--red")
+        check("honest: control, with a rule and a drop it names none", "F-1" not in out and "M-1" not in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2, domain="legal"), design=False)
+        _, why, _, _ = write_hook(p, state(3, domain="legal"))
+        check("honest: a domain that is judged is not told that it was another one before",
+              "design.json" in why and "before and stays so" not in why, why)
+
+
+def test_junit_paths():
+    def run(where, files=()):
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, run={"argv": [sys.executable, "junit.py", "{junit}"]})
+            put(p, "junit.py", JUNIT)
+            for f in files:
+                put(p, f, TESTS)
+            return design(p, "--red", RESULTS=json.dumps([[where.replace("PROJ", str(p.resolve())), r["test"], "failure"]
+                                                          for r in RULES]))
+    code, out, _ = run("PROJ/tests/check.py")
+    check("paths: an absolute path in the project names the file", code == 0, out)
+    code, out, _ = run("/w/My Proj/tests/check.py")
+    check("paths: so does one of another machine, with a space in it", code == 0, out)
+    code, out, _ = run("/w/proj/svc/tests/check.py", files=["svc/tests/check.py"])
+    check("paths: one of a file deeper in the project does not", code == 1 and "is missing" in out, out)
+    check("paths: and the refusal says what the report names", "svc/tests/check.py" in out, out)
+
+
+def test_kept_alive():
+    """Behaviour no other case would miss."""
+    hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
+    for event, tool, flag in (("PreToolUse", "Agent|Task", " --dispatch"), ("PreToolUse", "Write|Edit|MultiEdit", " --pre"),
+                              ("PostToolUse", "Write|Edit", ""), ("PostToolUse", "MultiEdit", "")):
+        check(f"alive: {event} on {tool} runs the launcher{flag}", any(
+            e["matcher"] == tool and h["command"].endswith('code-gate-runs.sh"' + flag)
+            for e in hooks[event] for h in e["hooks"]))
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        record(p)
+        _, _, data, _ = landed(p, state(3, vs=PASSED))
+        check("alive: a gate that landed without the passing run is blocked after the write",
+              data.get("decision") == "block" and "design --green" in data["reason"], data)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3), design=False)
+        sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+        landed(p, state(3))
+        check("alive: a run first seen by its landed write is no older one", dispatch(p, "Build.")[0] == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        twice = findings_state(severity="CRITICAL")
+        twice["review_budget"]["gates"]["3:security_impl"]["findings"].append(
+            {"id": "F-1", "severity": "LOW", "resolved": True})
+        write_design(p, dropped=[{"findings": ["3:security_impl:F-1", "3:qa_tests:M-1"], "reason": "x"}])
+        design(p, "--green")
+        record(p)
+        put(p, "conductor-state.json", twice)
+        check("alive: a finding listed twice counts with its strictest severity", gate(p)[0] == 1)
+        put(p, "conductor-state.json", findings_state())
+        answer(p, "Drop?", ["Drop 3:security_impl:F-1", "Keep it"], "Drop 3:security_impl:F-1")
+        check("alive: control, the HIGH one is dropped by the answer", gate(p)[0] == 0, gate(p))
+        os.environ["CONDUCTOR_UNATTENDED"] = "1"
+        try:
+            check("alive: CONDUCTOR_UNATTENDED=1 is an unattended run", gate(p)[0] == 1)
+        finally:
+            del os.environ["CONDUCTOR_UNATTENDED"]
+        spaced = findings_state()
+        spaced["review_budget"]["gates"]["3:security_impl"]["findings"][0]["id"] = "F 1"
+        put(p, "conductor-state.json", spaced)
+        write_design(p, dropped=[{"findings": ["3:security_impl:F 1", "3:qa_tests:M-1"], "reason": "x"}])
+        design(p, "--green")
+        record(p)
+        answer(p, "Drop?", ["Drop 3:security_impl:F 1", "Keep it"], "Drop 3:security_impl:F 1")
+        check("alive: a finding id may hold a space", gate(p)[0] == 0, gate(p))
+        answer(p, "Go on?", ["Drop it", "Keep it"], "Drop it")
+        check("alive: another question that says Drop is not kept",
+              list(get(p, ".conductor/runs/design-answers.json")["answers"]).count("it") == 0)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        (p / ".conductor/runs").rename(p.parent / "runs")
+        (p / ".conductor/runs").symlink_to(p.parent / "runs")
+        dec, why, _, _ = dispatch(p)
+        check("alive: records behind a link do not count", dec == "deny" and "symbolic link" in why, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, run={"argv": [sys.executable, "-c", "import sys; sys.exit(126)", "{test}"]})
+        code, out, _ = design(p, "--red")
+        check("alive: a command that could not start is no failing test", code == 1 and "not_started" in out, out)
+        for status in ("notrun", "disabled"):
+            write_design(p, run={"argv": [sys.executable, "junit.py", "{junit}"]})
+            put(p, "junit.py", "import sys\nopen(sys.argv[1], 'w').write('<testsuite>" + "".join(
+                f'<testcase classname="tests.check" name="{r["test"]}" status="{status}"/>' for r in RULES)
+                + "</testsuite>')\n")
+            code, out, _ = design(p, "--green")
+            check(f"alive: a test reported as {status} did not pass", code == 1 and "is skipped" in out, out)
+
+
+def test_files_kept():
+    """The recorder loses nothing it did not write."""
+    refs = [{**r, "legal_refs": ["law:1"]} for r in RULES]
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, rules=refs)
+        put(p, "BRD-tracker.json", '{"requirements": [{"id": "REQ-1", "text": "bad \\ud83d end \u00e9"}]}')
+        os.chmod(p / "BRD-tracker.json", 0o644)
+        code, out, err = design(p, "--red")
+        kept = json.loads((p / "BRD-tracker.json").read_text() or "{}").get("requirements", [{}])[0]
+        check("tracker: text that has no UTF-8 form is kept", code == 0 and kept.get("text") == "bad \ud83d end \u00e9"
+              and kept.get("legal_refs") == ["law:1"], err)
+        check("tracker: its mode stays", (p / "BRD-tracker.json").stat().st_mode & 0o777 == 0o644)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, rules=refs)
+        text = '{"requirements": [{"id": "REQ-1"}]}'
+        (p.parent / "other.json").write_text(text)
+        (p / "BRD-tracker.json").symlink_to(p.parent / "other.json")
+        code, out, _ = design(p, "--red")
+        check("tracker: a link is not written through", code == 0 and (p.parent / "other.json").read_text() == text
+              and "link" in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t)
+        accept(p, "docs/plans/first.md")
+        put(p, "docs/plans/second.md", PLAN)
+        store = p / ".conductor/runs/design-plans.json"
+        with open(p / ".conductor/runs/design.lock", "a") as lock:  # another writer has loaded and not yet saved
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            loaded = json.loads(store.read_text())
+            run = subprocess.Popen([sys.executable, str(RECORDER), "accept-plan", "--project", str(p), "--plan",
+                                    "docs/plans/second.md"], stdout=subprocess.DEVNULL)
+            try:
+                run.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+            loaded["plans"]["docs/plans/other.md"] = loaded["plans"]["docs/plans/first.md"]
+            store.write_text(json.dumps(loaded))
+        code, have = run.wait(timeout=60), sorted(json.loads(store.read_text())["plans"])
+        check("records: a plan accepted while another process writes is kept, and so is the other",
+              code == 0 and have == [f"docs/plans/{n}.md" for n in ("first", "other", "second")], have)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        a, b = "3:g:F-1", "3:g:F-2"
+        answer(p, "Which?", [f"Drop {a}", f"Drop {b}", "None"], f"Drop {a}, Drop {b}", multi=True)
+        have = get(p, ".conductor/runs/design-answers.json").get("answers", {})
+        check("records: an answer that chooses two findings drops both", sorted(have) == [a, b], have)
+        answer(p, "Which?", [f"Drop {a}", f"Drop {b}", "None"], f"Drop {b}", multi=True)
+        have = get(p, ".conductor/runs/design-answers.json").get("answers", {})
+        check("records: chosen again without one, that one is taken back", sorted(have) == [b], have)
+
+
 def test_accept_plan():
     for label, text in {"a missing section": PLAN.replace("## Approach\nOne function.\n", ""),
                         "an empty section": PLAN.replace("One function.\n", ""),
@@ -759,7 +1249,8 @@ def test_green():
         code, out, _ = gate(p)
         check("green: a rule removed after going back to Phase 2 is named for review",
               code == 0 and "PRIV-1 (removed)" in out, out)
-        was = get(p, ".conductor/runs/design-red.json").get("revised", {}).get("PRIV-1", {})
+        was = next((r for r in get(p, ".conductor/runs/design-red.json").get("revised", {}).values()
+                    if r.get("id") == "PRIV-1"), {})
         check("green: and the record keeps what it was", was.get("rule") == "rule PRIV-1" and was.get("test_sha256"), was)
         check("green: the summary says it too",
               "PRIV-1 (removed)" in json.dumps(get(p, ".conductor/runs/design-summary.json")))
@@ -921,14 +1412,17 @@ def test_findings():
         put(p, "conductor-state.json", findings_state() | {"run_mode": {"mode": "unattended"}})
         asked("Drop 3:security_impl:F-1")
         check("findings: an unattended run records no answer", judged()[0] == 1)
-        asked("Drop 3:security_impl:F-1 since line 7 checks it")
+        for text in ("Drop 3:security_impl:F-1 - no, never, it is real", "Drop 3:security_impl:F-1, Keep it"):
+            asked(text)
+            check(f"findings: typed text that is not the option alone is no drop: {text[25:]!r}", judged()[0] == 1)
+        asked("Drop 3:security_impl:F-1")
         code, out, _ = judged()
         check("findings: the operator's answer drops a HIGH one; the gate shows finding, words and date",
-              code == 0 and 'dropped by the operator: 3:security_impl:F-1 "Drop 3:security_impl:F-1 since line 7' in out
+              code == 0 and 'dropped by the operator: 3:security_impl:F-1 "Drop 3:security_impl:F-1" 20' in out
               and json.loads(records.read_text())["answers"][both[1]]["at"] in out, out)
         one = get(p, ".conductor/runs/design-summary.json").get("dropped_by_operator") or []
         check("findings: the summary has the same entry", len(one) == 1 and one[0]["finding"] == both[1]
-              and one[0]["severity"] == "HIGH" and "line 7" in one[0]["words"] and one[0]["question"], one)
+              and one[0]["severity"] == "HIGH" and "line 7" in one[0]["question"], one)
         check("findings: it does not count in an unattended run", judged(run_mode={"mode": "unattended"})[0] == 1)
         check("findings: nor in another workflow", judged(initiated_at="2026-12-23T00:00:00Z")[0] == 1)
         put(p, "conductor-state.json", findings_state(severity="CRITICAL"))

@@ -38,10 +38,11 @@
     },
     "revised": {
       "type": "object",
-      "description": "red: rules removed or recorded again after Phase 3 had begun, as they were first",
+      "description": "red: rules removed, changed or recorded again after Phase 3 had begun, as they were first; keyed by rule and workflow",
       "additionalProperties": {
         "type": "object",
         "required": [
+          "id",
           "change",
           "at",
           "workflow",
