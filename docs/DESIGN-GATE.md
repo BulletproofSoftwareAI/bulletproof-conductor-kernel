@@ -68,6 +68,7 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 ## What this does not close
 
 - **Whether a test tests its rule**, and fails for the right reason. The QA review reads the test code.
+- **A test changed after its failing run** is named for review, not refused.
 - **Whether the plan was read.** `accept-plan` records an acceptance, not a reading.
 - **A session started outside the project's folder.** Without a state file on the way up a builder is not judged; a note says so.
 - **Who writes code.** A planning builder, another agent or the orchestrator itself can write code; only the listed agents' dispatches are judged.
