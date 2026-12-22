@@ -30,9 +30,11 @@ claude --autocompact 150k -p "/conductor-dev:conduct new --prd PRD.md"  # headle
 
 ## Which waits are allowed
 
-- Up to 30 seconds of `sleep` in one command, and at most 3 commands in a row that only wait and look.
-- A loop that probes a service over the network (`curl`, `nc`, `pg_isready`, `docker`, ...), however long.
+- Up to 30 seconds of `sleep` in one command, and at most 3 waits with no work between them.
+- A loop that probes a service (`curl`, `nc`, `pg_isready`, `docker`, `lsof`, a Unix socket, ...), however long.
 - A loop that does work between its sleeps, a watchdog in the background, and a sleep inside a program or a test.
+
+The hook reads shell text, so a determined workaround (a script file that sleeps) gets through. It stops the habit, not an adversary.
 
 Denied: longer fixed sleeps, loops that only watch a file or a process for longer than 30 seconds, and any sleep followed by reading a background task's output file.
 

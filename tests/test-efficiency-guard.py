@@ -111,6 +111,29 @@ POLLS = {
     "brace range": "for i in {1..40}; do test -f x && break; sleep 1; done",
     "C-style loop": "for ((i=0; i<30; i++)); do [ -f x ] && break; sleep 5; done",
     "nested shell": "bash -c 'sleep 90; ls docs'",
+    "loop that watches for a commit": 'for i in $(seq 1 23); do [ "$(git log -1 --format=%h)" != "26b9204" ] && break; sleep 5; done; git log --oneline | head -3',
+    "done inside a file name": "for i in $(seq 1 60); do [ -f done.txt ] && break; sleep 5; done",
+    "done as an argument": "while true; do grep -q done out.log && break; sleep 5; done",
+    "background sleep and wait": "sleep 120 & wait; ls docs",
+    "background group and wait": "(sleep 120; ls docs) & wait",
+    "sleep as a condition": "if sleep 120; then ls; fi",
+    "negated sleep": "! sleep 120",
+    "sleep after an assignment": "FOO=1 sleep 120",
+    "sleep after a redirect": "sleep >/dev/null 120",
+    "arithmetic duration": "sleep $((120))",
+    "git with a directory": "for i in $(seq 1 30); do git -C /app status; sleep 5; done",
+    "brace range with a step": "for i in {1..60..1}; do [ -f x ] && break; sleep 5; done",
+    "loop in inline python": "python3 -c 'import time; [time.sleep(5) for _ in range(30)]'",
+    "here-document mark in a string": 'echo "<<EOF"\nsleep 150; ls',
+    "shift in inline python": 'python3 -c "x = 1 << n"\nsleep 150; ls',
+    "apostrophes in comments around a sleep": "# it's\nsleep 150\n# don't",
+    "loop with its output redirected": "while [ ! -f x ]; do sleep 5; done 2>&1",
+    "quoted duration": 'sleep "90"; ls',
+    "counter loop": "i=0; while [ ! -f docs/r.md ] && [ $i -lt 1000 ]; do sleep 5; i=$((i+1)); done",
+    "a network tool that is only a word": "for i in $(seq 1 60); do ls docker; [ -f x ] && break; sleep 5; done",
+    "sleep under timeout": "timeout 120 sleep 100; ls",
+    "following a task output": "timeout 300 tail -f /tmp/x/tasks/abc.output",
+    "imported sleep": "python3 -c 'from time import sleep; sleep(100)'",
     "inline python": "python3 -c 'import time; time.sleep(100)'; ls docs",
 }
 for name, command in POLLS.items():
@@ -141,6 +164,17 @@ FINE = {
     "short file wait": "for i in 1 2 3 4 5; do [ -f port.txt ] && break; sleep 1; done; cat port.txt",
     "stop and check": "kill -TERM 4242; sleep 1; pgrep -f app",
     "no sleep": "git status --short",
+    "probe with apostrophes in comments": "for i in $(seq 1 60); do\n  # check server's health\n  curl -sf http://127.0.0.1:8080/healthz && break\n  # don't spin\n  sleep 1\ndone",
+    "sleep in a quoted commit message": 'git commit -m "wait: sleep 90; it is \\"fine\\""',
+    "nested quotes in a probe": 'until [ "$(curl -s -H "A: b" http://127.0.0.1:8080/)" = ok ]; do sleep 1; done',
+    "probe in a quoted substitution": "until [ \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz)\" = 200 ]; do sleep 1; done",
+    "container health": "until [ \"$(docker ps -q -f health=healthy)\" ]; do sleep 2; done",
+    "unix socket": "until test -S /tmp/app.sock; do sleep 1; done",
+    "port in use": "until lsof -i :8080; do sleep 1; done",
+    "watchdog in braces": "{ sleep 60; kill $P; } & ./run-tests.sh",
+    "sampler in the background": "while true; do ps -o rss -p $P; sleep 1; done > mem.log & ./load.sh; kill $!",
+    "wait bounded by timeout": "timeout 20 bash -c 'until grep -q ready s.log; do sleep 1; done'",
+    "wait for a pid without looking": "tail --pid=4242 -f /dev/null",
 }
 for name, command in FINE.items():
     result = run_hook(bash(command), HEADLESS)
@@ -153,6 +187,19 @@ check(run_hook(bash("sleep 10; ls docs", agent="conductor-dev:conductor-qa"), HE
       "the row is counted per agent")
 run_hook(bash("make test"), HEADLESS)
 check(run_hook(bash("sleep 10; ls docs"), HEADLESS) == {}, "work in between starts the count again")
+run_hook(bash("make test"), HEADLESS)
+row = [run_hook(bash(c), HEADLESS) for _ in range(4) for c in ("sleep 25", "tail -5 /tmp/x/tasks/abc.output")]
+check(denied(row[6], "in a row"), "a look between two sleeps does not start the count again", row)
+run_hook(bash("make test"), HEADLESS)
+row = [run_hook(bash("sleep 30; python3 parse.py out"), HEADLESS) for _ in range(4)]
+check(denied(row[3], "in a row"), "a long sleep counts as a wait even with a program after it", row)
+run_hook(bash("make test"), HEADLESS)
+target = os.path.join(tmp.name, "victim")
+os.makedirs(target)
+os.symlink(target, os.path.join(WORK, ".conductor-cache"))
+run_hook(bash("sleep 10; ls docs"), HEADLESS)
+check(os.listdir(target) == [], "nothing is written through a symlink in the project")
+run_hook(bash("make test"), HEADLESS)
 
 # 3. Only inside a workflow --------------------------------------------------------------------
 POLL = "sleep 150; ls"
@@ -179,6 +226,13 @@ check(denied(result, "run_in_background: false"), "headless, auto mode: denied w
 check(run_hook(event("Agent", {**AGENT, "run_in_background": True}), TERMINAL) == {}, "terminal: background is left alone")
 with open(os.path.join(SUBAGENTS, "agent-abc123.meta.json"), "w", encoding="utf-8") as fh:
     json.dump({"agentType": "conductor-kernel:ciso", "finished": True}, fh)
+with open(os.path.join(SUBAGENTS, "agent-running1.meta.json"), "w", encoding="utf-8") as fh:
+    json.dump({"agentType": "conductor-kernel:ciso", "finished": False}, fh)
+with open(os.path.join(SUBAGENTS, "agent-running2.meta.json"), "w", encoding="utf-8") as fh:
+    json.dump({"agentType": "conductor-kernel:ciso"}, fh)
+check(run_hook(event("SendMessage", {"to": "running2", "message": "note"}), HEADLESS) == {}, "nor one whose end is not recorded")
+check(run_hook(event("SendMessage", {"to": "running1", "message": "note"}), HEADLESS) == {}, "a message to a running agent is left alone")
+check(denied(run_hook(event("Agent", {"subagent_type": "fork", "prompt": "x"}), HEADLESS), "FRESH CONTEXT"), "headless: no forks of the whole conversation")
 result = run_hook(event("SendMessage", {"to": "abc123", "message": "again"}), HEADLESS)
 check(denied(result, "FRESH CONTEXT"), "headless: resuming a finished agent is denied", result)
 check(run_hook(event("SendMessage", {"to": "abc123", "message": "again"}), TERMINAL) == {}, "terminal: SendMessage is left alone")
@@ -197,6 +251,10 @@ check(run_hook(DISPATCH, {**HEADLESS, "CONDUCTOR_CONTEXT_CAP": "off"}) == {}, "t
 check(denied(run_hook(DISPATCH, {**HEADLESS, "CONDUCTOR_CONTEXT_CAP": "nonsense"})), "an unreadable cap value means the default")
 usage(TRANSCRIPT, 150_000)
 check(run_hook(DISPATCH, HEADLESS) == {}, "at the cap: allowed")
+usage(TRANSCRIPT, 160_000)
+with open(TRANSCRIPT, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"type": "user", "message": {"content": "x" * 2_500_000}}) + "\n")
+check(denied(run_hook(DISPATCH, HEADLESS), "CONTEXT CAP"), "a very large tool result does not hide the size")
 usage(TRANSCRIPT, 180_000, compacted=True)
 check(run_hook(DISPATCH, HEADLESS) == {}, "just compacted: the old size no longer counts")
 
