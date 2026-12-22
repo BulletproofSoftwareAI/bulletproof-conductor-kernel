@@ -337,6 +337,39 @@ check(len(hits) == 1 and hits[0].get("interrupted_by_signal") == signal.SIGTERM
       and "stopped by signal" in hits[0]["reason"],
       "SIGTERM to the runner still records the cap hit", json.dumps(hits))
 
+# 2c'''. The same, with the signal in the gap between the validator's start and the wait for it: the runner
+# is held there (its first Popen returns only when the validator runs and the signal has been sent).
+d, state = project()
+pidfile = os.path.join(d, "gap-grandchild.pid")
+gap = """
+import os, runpy, signal, subprocess, sys, time
+real = subprocess.Popen
+def held(cmd, *args, **kwargs):
+    subprocess.Popen = real
+    proc = real(cmd, *args, **kwargs)
+    while not (os.path.exists(cmd[-1]) and open(cmd[-1]).read().strip()):
+        time.sleep(0.05)
+    os.kill(os.getpid(), signal.SIGTERM)
+    return proc
+subprocess.Popen = held
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+p = subprocess.run([sys.executable, "-c", gap, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g",
+                    "--label", "agy", "--budget", "120", "--", hang, pidfile],
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=clean_env())
+time.sleep(0.5)
+gc = int(open(pidfile).read().strip())
+hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+check(p.returncode == 124, "SIGTERM right after the validator's start ends the runner with 124",
+      f"rc={p.returncode} err={p.stderr.decode()[-300:]!r}")
+survived = alive(gc)
+check(not survived, "SIGTERM right after the validator's start kills the validator too", f"pid {gc} still alive")
+if survived:
+    os.killpg(os.getpgid(gc), signal.SIGKILL)
+check(len(hits) == 1 and hits[0].get("interrupted_by_signal") == signal.SIGTERM,
+      "SIGTERM right after the validator's start still records the cap hit", json.dumps(hits))
+
 # 2d. A normal answer passes through untouched and records nothing.
 d, state = project()
 rc, out, _ = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy", "--",
