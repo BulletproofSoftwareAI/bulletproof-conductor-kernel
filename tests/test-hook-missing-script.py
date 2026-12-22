@@ -14,12 +14,13 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELP = {"efficiency-guard.py", "session-start.sh"}  # may stay silent; every other script is a gate and must say so
-ARGS = {"code-gate-runs.sh": {"--pre"}, "prd-intake.py": {"'hook'"}}  # what a line passes to its script, as the stub prints it
+ARGS = {("PreToolUse", "Write|Edit|MultiEdit", "code-gate-runs.sh"): "--pre",  # what a line passes to its script
+        ("PreToolUse", "Agent|Task", "code-gate-runs.sh"): "--dispatch", ("PostToolUse", "AskUserQuestion", "code-gate-runs.sh"): "--answer"}
 failed = 0
 with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
     hooks = json.load(fh)["hooks"]
 for event, groups in hooks.items():
-    for hook in (h for g in groups for h in g["hooks"]):
+    for matcher, hook in ((g.get("matcher"), h) for g in groups for h in g["hooks"]):
         command = hook["command"]
         name = next(part for part in command.replace('"', " ").replace(";", " ").replace("/", " ").split() if part.endswith((".sh", ".py")))
         gone = subprocess.run(["sh", "-c", command], input="{}", text=True, capture_output=True, env={**os.environ, "CLAUDE_PLUGIN_ROOT": "/nonexistent"})
@@ -32,8 +33,7 @@ for event, groups in hooks.items():
             with open(os.path.join(root, path), "w", encoding="utf-8") as fh:
                 fh.write("import sys\nprint(sys.argv[1:], sys.stdin.read())\nsys.exit(2)\n" if path.endswith(".py") else 'echo "[$*] $(cat)"; exit 2\n')
             runs = subprocess.run(["sh", "-c", command], input="in", text=True, capture_output=True, env={**os.environ, "CLAUDE_PLUGIN_ROOT": root})
-        wanted = ARGS.get(name, set()) | {""}
-        ok = ok and os.path.isfile(os.path.join(ROOT, path)) and runs.returncode == 2 and runs.stdout.strip() in {f"[{a}] in" for a in wanted}
+        ok = ok and os.path.isfile(os.path.join(ROOT, path)) and runs.returncode == 2 and runs.stdout.strip() == f"[{ARGS.get((event, matcher, name), '')}] in"
         failed += not ok
         print(("ok   " if ok else "FAIL ") + f"{event} {name}: exit {gone.returncode}, {'says: ' + said if said else 'silent'}")
 print(f"{failed} failed")
