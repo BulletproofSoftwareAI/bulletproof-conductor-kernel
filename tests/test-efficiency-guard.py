@@ -73,6 +73,13 @@ os.rename(os.path.join(WORK, "conductor-state.json"), os.path.join(WORK, "workfl
 with open(os.path.join(WORK, "workflow-state.json"), "w", encoding="utf-8") as fh:
     fh.write('{"workflow_status": "in_progress"}')
 check(hook("Agent", AGENT).get("updatedInput") == FOREGROUND, "a workflow-state.json counts too")
+state(workflow_status="completed")
+check(hook("Agent", AGENT).get("updatedInput") == FOREGROUND, "a finished conductor-state.json does not hide it")
+state(workflow_status="in_progress", run_mode={"session_id": "another"})
+check(hook("Agent", AGENT).get("updatedInput") == FOREGROUND, "nor does another session's workflow")
+with open(os.path.join(WORK, "workflow-state.json"), "w", encoding="utf-8") as fh:
+    fh.write('{"workflow_status": "completed"}')
+check(not hook("Agent", AGENT), "two workflows, none of them this session's and unfinished: the call is left alone")
 
 agents = glob.glob(os.path.join(ROOT, "agents", "*.md"))
 missing = [os.path.basename(p) for p in agents if not re.search(r"(?m)\A---\n(?:(?!---\n).*\n)*?autoCompactWindow: 150000\n", open(p, encoding="utf-8").read())]

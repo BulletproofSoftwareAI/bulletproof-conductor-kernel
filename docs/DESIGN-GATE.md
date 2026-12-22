@@ -12,6 +12,13 @@ On a STANDARD, MAJOR or CRITICAL run in the dev domain, Phase 3 starts only when
 
 `record-run.py` is short for `python3 <kernel>/scripts/record-run.py`, run in the project folder (or with `--project DIR`).
 
+**Two state files in one folder** (`conductor-state.json` and `workflow-state.json`). A run that goes on counts, and a finished one does not hide it. Finished runs count only when none goes on.
+
+- `design` and `accept-plan` record for the one run there is and print its file. With more than one they refuse, name them, and you choose with `--state <file>`.
+- `gate` is satisfied only if it is for every such run, and it names the file and the run of each.
+- A state file that cannot be read refuses all three commands and a builder's dispatch. Repair it, or move it out of the folder if its run is over.
+- The hook on a state write judges the file that is written.
+
 ## The rules file
 
 ```json
@@ -40,11 +47,15 @@ On a STANDARD, MAJOR or CRITICAL run in the dev domain, Phase 3 starts only when
 
 ## Records
 
-`.conductor/runs/design-red.json` and `design-green.json` have the format `bulletproof.design-run.v1` (`schemas/design-run.v1.schema.json`): for each rule its requirements, test, result, time, exit code, commit, output hash and code fingerprint, which is the one of `docs/RECORDED-RUNS.md`. `design-plans.json` holds the SHA-256 of each accepted plan. `design-summary.json` (`bulletproof.design-summary.v1`) is written each time a gate finds the design in order: the judged code, what is to be reviewed, `dropped_by_operator` (finding, severity, question, words, date) and `files`, the path, SHA-256 and size of the design and its record files, for a release gate or a dossier to bind; the state and the test outputs are not in it. Tools cannot write these files; `record-run.py` does.
+`.conductor/runs/design-red.json` and `design-green.json` have the format `bulletproof.design-run.v1` (`schemas/design-run.v1.schema.json`): for each rule its requirements, test, result, time, exit code, commit, output hash and code fingerprint, which is the one of `docs/RECORDED-RUNS.md`. `design-plans.json` holds the SHA-256 of each accepted plan. `design-summary.json` (`bulletproof.design-summary.v1`) is written each time a gate finds the design in order, and removed when a gate refuses it: the judged code, what is to be reviewed, `dropped_by_operator` (finding, severity, question, words, date) and `files`, the path, SHA-256 and size of the design and its record files, for a release gate or a dossier to bind; the state and the test outputs are not in it. Tools cannot write these files; `record-run.py` does.
 
 A record belongs to the workflow it was made in: a later one in the same folder records its own runs (a rule the existing code meets by then says so in `already_met`) and accepts its own plan. A failing run holds for the rule as it was written, with its text, kind, test and `findings`; a finding added to a rule later needs a new failing run.
 
 Once Phase 3 has started, a rule keeps its first failing run. One whose text, kind or test is changed needs a new one, and the gate names it for review. If its test file or the test command differs at `--green`, the run counts, and the record and the gate name the rule as "test changed after the failing run" (or "test command changed ..."), for the reviewer. `already_met` cannot replace a failing run then. The hash is of the whole file, so a test added to it names every rule of that file. From Phase 3 on, put the test that closes a finding into a new file and name that file in the finding's rule: `--red` and `--green` then record it, and the other rules stay unchanged. A test file that no rule names is covered only by the project's declared checks (`record`).
+
+**Records lost after the code was written** (a deleted `.conductor/runs/`, a fresh clone): take the code out, for example with git, run `design --red`, put the code back, then run `design --green` and `record`. `already_met` is no way out for code of this run.
+
+**A renamed test counts as a changed rule.** In Phase 3 keep the name the rule was recorded failing with. If the new name must stay, take the same way: code out, `--red`, code back, `--green`, `record`.
 
 The hooks write into `.conductor/runs/` only in a project that has `.conductor/checks.json` or `.conductor/design.json`. Elsewhere a run is judged in the same way but not remembered, so the note about an older run repeats.
 
@@ -73,8 +84,10 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 - **A session started outside the project's folder.** Without a state file on the way up a builder is not judged; a note says so.
 - **Who writes code.** A planning builder, another agent or the orchestrator itself can write code; only the listed agents' dispatches are judged.
 - **Builders started from a Workflow script.** Claude Code (tried with 2.1.355) shows the hook no Agent call for them, and its SubagentStart event cannot stop them, so they start without a check of the plan or the failing tests. The state write into Phase 3 and both later gates still judge the run.
+- **An open finding, also a CRITICAL or HIGH one.** This gate judges findings that were closed. An open CRITICAL one is refused later, by the release candidate gate of conductor-dev, unless an exception with a reason names it. That gate also refuses a run the review budget stopped or a finding it marked as blocking the run. Any other open HIGH one is refused by neither gate: read `review-budget.py report` before a release.
+- **A finding's id named in a rule before the finding exists.** Ids can be guessed, so a rule whose test failed early can list ids in advance and then counts as the test of those findings. The reviewer compares the rule's text with the finding.
 - **Findings that were never recorded** as a review round, and whether the severity in the state is the reviewer's.
 - **Whether the operator really answered.** The hook keeps what Claude Code hands it as the result of the question tool. An agent can forge that with a shell command that writes the record or calls the hook, and it words the question itself, so the summary keeps the question.
-- **Going back to Phase 2** allows rules to be changed or removed. `design-red.json` keeps the first form of each under `revised`, and the gate names them for review. A state without an id or start time has no such memory, and one whose id is changed or taken away counts as another workflow.
+- **Going back to Phase 2** allows rules to be changed or removed. `design-red.json` keeps the first form of each under `revised`, and the gate names them for review. A state without an id or start time has no such memory: it also takes over the records and the accepted plan of an earlier run without one in the same folder, and so does a run whose start "time" is only the same date. Give each run a `workflow_id`, or an `initiated_at` with the time. A run whose id is changed or taken away counts as another workflow.
 - **A shell command** that writes the state, the records or the phase record (`docs/RECORDED-RUNS.md`, REQ-E-13), and a machine without Python 3.9+, where the hook passes with a note.
 - **Built packages in the release gate's `artifacts/` folder** (`.whl`, `.tar.gz`, `.tgz`, `.zip`) are outside the fingerprint, so code a project loads from one there is not seen.

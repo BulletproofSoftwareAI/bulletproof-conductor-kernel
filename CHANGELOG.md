@@ -14,6 +14,8 @@ A minor version: runs that passed before can be refused.
   - A rule changed or removed after Phase 3 had begun, and a changed test or test command, is named at the gate for review.
   - `.conductor/runs/design-summary.json` (`bulletproof.design-summary.v1`) names the judged design's files by hash, for a release gate or a dossier.
   - A rule can carry the requirements it proves, the findings it closes and `legal_refs`, which `--red` copies to `BRD-tracker.json`.
+  - With `conductor-state.json` and `workflow-state.json` in one folder, a finished run does not hide the one that goes on: `design` and `accept-plan` record for the one run or ask for `--state <file>`, and `gate` is satisfied only if it is for every run that goes on. A state file that cannot be read refuses.
+  - **Limit:** an open review finding does not stop this gate, whatever its severity. The release candidate gate of conductor-dev refuses an open CRITICAL one and a run the review budget stopped; any other open HIGH one is refused by neither.
 - `tests/test-design-gate.py`: every case runs the shipped hooks, among them a small project from an empty folder to `pre_release` without a refusal.
 
 ### Changed
@@ -30,6 +32,7 @@ A minor version: runs that passed before can be refused.
   - The code fingerprint is made of the files' own bytes. Its format, and its value for a clean checkout, stay the same.
   - A symbolic link that leaves the repository refuses the gate and the recording, and the refusal says what to do. Runs that passed before with such a link are refused now.
   - A state file reached through a symbolic link is judged in the link's own project as well.
+- `scripts/efficiency-guard.py`: a finished `conductor-state.json` no longer hides a running workflow in `workflow-state.json`, whose agents then stayed in the background in a headless session.
 - When a hand-written record cannot be moved aside, the message says so instead of "was moved".
 - **A run recorded after a release gate round can be tied to the release.** The code fingerprint leaves out the files the release gate writes under `.conductor/rc/<tag>/` and `compliance-evidence/attestations/`, by exact name; any other file there still counts. Where such files were there when a run was recorded, the run now reads as "of other code than is here now": record it again.
 - **A hook whose script is gone no longer blocks agents.** When a plugin update removes the running version in the middle of a session, its hook lines still run. python3 then exits 2, which Claude Code reads as a block: in a real session every Agent call was refused by the missing `scripts/efficiency-guard.py`, a hook that only saves tokens. Every line in `hooks/hooks.json` now looks for its script first. If it is gone, the help hooks (`session-start.sh`, `efficiency-guard.py`) do nothing, and the gates (`post-state-write.sh`, `code-gate-runs.sh`) say `NOT CHECKED` with the script's name and ask for a restart of Claude Code. **Limit:** they do not block without their script, so that gate is not enforced until the restart. `tests/test-hook-missing-script.py` (new CI step) runs every line with its script missing and with a script in its place.

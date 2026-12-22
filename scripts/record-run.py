@@ -890,12 +890,17 @@ def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None, state: dict[s
         entry.get("result") == ("passed" if rule.get("already_met") else "failed")
 
 
+TAKE_OUT = (f"take the code out (for example with git), run `{SELF} design --red`, put the code back, then run "
+            f"`{SELF} design --green` and `{SELF} record`")
+
+
 def _still_judged(state: dict[str, Any]) -> list[str]:
     """Why a run that no longer names a judged tier or domain is judged."""
     if _judged(state):
         return []
     return ["this run was of a judged tier and domain before and stays so: only a new workflow, with an id or start "
-            "time of its own, is not"]
+            "time of its own, is not. If this write starts one, write its first phase first (current_phase.number below "
+            "3), then this write"]
 
 
 def _green_holds(rule: dict[str, Any], entry: dict[str, Any] | None, state: dict[str, Any]) -> bool:
@@ -914,9 +919,11 @@ def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
     bad = [rid for rid, rule in design["rules"].items() if not _red_holds(rule, red.get(rid), state) or
            (fresh and red[rid].get("test_sha256") != _sha(project / rule["file"]))]
     reasons = [f"no recorded run before the code for {', '.join(bad)} as it is written now (its text, kind, test and "
-               f"findings count): put a changed rule back, or write the tests, {how}"] if bad else []
+               f"findings count): put a changed rule back, or write the tests, {how}. If the code is already there and its "
+               f"records are lost or were never made, {TAKE_OUT}"] if bad else []
     if not bad and all(r.get("already_met") for r in design["rules"].values()):
-        reasons.append(f"no rule has a failing test, so nothing is left to build: add the rules of the new code, {how}")
+        reasons.append(f"no rule has a failing test, so nothing is left to build: add the rules of the new code, {how}. "
+                       f"If that code is already there, {TAKE_OUT}")
     return reasons + _still_judged(state) if reasons else []
 
 
@@ -967,6 +974,7 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
     reasons = judge_start(project, state, fresh=False)
     design = load_design(project)
     if design is None:
+        _drop_summary(project)
         return reasons, []
     rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
     gone = [rid for rid, entry in red.items() if rid not in rules and _same_run(entry, state)]
@@ -1012,8 +1020,19 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
     if not reasons:
         _save_summary(project, {"workflow": _identity(state), "judged_at": _now(), "code": now(), "rules": len(rules),
                                 "to_review": review, "dropped_by_operator": dropped})
+    else:
+        _drop_summary(project)
     return reasons, [f"{len(rules)} design rules passed", *review,
                      *(f"dropped by the operator: {d['finding']} \"{d['words']}\" {d['at']}" for d in dropped)]
+
+
+def _drop_summary(project: Path) -> None:
+    """A refusal leaves no summary of an earlier judgement behind."""
+    try:
+        ensure_runs_dir(project / ".conductor" / "runs")  # not through a link
+        (project / ".conductor" / "runs" / "design-summary.json").unlink()
+    except (OSError, RunError):
+        pass
 
 
 def _save_summary(project: Path, data: dict[str, Any]) -> None:
@@ -1024,7 +1043,7 @@ def _save_summary(project: Path, data: dict[str, Any]) -> None:
     try:
         _save_record(project, "design-summary.json", {"format": "bulletproof.design-summary.v1", **data, "files": files})
     except (OSError, RunError):
-        pass  # the gate is judged from the records themselves
+        _drop_summary(project)  # the gate is judged from the records themselves
 
 
 def _phase(state: dict[str, Any]) -> float | None:
@@ -1174,13 +1193,18 @@ def _is_agent(name: Any, listed: list[str]) -> bool:
         plain(name) in (plain(full), plain(full.partition(":")[2] or full)) for full in listed)
 
 
+def _state_files(folder: Path) -> list[Path]:
+    """The folder's state files, also one that cannot be read, such as a link to nothing."""
+    return [folder / n for n in STATE_FILES if os.path.lexists(folder / n)]
+
+
 def _states(cwd: Any) -> list[Path]:
     """Every state file from the folder upward, inside its git repository, and those of the session's project."""
     found: list[Path] = []
     for start in filter(None, (cwd or ".", os.environ.get("CLAUDE_PROJECT_DIR"))):
         here = Path(os.path.abspath(start))
         for folder in (here, *here.parents):
-            found += [folder / n for n in STATE_FILES if (folder / n).is_file() and folder / n not in found]
+            found += [path for path in _state_files(folder) if path not in found]
             if (folder / ".git").exists():
                 break
     return found
@@ -1271,8 +1295,12 @@ def _hook_answer() -> int:
     for path in _states(payload.get("cwd")) if chosen else []:
         try:
             state = _read_state(path)
-        except RunError:
-            continue
+        except RunError as exc:
+            if not _opted_in(path.parent):
+                continue
+            print(json.dumps({"systemMessage": f"OPERATOR'S ANSWER NOT KEPT (design gate): {exc}, and it may be the run "
+                                               "the answer is for. Repair the file, then ask the question again"}))
+            return 0
         if not _unattended(state) and _opted_in(path.parent):
             runs.append((path.parent, state))
     runs.sort(key=lambda run: _finished(run[1]))  # else the nearest first
@@ -1301,9 +1329,41 @@ def _picked(words: str, labels: list[str], several: bool) -> list[str]:
     return []
 
 
-def _project_state(project: Path) -> dict[str, Any]:
-    path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
-    return _read_state(path) if path else {}
+def _runs(project: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """The runs a command in this folder is about: every one that goes on, or, when none does, the finished ones.
+    A state file that cannot be read refuses: it may hold the run that goes on."""
+    files = _state_files(project)
+    runs, unread = [], []
+    for i, path in enumerate(files):
+        try:
+            state = _read_state(path)
+        except RunError as exc:
+            unread.append(str(exc))
+            continue
+        if os.path.realpath(path) not in map(os.path.realpath, files[:i]):  # not one file under both names
+            runs.append((path, state))
+    if unread:
+        raise RunError(f"{'; '.join(unread)}. Repair the file, or move it out of the folder if its run is over")
+    return [run for run in runs if not _finished(run[1])] or runs
+
+
+def _run_name(path: Path, state: dict[str, Any]) -> str:
+    return f"{path.name} (run {_identity(state) or 'without an id or start time'}, {_tier_of(state)})"
+
+
+def _one_run(project: Path, chosen: str | None) -> tuple[dict[str, Any], str]:
+    """The run to record for, and its name: the only one, or the one whose state file was named."""
+    runs = _runs(project)
+    if chosen is not None:
+        named = [run for run in runs if chosen == run[0].name or os.path.abspath(chosen) == os.path.abspath(run[0])]
+        if not named:
+            raise RunError(f"--state {chosen} names no run to record for; this folder has: "
+                           f"{', '.join(_run_name(*run) for run in runs) or 'no state file'}")
+        runs = named
+    if len(runs) > 1:
+        raise RunError(f"this folder has {len(runs)} runs: {' and '.join(_run_name(*run) for run in runs)}. Say which "
+                       "one with `--state <file>`, or move the state file of a run that is over out of the folder")
+    return (runs[0][1], _run_name(*runs[0])) if runs else ({}, "")
 
 
 def _plan_sections(text: str) -> dict[str, str]:
@@ -1331,7 +1391,8 @@ def cmd_accept_plan(args: argparse.Namespace) -> int:
         if sections["questions"].strip(" .-*").casefold() != "none":
             raise RunError(f"{args.plan} has open questions: answer them, have the builder write the answers into the "
                            f"plan and `none` under Questions, then accept it")
-        entry = {"sha256": _sha(full), "accepted_at": _now(), "workflow": _identity(_project_state(project))}
+        state, run_name = _one_run(project, args.state)
+        entry = {"sha256": _sha(full), "accepted_at": _now(), "workflow": _identity(state)}
         with _locked(project):
             plans = _load_record(project, "design-plans.json", "plans")
             plans[args.plan] = entry
@@ -1341,6 +1402,8 @@ def cmd_accept_plan(args: argparse.Namespace) -> int:
         return 2
     print(f"ACCEPTED {args.plan} (sha256 {plans[args.plan]['sha256'][:16]}...). Assumptions: "
           f"{' '.join(sections['assumptions'].split())[:400]}")
+    if run_name:
+        print(f"RECORDED FOR {run_name}")
     return 0
 
 
@@ -1382,7 +1445,7 @@ def cmd_design(args: argparse.Namespace) -> int:
         if design is None:
             raise RunError(f"there is no {DESIGN_FILE} (docs/DESIGN-GATE.md)")
         rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
-        state = _project_state(project)
+        state, run_name = _one_run(project, args.state)
         building = (_phase(state) or 0) >= 3
         want = "green" == args.run
         todo = rules if want else {
@@ -1398,15 +1461,19 @@ def cmd_design(args: argparse.Namespace) -> int:
             before = red.get(rid, {}) if want else {}
             entry["test_changed_after_red"] = bool(before) and before.get("test_sha256") != entry["test_sha256"]
             entry["command_changed_after_red"] = bool(before) and before.get("command") != entry["command"]
-            if entry["result"] != ("passed" if passes else "failed"):
+            had = not want and building and entry["result"] == "passed" and _same_run(red.get(rid, {}), state) \
+                and red[rid].get("result") == "failed"
+            if had:
+                problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} passes on the code, but the rule has a "
+                                f"failing run from before it, with the test {red[rid].get('test')!r}: put the rule and "
+                                "its test back as they were (name, text, kind and findings count) and run `design "
+                                f"--green`, or {TAKE_OUT}")
+            elif entry["result"] != ("passed" if passes else "failed"):
                 hint = "" if want or entry["result"] != "passed" else \
-                    "; it must fail before the code, or say in already_met which existing code meets it"
+                    ("; it must fail before the code: if the code that meets it was written in this run, "
+                     f"{TAKE_OUT}; if it is older, name it in already_met")
                 problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} is {entry['result']}, not "
                                 f"{'passed' if passes else 'failed'} (.conductor/runs/{entry['output_file']}){hint}")
-            elif not want and building and entry["result"] == "passed" and rid in red and _same_run(red[rid], state) \
-                    and red[rid].get("result") == "failed":
-                problems.append(f"REFUSED {rid}: its test failed before the code, so already_met cannot stand for it: "
-                                "take already_met out and record --green")
             elif not want:
                 new[rid] = entry
         if want:
@@ -1433,6 +1500,8 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"record-run: {exc}", file=sys.stderr)
         return 2
     print("\n".join(problems), end="\n" if problems else "")
+    if run_name:
+        print(f"RECORDED FOR {run_name}")
     met = [rid for rid, r in rules.items() if r.get("already_met")]
     if want:
         print(f"DESIGN GREEN: {len(rules) - len(problems)} of {len(rules)} rules passed")
@@ -1459,23 +1528,32 @@ def cmd_design(args: argparse.Namespace) -> int:
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
+    project = Path(args.project)
     try:
-        gates, project = load_gates(), Path(args.project)
+        gates = load_gates()
         now = _code_now(project)
-        ok, reasons, backing = judge_gate(project, args.gate, gates, now)
-        state_path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
-        state = _read_state(state_path) if state_path else None
-        scope = design_scope(project, state_path.name, state)[0] if state is not None else "off"
-        if scope == "judge":
-            design_reasons, design_backing = judge_design(project, state, now)
-            reasons, backing = reasons + design_reasons, backing + design_backing
-        elif scope == "older":
-            backing.append(OLDER_RUN)
-        ok = not reasons
+        _, reasons, backing = judge_gate(project, args.gate, gates, now)
+        runs = _runs(project)
+        refused = False
+        for path, state in runs:  # satisfied only if it is for every run that goes on
+            name = _run_name(path, state)
+            scope = design_scope(project, path.name, state)[0]
+            if scope == "judge":
+                why, backs = judge_design(project, state, now)
+                refused = refused or bool(why)
+                reasons += [f"{name}: {'; '.join(why)}"] if why else []
+                backing.append(f"{name}: {'; '.join(backs)}")
+            else:
+                backing.append(f"{name}: {OLDER_RUN if scope == 'older' else 'the design gate is not for this run'}")
+        if refused:
+            _drop_summary(project)  # also one that another run's judgement has just written
+            if len(runs) > 1:
+                reasons.append("if one of these runs is over, move its state file out of the folder")
     except RunError as exc:
+        _drop_summary(project)
         print(f"REFUSED {args.gate}: cannot judge the gate: {exc}")
         return 1
-    if ok:
+    if not reasons:
         print(f"SATISFIED {args.gate}: " + "; ".join(backing))
         return 0
     print(f"REFUSED {args.gate}: " + "; ".join(reasons))
@@ -1883,12 +1961,14 @@ def main(argv: list[str] | None = None) -> int:
     h.set_defaults(func=cmd_hook)
     d = sub.add_parser("design", help="run the tests of .conductor/design.json and record them")
     d.add_argument("--project", default=".")
+    d.add_argument("--state", help="the state file of the run to record for, when the folder has more than one")
     which = d.add_mutually_exclusive_group(required=True)
     which.add_argument("--red", dest="run", action="store_const", const="red", help="before the code: they must fail")
     which.add_argument("--green", dest="run", action="store_const", const="green", help="on the code: they must pass")
     d.set_defaults(func=cmd_design)
     a = sub.add_parser("accept-plan", help="record that a builder's plan was read and accepted")
     a.add_argument("--project", default=".")
+    a.add_argument("--state", help="the state file of the run to record for, when the folder has more than one")
     a.add_argument("--plan", required=True, help="the plan file, relative to the project")
     a.set_defaults(func=cmd_accept_plan)
     args = ap.parse_args(argv)
