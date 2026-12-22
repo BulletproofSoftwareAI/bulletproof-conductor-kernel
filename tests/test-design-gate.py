@@ -1453,6 +1453,122 @@ def test_findings():
         check("findings: a test that never failed does not close one", dec == "deny" and "FIX-1" in why, why)
 
 
+def test_single_reasons():
+    """Cases where one rule alone refuses: without it nothing else in the kernel would."""
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t)
+        write_design(p, RULES[:2] + [{**RULES[2], "file": str(p / "tests/check.py")}])
+        code, out, err = design(p, "--red")
+        check("single: an absolute path is refused inside the project too", code != 0 and "AC-1" in out + err, out + err)
+        put(p, "tests/check.py", TESTS + "\n# -c\n")
+        write_design(p, RULES[:2] + [{**RULES[2], "test": "-c"}])
+        code, out, err = design(p, "--red")
+        check("single: a test name that reads as an option is refused although its file has it",
+              code != 0 and "does not start with" in out + err, out + err)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, rules=RULES + [rule("AC-2", "acceptance", "test_old", already_met="src/old.py does it")])
+        design(p, "--red")
+        check("single: control, with a rule that failed Phase 3 may start", write_hook(p, state(3))[0] is None)
+        write_design(p, [rule("AC-2", "acceptance", "test_old", already_met="src/old.py does it")],
+                     none={"security": "no input", "privacy": "no data"})
+        dec, why, _, _ = write_hook(p, state(3))
+        check("single: Phase 3 does not start on rules that are all met already",
+              dec == "deny" and "nothing is left to build" in why, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        write_design(p, run={"timeout_s": 20, "argv": [
+            sys.executable, "-c", "import pathlib, subprocess, sys; pathlib.Path('made.txt').write_text('x'); "
+            "sys.exit(subprocess.call([sys.executable, *sys.argv[1:]]))", "{file}", "{test}"]})
+        design(p, "--green")
+        made = (p / "made.txt").is_file()
+        (p / "made.txt").unlink(missing_ok=True)
+        record(p)
+        dec, why, _, _ = write_hook(p, state(3, vs=PASSED))
+        check("single: tests that changed the project back no gate, also when the change is taken back",
+              made and dec == "deny" and "changed the project" in why, (made, why))
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3, initiated_at="2026-12-01T00:00:00Z"), design=False)
+        sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+        put(p, "conductor-state.json", state(2))
+        check("single: the Phase 3 of the workflow before does not make a new one in Phase 2 an older run",
+              write_hook(p, state(3))[0] == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        design(p, "--red")
+        put(p, "tests/check.py", TESTS.replace('app.clean("") is None', 'hasattr(app, "clean")'))
+        code, out, err = design(p, "--red")
+        put(p, "src/app.py", CODE)
+        design(p, "--green")
+        check("single: in Phase 3 a changed test that still fails keeps its first record",
+              get(p, ".conductor/runs/design-green.json")["rules"].get("SEC-1", {}).get("test_changed_after_red") is True,
+              out + err)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2))
+        without = PLAN.replace("## Approach\nOne function.\n", "")
+        code, _, err = accept(p, text=without.replace(
+            "## Files\nsrc/app.py\n", "## Files\nsrc/app.py\n```md\n## Approach\nOne function.\n```\n"))
+        check("single: a heading inside a code block is no section of the plan", code != 0 and "Approach" in err, err)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        design(p, "--green")
+        check("single: control, with every record the gate may be set", write_hook(p, state(3, vs=PASSED))[0] is None)
+        (p / ".conductor/runs/test.json").unlink()
+        for path in (p / ".conductor/runs").glob("*seen*"):
+            path.unlink()
+        dec, why, _, _ = write_hook(p, state(3, "MINOR", vs=PASSED))
+        check("single: a tier lowered in the write that sets the gate does not relax the checks",
+              dec == "deny" and "`test`" in why, why)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t, st=state(3, domain="soc"))
+        landed(p, state(3, domain="soc"))
+        gates = state(3, vs=PASSED, domain="soc")
+        check("single: control, the gate of a run the design gate is not for may be set", write_hook(p, gates)[0] is None)
+        landed(p, gates)
+        dec, why, _, _ = write_hook(p, state(3, vs=PASSED))
+        check("single: a gate accepted earlier is judged again before the run becomes one the design gate is for",
+              dec == "deny" and "design --green" in why, why)
+    drop, fid = "Drop 3:security_impl:F-1", "3:security_impl:F-1"
+    low = {"id": "BL-1", "finding_id": "M-1", "phase": "3", "gate": "qa_tests", "severity": "LOW", "status": "open"}
+
+    def one_finding(**more):
+        st = findings_state(status="open")
+        st["review_budget"]["backlog"] = [low]
+        return st | more
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t, st=one_finding())
+        write_design(p, dropped=[{"findings": [fid], "reason": "line 7 checks it"}])
+        design(p, "--green")
+        record(p)
+        answer(p, "Which?", [drop, "Keep"], drop)
+        check("single: control, the operator's answer drops the finding", gate(p, "post_implementation")[0] == 0,
+              gate(p, "post_implementation"))
+        new = {"initiated_at": "2026-12-23T00:00:00Z"}
+        put(p, "conductor-state.json", state(2, **new))
+        put(p, "src/app.py", "")
+        design(p, "--red")
+        put(p, "conductor-state.json", one_finding(**new))
+        put(p, "src/app.py", CODE)
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p, "post_implementation")
+        check("single: an answer given in the workflow before drops nothing in this one", code == 1 and fid in out, out)
+        answer(p, "Which?", [drop, "Keep"], drop)
+        check("single: control, asked again it does", gate(p, "post_implementation")[0] == 0, gate(p, "post_implementation"))
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t, st=one_finding())
+        kept = lambda where: get(p, where + ".conductor/runs/design-answers.json").get("answers") or {}
+        answer(p, "Which?", [drop, "Keep"], f"{drop}, but never do this", multi=True)
+        check("single: an option followed by typed text is no drop", kept("") == {}, kept(""))
+        put(p, "inner/conductor-state.json", state(3, initiated_at="inner"))
+        put(p, "inner/.conductor/checks.json", {})
+        sh("bash", LAUNCHER, "--answer", stdin=json.dumps({
+            "tool_name": "AskUserQuestion", "cwd": str(p / "inner"), "tool_input": {"questions": [
+                {"question": "Which?", "options": [{"label": drop}, {"label": "Keep"}]}]},
+            "tool_response": {"answers": {"Which?": drop}}}))
+        check("single: the answer goes to the run that has the finding, not to the nearest",
+              fid in kept("") and kept("inner/") == {}, (kept(""), kept("inner/")))
+
+
 def test_end_to_end():
     """From an empty folder to pre_release at STANDARD, following docs/DESIGN-GATE.md, through every kernel hook."""
     refusals = []
