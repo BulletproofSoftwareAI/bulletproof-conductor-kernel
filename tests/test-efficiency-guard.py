@@ -34,10 +34,10 @@ def state(**fields):
         json.dump({"workflow_status": "in_progress", **fields}, fh)
 
 
-def hook(tool, given, entry="sdk-cli", raw=None, **event):
+def hook(tool, given, entry="sdk-cli", raw=None, attended="0", **event):
     if not COMMAND:
         return {"missing": "no efficiency-guard in hooks.json"}
-    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_CODE_ENTRYPOINT": entry}
+    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_CODE_ENTRYPOINT": entry, "CLAUDE_CODE_SESSION_ATTENDED": attended}
     event = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": WORK, "tool_name": tool, "tool_input": given, **event}
     done = subprocess.run(["bash", "-c", COMMAND[0]], input=raw or json.dumps(event), text=True, capture_output=True, env=env)
     if done.returncode:
@@ -56,6 +56,7 @@ os.mkdir(os.path.join(WORK, "src"))
 check(hook("Task", AGENT, cwd=os.path.join(WORK, "src")).get("updatedInput") == FOREGROUND, "also Task, and in a directory below the workflow")
 check(hook("Agent", AGENT, cwd="/", agent_type="conductor-dev:conductor", agent_id="a").get("updatedInput") == FOREGROUND, "a conductor agent, in any directory")
 for name, answer in (("interactive session", hook("Agent", AGENT, entry="cli")), ("auto mode", hook("Agent", AGENT, permission_mode="auto")),
+                     ("a person attends an SDK session", hook("Agent", AGENT, entry="sdk-ts", attended="1")),
                      ("already in the foreground", hook("Agent", FOREGROUND)), ("a fork", hook("Agent", {**AGENT, "subagent_type": "fork"})),
                      ("a polling command: only the prompt discourages it", hook("Bash", {"command": "sleep 60; cat x"})),
                      ("no workflow", hook("Agent", AGENT, cwd="/")), ("input that is not JSON", hook("Agent", AGENT, raw="not json"))):
@@ -79,6 +80,17 @@ check(agents and not missing, "every agent sets autoCompactWindow: 150000", miss
 with open(os.path.join(ROOT, "lib", "dispatcher-core.md"), encoding="utf-8") as fh:
     core = fh.read()
 check("### 2.10 Waiting for Agents (No Polling)" in core and "Never wait with `sleep`" in core and "claude --autocompact 150k" in core, "the canonical block has both rules")
+
+wait = re.search(r"`(while kill -0 .*?)`", core).group(1)
+for code, expected in (("exit 0", 0), ("exit 1", 1), ("still working", 1)):
+    log = os.path.join(WORK, "log")
+    with open(log, "w", encoding="utf-8") as fh:
+        fh.write(code + "\n")
+    done = subprocess.run(["bash", "-c", wait.replace("<pid>", "999999").replace("<log>", log)], capture_output=True)
+    check(done.returncode == expected, f"the documented wait for a long command returns {expected} after {code!r}")
+check("curl -sf --max-time 5 --retry 60" in core, "the documented wait for a service cannot hang on a silent one")
+with open(os.path.join(ROOT, "skills", "workflow-reference", "references", "phase-workflows.md"), encoding="utf-8") as fh:
+    check("Only software without concurrent callers" in fh.read(), "the kernel names the same exception as conductor-dev")
 
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)

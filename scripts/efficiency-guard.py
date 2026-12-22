@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """efficiency-guard.py: PreToolUse hook that saves tokens in a conductor workflow (docs/EFFICIENCY.md).
 
-In a headless session (claude -p, the Agent SDK) it changes every agent dispatch to a foreground one,
+In a headless session (claude -p, the Agent SDK without a person attending) it changes every agent dispatch to a foreground one,
 so the call returns when the agent is done and there is nothing to poll. It never denies a call, it
 changes nothing but `run_in_background`, and it is not a security control. Always exits 0; on an
 internal error it leaves the call as it is and says so on stderr.
@@ -41,7 +41,7 @@ def decide(event, env):
     # In auto mode a call whose input a hook changed can be refused, so it is left alone there. A fork
     # always runs in the background.
     if (event.get("tool_name") not in ("Agent", "Task") or not env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
-            or event.get("permission_mode") == "auto" or given.get("run_in_background") is False
+            or env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" or event.get("permission_mode") == "auto" or given.get("run_in_background") is False
             or given.get("subagent_type") == "fork" or not in_workflow(event)):
         return None
     return {"updatedInput": {**given, "run_in_background": False}}
