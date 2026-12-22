@@ -65,6 +65,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -204,11 +205,11 @@ def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | 
 
 # ---------- the code fingerprint ----------
 
-def _git(project: Path, *args: str) -> bytes:
+def _git(project: Path, *args: str, stdin: bytes | None = None) -> bytes:
     # no repository-configured helper runs while the code is only being read (core.fsmonitor is a command)
     proc = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c",
                            "core.fileMode=true", "-C",
-                           str(project), *args], capture_output=True, timeout=GIT_TIMEOUT[0])
+                           str(project), *args], input=stdin, capture_output=True, timeout=GIT_TIMEOUT[0])
     if proc.returncode != 0:
         raise RunError(f"git {args[0]} failed: {proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
     return proc.stdout
@@ -245,38 +246,119 @@ def _blob_id(raw_len: int, chunks, algo: str) -> str:
     return h.hexdigest()
 
 
-def _worktree_entry(full: Path, algo: str) -> str | None:
-    """'<mode> <object id>' for a file as git would store it, so a run recorded on uncommitted changes keeps its
-    fingerprint once the same content is committed. None for a deleted file."""
-    if full.is_symlink():
+def _outside_link(full: Path, top: Path) -> None:
+    """Refuse a symbolic link that leaves the repository: what it points to can change without the code changing."""
+    target = os.path.realpath(full)
+    if target != os.devnull and Path(target) != top and top not in Path(target).parents:
+        raise RunError(f"{full.relative_to(top)} is a symbolic link to something outside the repository, so a change "
+                       f"there would not be seen; put the file itself in the repository, or add the link to .gitignore "
+                       f"and remove it from git")
+
+
+def _worktree_entry(full: Path, algo: str, known: str | None = None, attrs: dict[str, str] | None = None,
+                    crlf: bool = False) -> str | None:
+    """'<mode> <object id>' for what is on disk, as git would store it, so a run recorded on uncommitted changes keeps
+    its fingerprint once the same content is committed. None for a deleted file. `known` is the entry git has. The
+    file's own bytes count: git is not asked whether it changed, because its answer depends on commands and settings
+    of the repository. Two conversions are done here, both of content alone: CRLF line endings where git writes them
+    on checkout, and the pointer of a Git LFS file."""
+    try:
+        info = os.lstat(full)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise RunError(f"cannot read {full.name} to fingerprint the code: {exc.strerror or exc}") from None
+    mode_known, _, oid_known = (known or "").partition(" ")
+    if stat.S_ISLNK(info.st_mode):
         target = os.fsencode(os.readlink(full))
         return f"120000 {_blob_id(len(target), [target], algo)}"
-    if full.is_dir():  # a submodule or a nested repository: its checked-out commit
+    if stat.S_ISDIR(info.st_mode):  # a submodule or a nested repository: its checked-out commit
+        if not os.path.lexists(full / ".git"):  # asked there, git would answer for the repository around it
+            if mode_known != "160000":
+                return None  # a folder where a file was; its files are listed themselves
+            return known if not any(full.iterdir()) else "160000 unknown"  # a submodule that is not checked out
         try:
             return f"160000 {_git(full, 'rev-parse', 'HEAD').decode().strip()}"
         except (RunError, OSError, subprocess.TimeoutExpired):
             return "160000 unknown"
-    if not full.is_file():
+    if not stat.S_ISREG(info.st_mode):
         return None
-    mode = "100755" if os.access(full, os.X_OK) else "100644"
+    mode = "100755" if info.st_mode & 0o100 else "100644"
     try:
-        size = full.stat().st_size
         with open(full, "rb") as fh:
-            return f"{mode} {_blob_id(size, iter(lambda: fh.read(1 << 20), b''), algo)}"
+            if info.st_size > MAX_OUTPUT:
+                oid = _blob_id(info.st_size, iter(lambda: fh.read(1 << 20), b""), algo)
+                fh.seek(0)
+                raw, sha = b"", hashlib.sha256()
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    sha.update(chunk)
+                size, digest = info.st_size, sha.hexdigest()
+            else:
+                raw = fh.read()
+                size, digest = len(raw), ""
+                oid = _blob_id(size, [raw], algo)
     except OSError as exc:  # an unreadable file is a refusal, never a crash
         raise RunError(f"cannot read {full.name} to fingerprint the code: {exc.strerror or exc}") from None
+    if mode_known == "120000" and oid == oid_known:
+        return known  # core.symlinks=false: git writes a link as a file that holds its target
+    if oid != oid_known and attrs:
+        if attrs.get("filter") == "lfs" and size and not raw.startswith(LFS_POINTER):
+            pointer = LFS_POINTER + (f"\noid sha256:{digest or hashlib.sha256(raw).hexdigest()}\n"
+                                     f"size {size}\n").encode()
+            oid = _blob_id(len(pointer), [pointer], algo)
+        elif _checked_out_as_crlf(attrs, crlf, raw):
+            unix = raw.replace(b"\r\n", b"\n")
+            oid = _blob_id(len(unix), [unix], algo)
+    return f"{mode} {oid}"
+
+
+LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
+
+
+def _checked_out_as_crlf(attrs: dict[str, str], crlf: bool, raw: bytes) -> bool:
+    """Whether every line of `raw` ends in CRLF and git writes this file so (gitattributes(5): text, eol). `crlf`: the
+    repository's core.autocrlf or core.eol asks for CRLF."""
+    text, eol = attrs.get("text"), attrs.get("eol")
+    if text == "unset" or not raw.count(b"\n") == raw.count(b"\r\n") > 0:
+        return False
+    if text != "set" and eol != "crlf" and b"\0" in raw[:8000]:
+        return False  # git takes it for a binary file
+    return eol == "crlf" or (crlf and eol != "lf")
+
+
+def _wants_crlf(project: Path) -> bool:
+    def value(key: str) -> str:
+        try:
+            return _git(project, "config", "--get", key).decode("utf-8", "replace").strip().lower()
+        except RunError:  # not set
+            return ""
+    auto = value("core.autocrlf")
+    return auto in ("true", "yes", "on", "1") or (auto != "input" and value("core.eol") == "crlf")
+
+
+def _attributes(project: Path, paths: list[str]) -> dict[str, dict[str, str]]:
+    """The attributes that say how git converts each path. Reading them starts no command."""
+    if not paths:
+        return {}
+    names = "\0".join(paths).encode("utf-8", "surrogateescape") + b"\0"
+    fields = _git(project, "check-attr", "-z", "--stdin", "filter", "text", "eol", stdin=names).split(b"\0")
+    out: dict[str, dict[str, str]] = {}
+    for path, name, value in zip(fields[::3], fields[1::3], fields[2::3]):
+        if value != b"unspecified":
+            out.setdefault(path.decode("utf-8", "surrogateescape"), {})[name.decode()] = value.decode("utf-8", "replace")
+    return out
 
 
 def code_fingerprint(project: Path) -> dict[str, Any]:
     """{"commit", "fingerprint"}: the project as git would commit it now (every file at HEAD with every
     uncommitted change git does not ignore applied, by mode and object id), leaving out the build's own
-    bookkeeping (FINGERPRINT_EXCLUDE). The same content gives the same fingerprint committed or not."""
+    bookkeeping (FINGERPRINT_EXCLUDE). The same content gives the same fingerprint committed or not, and for a clean
+    checkout it is the one of `git ls-tree -r HEAD`: conductor-dev computes that one from the commit it releases."""
     project = project.resolve()
     try:
         top = Path(_git(project, "rev-parse", "--show-toplevel").decode().strip()).resolve()
     except (RunError, OSError, subprocess.TimeoutExpired):
         raise RunError(f"{project} is not in a git repository, so a run cannot be tied to the code") from None
-    prefix = "" if project == top else project.relative_to(top).as_posix() + "/"
     try:
         commit = _git(project, "rev-parse", "--verify", "-q", "HEAD").decode().strip()
     except RunError:
@@ -292,28 +374,28 @@ def code_fingerprint(project: Path) -> dict[str, Any]:
         raise RunError(f"{len(hidden)} tracked file(s) are marked assume-unchanged or skip-worktree (e.g. "
                        f"{hidden[0]}), so git cannot say whether they changed; clear the mark "
                        f"(git update-index --no-assume-unchanged --no-skip-worktree)")
-    tree: dict[str, str] = {}
-    if commit:  # ls-tree from inside the project lists paths relative to it
+    known: dict[str, str] = {}
+    if commit:  # both lists, from inside the project, give paths relative to it
         for item in [e for e in _git(project, "ls-tree", "-r", "-z", "HEAD", "--", ".").split(b"\0") if e]:
             meta, _, path = item.partition(b"\t")
-            rel = path.decode("utf-8", "surrogateescape")
-            if not _excluded(rel):
-                mode, _kind, oid = meta.decode().split(" ")
-                tree[rel] = f"{mode} {oid}"
-    # status lists paths relative to the repository's top
-    status = _git(project, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
-                  "--ignore-submodules=none", "--", ".")
-    for item in [e for e in status.split(b"\0") if e]:
-        path = item[3:].decode("utf-8", "surrogateescape")
-        if prefix and not path.startswith(prefix):
-            continue
-        rel = path[len(prefix):].rstrip("/")
-        if not _excluded(rel):
-            entry = _worktree_entry(top / path, algo)
-            if entry is None:
-                tree.pop(rel, None)
-            else:
-                tree[rel] = entry
+            mode, _kind, oid = meta.decode().split(" ")
+            known[path.decode("utf-8", "surrogateescape")] = f"{mode} {oid}"
+    for item in [e for e in _git(project, "ls-files", "-s", "-z", "--", ".").split(b"\0") if e]:
+        meta, _, path = item.partition(b"\t")
+        mode, oid, _stage = meta.decode().split(" ")
+        known.setdefault(path.decode("utf-8", "surrogateescape"), f"{mode} {oid}")
+    new = _git(project, "ls-files", "-z", "--others", "--exclude-standard", "--", ".").split(b"\0")
+    names = {e.decode("utf-8", "surrogateescape").rstrip("/") for e in new if e} | set(known)
+    paths = sorted(n for n in names if not _excluded(n))
+    attrs, crlf = _attributes(project, paths), _wants_crlf(project)
+    tree: dict[str, str] = {}
+    for rel in paths:
+        if (project / rel).is_symlink():
+            _outside_link(project / rel, top)
+        entry = _worktree_entry(project / rel, algo, known.get(rel), attrs.get(rel) or ({"text": ""} if crlf else None),
+                                crlf)
+        if entry is not None:
+            tree[rel] = entry
     digest = hashlib.sha256(("tree\n" + "\n".join(f"{k}\0{v}" for k, v in sorted(tree.items())))
                             .encode("utf-8", "surrogateescape"))
     return {"commit": commit, "fingerprint": "sha256:" + digest.hexdigest()}
@@ -1533,23 +1615,42 @@ def _hook(args: argparse.Namespace) -> int:
             return refuse(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
                           f"written by scripts/record-run.py only. Record a run with `scripts/record-run.py record`.")
         aside = target.with_name(f"{target.name}.tampered-{int(time.time())}")
+        fate = f"the written file was moved to {aside.name} and does not count"
         try:
             if target.exists():
                 os.replace(target, aside)
-        except OSError:
-            pass
+        except OSError as exc:
+            fate = (f"the written file could not be moved aside ({exc.strerror or type(exc).__name__}): delete it, or "
+                    f"it may be taken for a recorded run")
         return _block(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
-                      f"written by scripts/record-run.py only; the written file was moved to {aside.name} and does "
-                      f"not count. Record a run with `scripts/record-run.py record`.")
-    real = Path(file_path).resolve()  # a link is judged as the file it points to, in that file's project
+                      f"written by scripts/record-run.py only; {fate}. Record a run with `scripts/record-run.py "
+                      f"record`.")
+    real = Path(file_path).resolve()
     canon = {n.casefold(): n for n in STATE_FILES}  # case-insensitive file systems: one file, two spellings
     named = canon.get(os.path.basename(file_path).casefold())
     target = canon.get(real.name.casefold())
     if named is None and target is None:
         return 0
-    state_path = real if target is not None else Path(os.path.abspath(file_path))
-    state_name = target or named
-    gates = gates_cfg
+    # a link is judged as the file it points to, in that file's project, and in the project the link itself is in
+    here = Path(os.path.abspath(file_path))
+    places = [(real, target)] if target is not None else [(here, named)]
+    if target is not None and here.parent.resolve() != real.parent and _opted_in(here.parent):
+        places.append((here, named or target))
+    said = [_judge_state(pre, tool, ti, gates_cfg, path, str(name), refuse) for path, name in places]
+    refusals = [text for kind, text in said if kind == "refuse"]
+    notes = [text for kind, text in said if kind == "note"]
+    return refuse(" ".join(refusals)) if refusals else note(" ".join(notes)) if notes else 0
+
+
+def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any], state_path: Path, state_name: str,
+                 refuse_now: Any) -> tuple[str, str]:
+    """One state file write judged in the folder of `state_path`: ("refuse" | "note" | "", what to say)."""
+    def note(msg: str) -> tuple[str, str]:
+        return "note", msg
+
+    def refuse(reason: str) -> tuple[str, str]:
+        return "refuse", reason
+
     before_vs: dict[str, Any] = {}
     before: Any = {}
     raw_before = ""
@@ -1575,7 +1676,7 @@ def _hook(args: argparse.Namespace) -> int:
                           "with Write instead")
     else:
         if not state_path.is_file():
-            return 0
+            return "", ""
         try:
             text = state_path.read_text(encoding="utf-8")
         except (OSError, ValueError) as exc:
@@ -1588,7 +1689,7 @@ def _hook(args: argparse.Namespace) -> int:
         if workflow(text):  # a state the kernel's jq may still read must not pass unjudged
             return refuse(f"CODE GATE CHECK CANNOT READ {state_path.name} (W4-9): it is not a JSON object this "
                           f"check can parse, so its code gates cannot be judged; write it as plain JSON")
-        return 0
+        return "", ""
     project = state_path.parent
     seen_path = project / gates["runs_dir"] / "gate-status.json"
     rel_parts = Path(gates["runs_dir"]).parts
@@ -1618,7 +1719,7 @@ def _hook(args: argparse.Namespace) -> int:
     refusals, notes = [], []
     if not advisory and (pre and (_phase(state) or 0) >= 3 and ((_phase(before) or 0) < 3 or not _judged(before)) or any(
             _satisfying(vs.get(g), advisory) and seen_here.get(g) != vs.get(g) for g in gates["code_gates"])):
-        AT_STAKE[0] = refuse  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
+        AT_STAKE[0] = refuse_now  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
     scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
     if first:
@@ -1692,7 +1793,7 @@ def _hook(args: argparse.Namespace) -> int:
         return refuse(reason)
     if notes:
         return note(("CODE GATES NOT BACKED (W4-9): " if notes != [OLDER_RUN] else "") + " | ".join(notes))
-    return 0
+    return "", ""
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -685,6 +685,236 @@ def test_review_round_9():
             check(f"tier {zero!r} stays blocking (no MINOR fallback)", '"deny"' in out, out)
 
 
+def as_git_lists(p):
+    """The fingerprint computed from the commit alone, as a release gate computes it."""
+    out = subprocess.run(["git", "-C", str(p), "ls-tree", "-r", "-z", "HEAD"], check=True, capture_output=True).stdout
+    tree = {}
+    for item in [e for e in out.decode("utf-8", "surrogateescape").split("\0") if e]:
+        meta, _, path = item.partition("\t")
+        if not rr._excluded(path):
+            tree[path] = " ".join(meta.split(" ")[::2])
+    text = "tree\n" + "\n".join(f"{k}\0{v}" for k, v in sorted(tree.items()))
+    return "sha256:" + rr.hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def fp(p):
+    return rr.code_fingerprint(p)["fingerprint"]
+
+
+def test_fingerprint_is_of_the_files():
+    """The working copy's own bytes count, and nothing the repository's configuration names is started."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        marker = Path(tmp) / "ran"
+        (p / ".gitattributes").write_text("*.py filter=f\n")
+        (p / "src" / "gen.py").write_text("x = 1\nsafe() # GEN\n")
+        git(p, "config", "filter.f.clean", f"touch '{marker}'; grep -v GEN || true")
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "filtered")
+        marker.unlink(missing_ok=True)
+        record(p)
+        check("files: control, the recorded run is current", gate(p)[0] == 0, gate(p))
+        (p / "src" / "gen.py").write_text("x = 1\nboom() # GEN\n")
+        rc, out, _ = gate(p)
+        check("files: a same-size edit that git's view hides makes the run stale", rc == 1 and "other code" in out, out)
+        check("files: record and gate start no command the repository configures", not marker.exists())
+    with tempfile.TemporaryDirectory() as tmp:  # a submodule's own configuration is not used either
+        lib = Path(tmp) / "lib"
+        lib.mkdir()
+        (lib / "b.py").write_text("y = 1\n")
+        git(lib, "init", "-q")
+        git(lib, "add", "-A")
+        git(lib, "commit", "-q", "-m", "lib")
+        p = project(tmp)
+        git(p, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "vendor")
+        git(p, "commit", "-q", "-m", "submodule")
+        sub, marker = p / "vendor", Path(tmp) / "ran"
+        info = Path(subprocess.run(["git", "-C", str(sub), "rev-parse", "--absolute-git-dir"], check=True,
+                                   capture_output=True, text=True).stdout.strip()) / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_text("*.py filter=f\n")
+        git(sub, "config", "filter.f.clean", f"touch '{marker}'; cat")
+        git(sub, "config", "core.fsmonitor", f"touch '{marker}'; false")
+        os.utime(sub / "b.py", (1, 1))
+        check("submodule: a clean one counts by its commit", fp(p) == as_git_lists(p))
+        check("submodule: no command of its configuration is started", not marker.exists())
+        (sub / "b.py").write_text("y = 2\n")
+        git(sub, "config", "--unset", "core.fsmonitor")
+        git(sub, "config", "--unset", "filter.f.clean")
+        git(sub, "commit", "-q", "-am", "newer")
+        git(p, "config", "submodule.vendor.ignore", "all")
+        check("submodule: another commit in it is seen, whatever git is told to ignore", fp(p) != as_git_lists(p))
+        clone = Path(tmp) / "clone"
+        git(tmp, "clone", "-q", str(p), str(clone))
+        check("submodule: one that is not checked out counts as the commit names it", fp(clone) == as_git_lists(clone))
+
+
+def test_fingerprint_of_a_clean_checkout():
+    """For a clean checkout it is the one computed from the commit: a release gate compares the two."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        (p / "run.sh").write_text("#!/bin/sh\n")
+        os.chmod(p / "run.sh", 0o755)
+        (p / "with space \u00e9.txt").write_text("x\n")
+        (p / "empty").write_text("")
+        (p / "bin.dat").write_bytes(b"a\r\n\0b\r\n")
+        os.symlink("src/app.py", p / "app-link")
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "kinds of files")
+        check("clean checkout: mode, link, name, binary and empty file as in the commit", fp(p) == as_git_lists(p))
+        (p / "new.py").write_text("n = 1\n")
+        (p / "src" / "app.py").unlink()
+        before = fp(p)
+        check("clean checkout: control, an uncommitted change differs from the commit", before != as_git_lists(p))
+        git(p, "add", "-A")
+        check("staging changes nothing", fp(p) == before)
+        git(p, "commit", "-q", "-m", "change")
+        check("committing the same content changes nothing", fp(p) == before == as_git_lists(p))
+        (p / "sub").mkdir()
+        (p / "sub" / "x.py").write_text("x = 1\n")
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "sub")
+        inner = fp(p / "sub")
+        (p / "new.py").write_text("n = 2\n")
+        check("a project in a subfolder counts its own folder", fp(p / "sub") == inner)
+        (p / "sub" / "x.py").write_text("x = 2\n")
+        check("control: a change in that folder is seen", fp(p / "sub") != inner)
+        (p / ".gitignore").write_text("*.log\n")
+        before = fp(p)
+        (p / "a.log").write_text("x")
+        check("an ignored file does not count", fp(p) == before)
+    with tempfile.TemporaryDirectory() as tmp:  # line endings git itself writes on checkout
+        p = project(tmp)
+        (p / ".gitattributes").write_text("*.bat text eol=crlf\n*.sh text\n")
+        (p / "a.bat").write_bytes(b"echo a\r\necho b\r\n")
+        (p / "t.sh").write_bytes(b"#!/bin/sh\necho\n")
+        before = fp(p)
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", "endings")
+        check("line endings: a file git checks out with CRLF counts as in the commit",
+              fp(p) == before == as_git_lists(p))
+        (p / "a.bat").write_bytes(b"echo a\r\necho c\r\n")
+        check("line endings: control, a same-size edit in it is seen", fp(p) != before)
+        (p / "a.bat").write_bytes(b"echo a\r\necho b\r\n")
+        (p / "t.sh").write_bytes(b"#!/bin/sh\r\necho\r\n")
+        git(p, "add", "-A")
+        check("line endings: a CRLF git would not write is seen", fp(p) != before)
+    with tempfile.TemporaryDirectory() as tmp:  # Git LFS: the commit holds a pointer, the working copy the file
+        p = project(tmp)
+        raw = b"large file\n"
+        pointer = (f"version https://git-lfs.github.com/spec/v1\noid sha256:{rr.hashlib.sha256(raw).hexdigest()}\n"
+                   f"size {len(raw)}\n").encode()
+        (p / "a.big").write_bytes(pointer)
+        for key, value in [("process", ""), ("clean", "cat"), ("required", "false")]:  # git-lfs may not be installed
+            git(p, "config", f"filter.lfs.{key}", value)
+        git(p, "add", "a.big")
+        (p / ".gitattributes").write_text("*.big filter=lfs diff=lfs merge=lfs -text\n")
+        git(p, "add", ".gitattributes")
+        git(p, "commit", "-q", "-m", "lfs")
+        check("LFS: a file still in pointer form counts as in the commit", fp(p) == as_git_lists(p))
+        (p / "a.big").write_bytes(raw)
+        check("LFS: the file its pointer names counts as in the commit", fp(p) == as_git_lists(p))
+        (p / "a.big").write_bytes(b"large FILE\n")
+        check("LFS: control, another content is seen", fp(p) != as_git_lists(p))
+
+
+def test_links_out_of_the_repository():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        shared = Path(tmp) / "shared.json"
+        shared.write_text("1")
+        record(p)
+        check("outside link: control without one", gate(p)[0] == 0, gate(p))
+        for name, target in [("a file", str(shared)), ("a relative path", "../shared.json"), ("a folder", ".."),
+                             ("a target that does not exist", "../nothing"), ("a link on the way", "hop")]:
+            if target == "hop":
+                os.symlink("../shared.json", p / "hop")
+            os.symlink(target, p / "fix")
+            rc, out, _ = gate(p)
+            check(f"outside link: to {name} refuses the gate", rc == 1 and "outside the repository" in out, out)
+            rc, _, err = record(p)
+            check(f"outside link: to {name} is not recorded", rc == 2 and "outside the repository" in err, err)
+            (p / "fix").unlink()
+            (p / "hop").unlink(missing_ok=True)
+        os.symlink("src/app.py", p / "in")
+        os.symlink("/dev/null", p / "null")
+        os.symlink(str((p / "src").resolve()), p / "abs")
+        record(p)
+        check("outside link: links inside the repository and to /dev/null are fine", gate(p)[0] == 0, gate(p))
+        for n in ("in", "null", "abs"):
+            (p / n).unlink()
+        (p / ".gitignore").write_text("venv\n")
+        os.symlink("..", p / "venv")
+        record(p)
+        check("outside link: an ignored link is not code", gate(p)[0] == 0, gate(p))
+
+
+def test_linked_state_file_is_judged_in_both_folders():
+    ok = {"argv": [sys.executable, "-c", "print('ok')"]}
+
+    def state(vs):
+        return json.dumps({"project_name": "f", "domain": "soc", "tier": "STANDARD", "current_phase": {"number": 4},
+                           "initiated_at": "2026-12-21T00:00:00Z", "verification_status": vs})
+    for link_name in ("conductor-state.json", "active.json"):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = project(tmp)
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            (shared / "workflow-state.json").write_text(state({"pre_release": "pending"}))
+            (app / "conductor-state.json").unlink()
+            os.symlink("../shared/workflow-state.json", app / link_name)
+            ti = {"file_path": str(app / link_name), "content": state({"pre_release": "pass"})}
+            rc, out, _ = pre_hook(app, ti)
+            check(f"linked state ({link_name}): refused while the link's own project has no run",
+                  '"deny"' in out and "no recorded run of `test`" in out, out)
+            edit = {"file_path": str(app / link_name), "old_string": '"pending"', "new_string": '"pass"'}
+            rc, out, _ = pre_hook(app, edit, tool="Edit")
+            check(f"linked state ({link_name}): an Edit too", '"deny"' in out, out)
+            (shared / "workflow-state.json").write_text(state({"pre_release": "pass"}))
+            rc, out, _ = hook(app, name=link_name)
+            check(f"linked state ({link_name}): the check after the write blocks", rc == 2 and '"block"' in out, out)
+            (shared / "workflow-state.json").write_text(state({"pre_release": "pending"}))
+            git(app, "rm", "-q", "--cached", "conductor-state.json")
+            (app / ".gitignore").write_text(link_name + "\n")
+            record(app)
+            rc, out, _ = pre_hook(app, ti)
+            check(f"linked state ({link_name}): allowed once that project's run backs it", '"deny"' not in out, out)
+            (shared / ".conductor").mkdir()
+            (shared / ".conductor" / "checks.json").write_text(json.dumps(
+                {"format": "bulletproof.checks.v1", "checks": {"test": ok}}))
+            rc, out, _ = pre_hook(app, ti)
+            check(f"linked state ({link_name}): the folder it points to is still judged", '"deny"' in out, out)
+    with tempfile.TemporaryDirectory() as tmp:  # a folder that does not use the recorder adds nothing
+        p = project(tmp)
+        record(p)
+        other = Path(tmp) / "other"
+        other.mkdir()
+        os.symlink(p / "conductor-state.json", other / "conductor-state.json")
+        rc, out, _ = pre_hook(p, {"file_path": str(other / "conductor-state.json"),
+                                  "content": state({"post_implementation": "pass"})})
+        check("linked state: a link from a folder without declared checks is judged once", out == "", out)
+        check("linked state: nothing is written there", not (other / ".conductor").exists())
+
+
+def test_a_record_that_cannot_be_set_aside():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = project(tmp)
+        record(p)
+        runs = p / ".conductor" / "runs"
+        rc, out, _ = hook(p, name=".conductor/runs/test.json")
+        check("tampered record: moved, and the message says so", rc == 2 and "was moved to" in out and
+              not (runs / "test.json").exists(), out)
+        record(p)
+        os.chmod(runs, 0o500)
+        try:
+            rc, out, _ = hook(p, name=".conductor/runs/test.json")
+        finally:
+            os.chmod(runs, 0o700)
+        if (runs / "test.json").exists():  # not when the tests run as root
+            check("tampered record: when it cannot be moved, the message says so", rc == 2 and "was moved" not in out
+                  and "could not be moved" in out, out)
+
+
 def test_exec_hook():
     with tempfile.TemporaryDirectory() as tmp:
         p = project(tmp)
@@ -712,7 +942,9 @@ def test_exec_hook():
 
 if __name__ == "__main__":
     for fn in [test_gates_yaml, test_release_gate_output, test_done_check_and_controls, test_failing_run_and_tampering, test_declared_checks,
-               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_review_round_8, test_review_round_9, test_exec_hook]:
+               test_check_that_writes_files, test_hook_scope, test_review_round_1, test_review_round_2, test_review_round_3, test_review_round_4, test_review_round_5, test_review_round_6, test_review_round_7, test_review_round_8, test_review_round_9,
+               test_fingerprint_is_of_the_files, test_fingerprint_of_a_clean_checkout, test_links_out_of_the_repository,
+               test_linked_state_file_is_judged_in_both_folders, test_a_record_that_cannot_be_set_aside, test_exec_hook]:
         fn()
     print(f"\n{COUNT[0] - len(FAILURES)}/{COUNT[0]} passed")
     sys.exit(1 if FAILURES else 0)

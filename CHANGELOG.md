@@ -24,6 +24,11 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Fixed
 
+- **The code gate closes three gaps in what a recorded run proves.** `docs/RECORDED-RUNS.md` has the rules.
+  - The code fingerprint is made of the files' own bytes. Its format, and its value for a clean checkout, stay the same.
+  - A symbolic link that leaves the repository refuses the gate and the recording, and the refusal says what to do. Runs that passed before with such a link are refused now.
+  - A state file reached through a symbolic link is judged in the link's own project as well.
+- When a hand-written record cannot be moved aside, the message says so instead of "was moved".
 - **A run recorded after a release gate round can be tied to the release.** The code fingerprint leaves out the files the release gate writes under `.conductor/rc/<tag>/` and `compliance-evidence/attestations/`, by exact name; any other file there still counts. Where such files were there when a run was recorded, the run now reads as "of other code than is here now": record it again.
 
 ## 0.2.17 — 2026-12-22
