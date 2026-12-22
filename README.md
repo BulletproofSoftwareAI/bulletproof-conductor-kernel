@@ -162,6 +162,14 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.3.0** — the release after v0.2.17. Runs that passed before can be refused now:
+
+- On STANDARD, MAJOR and CRITICAL runs in the dev domain, the security, privacy and acceptance rules of the design are tests that are recorded failing before the code and passing after it (`docs/DESIGN-GATE.md`).
+- A hook whose script is gone no longer blocks agents; a gate hook says that it was not checked.
+- Recorded runs follow stricter rules (`docs/RECORDED-RUNS.md`).
+
+A domain plugin that pins `^0.2.x` does not accept this version: it needs its own release. See `CHANGELOG.md`.
+
 **v0.2.17** — the release after v0.2.16. Fewer tokens per run:
 
 - In headless runs (`claude -p`, unattended Agent SDK sessions), a workflow's agents now run in the foreground, so the orchestrator does not spend turns polling for them. Forks and runs in auto permission mode are left as they are. This does not change interactive sessions.
