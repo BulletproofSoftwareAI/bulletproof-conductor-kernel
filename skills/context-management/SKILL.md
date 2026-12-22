@@ -68,7 +68,7 @@ Lean spawn. Include: spec file (essential sections), BRD requirement ID and acce
 Checkpoint-first spawn:
 1. Generate handoff document (see format below)
 2. Store checkpoint
-3. Spawn subagent with checkpoint summary + current spec, and the paths of everything the task or review needs
+3. Spawn subagent with checkpoint summary, and the paths of everything the task or review needs
 4. Clear working state for current task
 
 ### L3/L4 (<=7% remaining)

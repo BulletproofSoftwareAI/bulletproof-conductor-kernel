@@ -62,7 +62,7 @@ page. These are directional heuristics, not measurements.
 |--------|---------|---------------|------------------|------------|
 | HEALTHY | 0-40% | Standard | Full spec + BRD excerpt + interfaces | Not required |
 | MONITOR | 40-50% | Lean | Essential spec sections + BRD ID + minimal signatures, and the paths of everything the task or review needs | Recommended |
-| APPROACHING | 50-60% | Checkpoint-first | Checkpoint summary + current spec, and the paths of everything the task or review needs | Mandatory |
+| APPROACHING | 50-60% | Checkpoint-first | Checkpoint summary, and the paths of everything the task or review needs | Mandatory |
 | CRITICAL | >60% | Lean spawn, small returns | Checkpoint summary, and the paths of everything the task or review needs; full handoff written to file | Mandatory (no halt) |
 
 > **Do not halt or ask the operator to start a new session at CRITICAL.**

@@ -96,7 +96,8 @@ check("Agent SDK sessions that a person attends" in texts, "EFFICIENCY.md names 
 for path in ("SKILL.md", "references/budget-thresholds.md"):
     with open(os.path.join(ROOT, "skills", "context-management", path), encoding="utf-8") as fh:
         text = fh.read()
-    check(text.count("and the paths of everything the task or review needs") == 3 and not re.search(r"Include ONLY|(?:spec|summary) only|previous attempts", text),
+    lines = [l for l in text.splitlines() if re.match(r"Lean spawn\. Include|3\. Spawn subagent|- INCLUDE: single spec|\| (?:MONITOR|APPROACHING|CRITICAL) \|", l)]
+    check(len(lines) == 3 and all("and the paths of everything the task or review needs" in l for l in lines) and "+ current spec" not in text and not re.search(r"Include ONLY|(?:spec|summary) only|previous attempts", text),
           f"at every context level a dispatch keeps the inputs of its task or review: {path}")
 
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
