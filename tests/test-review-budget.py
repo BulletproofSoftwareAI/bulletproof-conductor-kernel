@@ -339,36 +339,41 @@ check(len(hits) == 1 and hits[0].get("interrupted_by_signal") == signal.SIGTERM
 
 # 2c'''. The same, with the signal in the gap between the validator's start and the wait for it: the runner
 # is held there (its first Popen returns only when the validator runs and the signal has been sent).
-d, state = project()
-pidfile = os.path.join(d, "gap-grandchild.pid")
+# "both": the validator is stopped too, as when a caller ends the whole process tree.
 gap = """
 import os, runpy, signal, subprocess, sys, time
 real = subprocess.Popen
+which = sys.argv.pop(1)
 def held(cmd, *args, **kwargs):
     subprocess.Popen = real
     proc = real(cmd, *args, **kwargs)
     while not (os.path.exists(cmd[-1]) and open(cmd[-1]).read().strip()):
         time.sleep(0.05)
-    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), getattr(signal, which.replace("both", "SIGTERM")))
+    if which == "both":
+        os.kill(proc.pid, signal.SIGTERM)
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
     return proc
 subprocess.Popen = held
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
-p = subprocess.run([sys.executable, "-c", gap, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g",
-                    "--label", "agy", "--budget", "120", "--", hang, pidfile],
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=clean_env())
-time.sleep(0.5)
-gc = int(open(pidfile).read().strip())
-hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
-check(p.returncode == 124, "SIGTERM right after the validator's start ends the runner with 124",
-      f"rc={p.returncode} err={p.stderr.decode()[-300:]!r}")
-survived = alive(gc)
-check(not survived, "SIGTERM right after the validator's start kills the validator too", f"pid {gc} still alive")
-if survived:
-    os.killpg(os.getpgid(gc), signal.SIGKILL)
-check(len(hits) == 1 and hits[0].get("interrupted_by_signal") == signal.SIGTERM,
-      "SIGTERM right after the validator's start still records the cap hit", json.dumps(hits))
+for which in ("SIGTERM", "SIGINT", "SIGHUP", "both"):
+    d, state = project()
+    pidfile = os.path.join(d, "gap-grandchild.pid")
+    p = subprocess.run([sys.executable, "-c", gap, which, SCRIPT, "run", "--state", state, "--phase", "2", "--gate",
+                        "g", "--label", "agy", "--budget", "120", "--", hang, pidfile],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=clean_env())
+    time.sleep(0.5)
+    gc = int(open(pidfile).read().strip())
+    hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+    sent = getattr(signal, which.replace("both", "SIGTERM"))
+    survived = alive(gc)
+    check(p.returncode == 124 and not survived and [h.get("interrupted_by_signal") for h in hits] == [sent],
+          f"a signal right after the validator's start: exit 124, validator gone, cap hit recorded ({which})",
+          f"rc={p.returncode} pid {gc} alive={survived} hits={json.dumps(hits)} err={p.stderr.decode()[-300:]!r}")
+    if survived:
+        os.killpg(os.getpgid(gc), signal.SIGKILL)
 
 # 2c4. A signal after the validator's end, before the cap hit is written: sent when the runner takes the
 # state's lock.
@@ -392,6 +397,32 @@ for how, cmd in (("runner_budget", ["sleep", "300"]), ("validator_report", [self
     check(p.returncode == 124 and [h.get("detected_by") for h in hits] == [how],
           f"SIGTERM before the cap hit is written does not lose it ({how})",
           f"rc={p.returncode} hits={json.dumps(hits)} err={p.stderr.decode()[-300:]!r}")
+
+# 2c5. The caller is gone and nobody reads the output: the cap hit is recorded all the same.
+d, state = project()
+nobody, closed = os.pipe()
+os.close(nobody)
+subprocess.run([sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                "--budget", "1", "--", "sh", "-c", "echo x >&2; sleep 300"],
+               stdout=closed, stderr=closed, timeout=30, env=clean_env())
+os.close(closed)
+hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+check(len(hits) == 1, "output that nobody reads does not lose the cap hit", json.dumps(hits))
+
+# 2c6. After a verdict there is nothing to record: a stop signal ends the runner again.
+d, state = project()
+p = subprocess.Popen([sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label",
+                      "agy", "--", "sh", "-c", "head -c 1000000 /dev/zero; exit 0"], stdout=subprocess.PIPE, env=clean_env())
+p.stdout.read(1)  # the runner now writes to a reader that stops here
+time.sleep(0.5)
+p.send_signal(signal.SIGTERM)
+try:
+    rc = p.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = p.wait()
+p.stdout.close()
+check(rc == -signal.SIGTERM, "after a verdict a stop signal ends a runner whose reader has stopped", f"rc={rc}")
 
 # 2d. A normal answer passes through untouched and records nothing.
 d, state = project()

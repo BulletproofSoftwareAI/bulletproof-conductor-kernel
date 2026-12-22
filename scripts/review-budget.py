@@ -188,8 +188,9 @@ Exit status contract (what the conductor acts on):
   backlog check 0 CLEAR, 10 OPEN; close 0 CLOSED, 2 refused (nothing written); list 0.
   run     the validator's own exit status (0: it answered), except:
           124 a budget hit, and only that: the runner killed the validator at the budget, the
-              runner itself was signalled, or the validator reported its own budget timeout
-              with a non-zero exit. The last stdout line is REVIEW-BUDGET: STOP or
+              runner itself was signalled before the validator answered, or the validator reported
+              its own budget timeout with a non-zero exit. A stop signal does not end the runner
+              before the hit is recorded, also while it waits for the state's lock. The last stdout line is REVIEW-BUDGET: STOP or
               REVIEW-BUDGET: CARRY_FORWARD, and the hit is in review_budget.cap_hits
               (detected_by says which of the three), unless a stderr line says the state could
               not be written, which only a STOP survives.
@@ -273,6 +274,9 @@ EXIT = {"PASS": 0, "REVISE": 10, "CARRY_FORWARD": 11, "STOP": 20}
 
 class UsageError(Exception):
     pass
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
 def now():
@@ -1474,7 +1478,7 @@ def _check_name(value, what):
 def _descendants(pid):
     """Every live descendant of pid, found through ps (works on Linux and macOS)."""
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdout=subprocess.PIPE,
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdout=subprocess.PIPE, start_new_session=True,
                              stderr=subprocess.DEVNULL, timeout=10).stdout.decode()
     except (OSError, subprocess.SubprocessError):
         return []
@@ -1514,7 +1518,7 @@ def _marked_pids(marker):
         return found
     try:
         out = subprocess.run(["ps", "-ww", "-A", "-E", "-o", "pid=", "-o", "command="],
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
                              timeout=10).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return []
@@ -1590,17 +1594,18 @@ def run_with_budget(cmd, budget, env):
     """Run cmd for at most `budget` seconds.
 
     Returns (rc, timed_out, elapsed, stdout, stderr, interrupted_by). If the runner itself gets
-    SIGTERM, SIGINT or SIGHUP (its caller gave up first), the validator's group is killed the same
-    way and interrupted_by is the signal number, so the caller can still record the cap hit.
+    SIGTERM, SIGINT or SIGHUP (its caller gave up first) before the validator has answered, the
+    validator's group is killed the same way and interrupted_by is the signal number, so the caller
+    can still record the cap hit. An answer (exit 0) counts, signal or not.
     """
     marker = os.urandom(16).hex()
     env = dict(env, **{RUN_ID_VAR: marker})
     with tempfile.TemporaryDirectory(prefix="review-budget-run.") as work:
         out_p, err_p = os.path.join(work, "stdout"), os.path.join(work, "stderr")
-        # Noted from before the validator starts until this process ends, so that no signal can leave the
-        # validator running or lose the cap hit.
+        # Only noted, from before the validator starts until its result is recorded (cmd_run), so that no
+        # signal can leave the validator running or lose the cap hit.
         caught = []
-        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        for s in STOP_SIGNALS:
             signal.signal(s, lambda signum, _frame: caught.append(signum))
         with open(out_p, "wb") as out, open(err_p, "wb") as err:
             start = time.monotonic()
@@ -1612,8 +1617,9 @@ def run_with_budget(cmd, budget, env):
         while proc.poll() is None and not caught and time.monotonic() - start < budget:
             time.sleep(0.05)
         rc = proc.poll()
-        timed_out = rc is None
-        interrupted_by = caught[0] if timed_out and caught else None
+        # A validator that failed together with the signal was most likely stopped by the same caller.
+        interrupted_by = caught[0] if caught and rc != 0 else None
+        timed_out = rc is None or interrupted_by is not None
         if timed_out:
             _stop_group(proc, marker)
             rc = 124
@@ -1645,16 +1651,24 @@ def cmd_run(a):
     # line up with this one.
     env["CONDUCTOR_VALIDATION_BUDGET_SECONDS"] = str(budget)
     rc, timed_out, elapsed, stdout, stderr, interrupted_by = run_with_budget(cmd, budget, env)
-    sys.stdout.write(stdout)
-    if stdout and not stdout.endswith("\n"):
-        sys.stdout.write("\n")
-    sys.stderr.write(stderr)
     # A helper that hit its own (inner) timeout exits non-zero and says so on a BUDGET: line.
     # The line is only believed together with a failing exit: a validator that exits 0 has
     # given a verdict, and text in its output (which can echo model output) must not be able
     # to turn that verdict into a timeout.
     self_reported = rc != 0 and bool(BUDGET_LINE_RE.search(stdout))
-    if not (timed_out or self_reported):
+    hit = timed_out or self_reported
+    if not hit:  # nothing to record: a stop signal may end this process again
+        for s in STOP_SIGNALS:
+            signal.signal(s, signal.SIG_DFL)
+    try:
+        sys.stdout.write(stdout)
+        if stdout and not stdout.endswith("\n"):
+            sys.stdout.write("\n")
+        sys.stderr.write(stderr)
+    except OSError:  # nobody reads it any more: the cap hit is recorded all the same
+        if not hit:
+            raise
+    if not hit:
         if rc == 124:
             # Exit 124 from this runner means a budget hit and nothing else.
             print(f"review-budget: the validator itself exited 124 without a budget hit; exiting "
