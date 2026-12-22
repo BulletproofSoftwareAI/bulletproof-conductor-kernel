@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tests/test-token-budget.py: the token count, the cap and the pause, run the way hooks.json runs them (MC-8)."""
 
+import glob
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SCRIPT = os.path.join(ROOT, "scripts", "token-budget.py")
@@ -46,7 +48,7 @@ class Run:
             json.dump({"tier": tier, "current_phase": {"number": phase}, **more}, fh)
 
     def path(self, session="s1", agent=None):
-        return os.path.join(self.dir, session + (f"/subagents/agent-{agent}" if agent else "") + ".jsonl")
+        return os.path.join(self.dir, "projects", "secret-name", session + (f"/subagents/agent-{agent}" if agent else "") + ".jsonl")
 
     def reply(self, tokens, session="s1", agent=None, message=None, lines=1, torn=False):
         self.n += 1
@@ -68,10 +70,14 @@ class Run:
 
     def variables(self, setting=None):
         kept = {k: v for k, v in os.environ.items() if k != "CONDUCTOR_TOKEN_CAP"}
-        return {**kept, "CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_PROJECT_DIR": self.work, **({"CONDUCTOR_TOKEN_CAP": setting} if setting else {})}
+        return {**kept, "CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_PROJECT_DIR": self.work, "XDG_CACHE_HOME": os.path.join(self.dir, "cache"), "CLAUDE_CONFIG_DIR": self.dir, **({"CONDUCTOR_TOKEN_CAP": setting} if setting else {})}
 
     def start(self, text="new a thing", **more):
-        return self.hook("UserPromptSubmit", prompt="/conductor-dev:conduct " + text, **more)
+        answer = self.hook("UserPromptSubmit", prompt="/conductor-dev:conduct " + text, **more)
+        path = os.path.join(self.work, "conductor-state.json")
+        if os.path.exists(path):  # the conductor writes the state of the new run
+            os.utime(path)
+        return answer
 
     def call(self, tool="Bash", **event):
         return self.hook("PreToolUse", tool, **event)
@@ -80,6 +86,10 @@ class Run:
         done = subprocess.run([sys.executable, SCRIPT, *args], cwd=self.work, text=True, capture_output=True, env=self.variables())
         self.code = done.returncode
         return done.stdout
+
+    def record(self):
+        found = glob.glob(os.path.join(self.dir, "cache", "conductor-kernel", "token-use", "*", "token-use.json"))
+        return found[0] if len(found) == 1 else os.path.join(self.dir, "none")
 
     def data(self):
         return json.loads(self.run("report", "--json") or "{}")
@@ -101,7 +111,7 @@ def reason(answer):
 
 def counting():
     r = Run(phase="2")
-    r.reply(5_000_000)
+    r.reply(5_000_000, message="old")
     r.start()
     check(r.code == 0 and r.total() is None, "what the session used before the run is not counted", r.err)
     r.reply(1000, lines=4)
@@ -111,6 +121,7 @@ def counting():
     r.call()
     check(r.total() == 15000, "a reply counts once however many lines it has; parallel and nested subagents count", r.total())
     r.reply(1000, agent="d", message="m2")
+    r.reply(5_000_000, agent="d", message="old")
     rest = r.reply(500, torn=True)
     check(r.total() == 15000, "a reply copied to another file and a half-written line do not count", r.total())
     with open(r.path(), "a", encoding="utf-8") as fh:
@@ -170,14 +181,26 @@ def question():
     r = Run(run_mode={"mode": "interactive"})
     r.start()
     r.reply(1000)
-    check("ASK-TOKEN-CAP: yes" in r.run("estimate", "--tier", "STANDARD") and "ASK-TOKEN-CAP: yes" in r.run("estimate", "--tier", "MAJOR"), "STANDARD and MAJOR: ask the user once")
-    check("ASK-TOKEN-CAP: no" in r.run("estimate", "--tier", "MINOR"), "smaller tiers: no question")
+    big = Run(run_mode={"mode": "interactive"})
+    big.start()
+    check("ASK-TOKEN-CAP: yes" in r.run("estimate", "--tier", "STANDARD") and "ASK-TOKEN-CAP: yes" in big.run("estimate", "--tier", "MAJOR"), "STANDARD and MAJOR: ask the user once")
+    unknown = Run(run_mode={})
+    unknown.start()
+    check("ASK-TOKEN-CAP: no" in unknown.run("estimate", "--tier", "STANDARD"), "nobody is asked while the run mode is not known")
+    small = Run(run_mode={"mode": "interactive"})
+    small.start()
+    check("ASK-TOKEN-CAP: no" in small.run("estimate", "--tier", "MINOR"), "smaller tiers: no question")
     answer(r, "Go on with the default cap")
     check(r.cap() == 120_000_000 and "ASK-TOKEN-CAP: no" in r.run("estimate", "--tier", "STANDARD"), "going on with the default is an answer too")
     r.start()
     answer(r, "Lower cap: 60M")
     check(r.cap() == 60_000_000 and "ASK-TOKEN-CAP: no" in r.run("estimate", "--tier", "STANDARD"), "the answer lowers the cap, and nobody asks again")
-    answer(r, "Raise to 500M")
+    odd = answer(r, "somewhere around 2.3M I think")
+    check(r.cap() == 60_000_000 and "nothing changed" in odd["hookSpecificOutput"]["additionalContext"], "an answer that is no number changes nothing, and says so", odd)
+    for words in ("50 million", "50M", "50 M", "Lower cap: 50M"):
+        answer(r, "Lower cap: 60M")
+        check("nothing changed" not in answer(r, words)["hookSpecificOutput"]["additionalContext"] and r.cap() == 50_000_000, f"the user can type it: {words}", r.cap())
+    answer(r, "Lower cap: 500M")
     check(r.cap() == 120_000_000, "an answer never goes above the default", r.cap())
     answer(r, "Lower cap: 60M")
     answer(r, "9M", header="Colour")
@@ -205,7 +228,12 @@ def pause():
     r.reply(79_000)
     check(r.call() == {} and r.code == 0, "below 80%: silent")
     r.reply(2000)
-    check(r.call(agent_id="a") == {}, "the warning waits for the main session")
+    early = r.call(agent_id="a")
+    check("81%" in early.get("systemMessage", "") and "additionalContext" not in early["hookSpecificOutput"] and not denied(early) and r.call(agent_id="b") == {},
+          "80% reached in an agent: the user is told at once, and only once", early)
+    told = r.call()
+    check("systemMessage" not in told and "81%" in told.get("hookSpecificOutput", {}).get("additionalContext", "") and r.call() == {}, "the conductor hears of it at its own next call", told)
+    r.start("resume --token-cap 100k")
     warned = r.call()
     message = warned.get("systemMessage", "")
     check("81%" in message and "in phase 2" in message and "phase 3, 4" in message and not denied(warned), "80%: a warning with the phase and what is ahead", warned)
@@ -228,16 +256,221 @@ def pause():
         with open(note, encoding="utf-8") as fh:
             text = fh.read()
     check(all(w in text for w in ("PAUSED", "not failed", "101k", "resume --token-cap")), "a file says so too", text)
-    last = [r.call("Bash") for _ in range(3)][-1]
+    batch = [r.call("Bash") for _ in range(9)]
+    check(all(denied(b) and "continue" not in b for b in batch) and r.call("Write", tool_input={"file_path": state}) == {}, "nine calls in one reply stop nobody, and the state can still be saved")
+    check(r.call("TaskStop") == {}, "background work can be ended")
+    with open(state, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({**json.loads(before), "workflow_status": "stopped"}))
+    check(denied(r.call("Agent")), "a status 'stopped' written at the cap does not lift the pause")
+    with open(state, "w", encoding="utf-8") as fh:
+        fh.write(before)
+    for _ in range(7):
+        r.reply(100)
+        last = r.call("Bash")
     check(last.get("continue") is False and denied(last) and "PAUSED" in last.get("stopReason", "") and "resume --token-cap" in r.err, "an agent that does not stop is stopped", last)
     with open(state, encoding="utf-8") as fh:
         check(fh.read() == before, "the hook never touches the state file, so no gate")
+    check("Only the user can raise the cap" in reason(paused) and "above the cap" in reason(paused) and "Only the user" in text, "both say who raises the cap, and that the count can end above it")
     check("PAUSED at the token cap, not finished" in r.run("report") and bool(r.data().get("paused")), "the report says paused")
     r.hook("UserPromptSubmit", prompt="show me the diff")
     check(r.call("Bash") == {} and denied(r.call("Agent")), "the user can still talk to a paused session; agents stay off")
-    check("stays paused" in r.start("resume").get("systemMessage", "") and denied(r.call("Agent")), "resume without a higher cap stays paused")
+    check(denied(r.call("Bash", agent_id="b")), "and an agent that was running stays refused")
+    check("stays paused" in r.start("resume").get("systemMessage", "") and denied(r.call("Agent")) and denied(r.call("Bash")), "resume without a higher cap stays paused")
     r.start("resume --token-cap 200k")
     check(r.call("Agent") == {} and "PAUSED" not in r.run("report") and not os.path.exists(note), "resume with a higher cap goes on, and the note is gone")
+
+
+def the_right_run():
+    r = Run(phase="7", tier="MAJOR", workflow_status="completed")
+    time.sleep(0.05)
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct --token-cap 1k new x")
+    r.reply(5000)
+    check(denied(r.call()) and r.data().get("cap_source") == "your --token-cap", "the cap also counts before the word new; the state of an earlier run is not this run's")
+    r.start("new y")
+    check(r.call() == {} and not os.path.exists(os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")), "a new run takes the note of the paused one away")
+    r = Run(tier="MAJOR", phase="3")
+    time.sleep(0.05)
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new x")
+    r.reply(1000)
+    r.call()
+    check(r.cap() == 120_000_000, "the tier of an earlier run sets no cap", r.cap())
+    r.state(tier="TRIVIAL")
+    r.call()
+    check(r.cap() == 10_000_000, "the run's own tier does, and a smaller one lowers it", r.cap())
+    r.state(tier="MAJOR")
+    r.start("resume")
+    check(r.cap() == 10_000_000, "a bare resume does not raise it", r.cap())
+    r.state(tier=["x"])
+    check(r.call() == {} and "not counted" not in r.err, "an odd tier does no harm", r.err)
+    os.remove(os.path.join(r.work, "conductor-state.json"))
+    r.reply(20_000_000)
+    check(r.call("Agent") == {}, "after /conduct reset nothing is paused")
+    r = Run()
+    r.start("new x --token-cap 1k")
+    r.reply(5000)
+    inner = os.path.join(r.work, "inner")
+    os.makedirs(os.path.join(inner, ".git"))
+    outer, r.work = r.work, inner
+    r.start("new y")
+    r.reply(700)
+    check(r.total() == 700, "a repository inside another project has its own count", r.total())
+    r.work = outer
+    check(denied(r.call()), "and the outer run stays as it was")
+    r = Run(phase="2")
+    r.start(setting="60 M")
+    r.reply(1000)
+    check("CONDUCTOR_TOKEN_CAP is not a cap" in r.start("resume", setting="60 M").get("systemMessage", ""), "a CONDUCTOR_TOKEN_CAP that is no number is named")
+
+
+def one_cap():
+    """The cap on the screen is the cap that holds, and it belongs to one run."""
+    r = Run(tier="TRIVIAL", phase="0", run_mode={"mode": "interactive"})
+    r.start()
+    r.call()
+    check("Token cap: 120.0M (the default for STANDARD)" in r.run("estimate", "--tier", "STANDARD") and r.cap() == 120_000_000, "the first estimate names the tier of the run", r.cap())
+    text = r.run("estimate", "--tier", "MAJOR")
+    check("Token cap: 120.0M (the default for STANDARD)" in text and "Token cap: 200" not in text and r.cap() == 120_000_000, "a tier raised later: the estimate shows the cap that still holds", text)
+    said = answer(r, "Smaller tier: MINOR")["hookSpecificOutput"]["additionalContext"]
+    check("40.0M (the default for MINOR)" in said and r.cap() == 40_000_000, "the answer 'smaller tier' lowers the cap at once", said)
+    r.reply(41_000_000)
+    r.call()
+    r.run("estimate", "--tier", "STANDARD")
+    check(r.cap() == 40_000_000 and denied(r.call()), "and an estimate at the cap raises nothing")
+    r = Run()
+    r.start()
+    r.reply(11_000_000)
+    r.call()
+    r.run("estimate", "--tier", "TRIVIAL")
+    check(denied(r.call()), "tokens count before there is a state file too")
+    with open(os.path.join(ROOT, "docs", "TOKEN-BUDGET.md"), encoding="utf-8") as fh:
+        doc = fh.read()
+    for tier, cap in (("TRIVIAL", 10), ("MINOR", 40), ("STANDARD", 120), ("MAJOR", 200)):
+        r = Run()
+        r.start()
+        text = r.run("estimate", "--tier", tier)
+        check(r.cap() == cap * 1_000_000 and f"{cap}.0M (the default for {tier})" in text and f"{tier} {cap}M" in doc, f"default cap of {tier}, in the script and in the docs", text)
+    check("90 to 440 million" in text and "200M is inside this range" in text and "resume --token-cap" in text and "not on top" in text, "a default cap inside the range is named as such", text)
+    check("70 to 114M" in Run().run("estimate", "--tier", "STANDARD"), "the simulated figure is shown as one")
+    r = Run()
+    r.start("new x --token-cap 5M", setting="7M")
+    r.reply(6_000_000)
+    check(denied(r.call(setting="7M")), "the typed cap wins over the environment")
+    r = Run()
+    r.start("new add a --token-cap flag to the tool --token-cap 60M")
+    check(r.cap() == 60_000_000, "the last --token-cap is the user's", r.cap())
+    check(r.start("new x --token-cap 60").get("decision") == "block", "60 is not taken as sixty tokens")
+    r = Run()
+    shown = r.start("build a todo app --token-cap 60M").get("systemMessage", "")
+    check("60.0M" in shown and r.cap() == 60_000_000, "a plain description starts a run too", shown)
+    for text in ("status", "reset", "skill publish x"):
+        check(Run().start(text) == {}, f"no run, no estimate: {text}")
+    check(Run(phase="2").start("add requirement REQ-050") == {}, "a directive for a run at work starts none")
+    r = Run(phase="2")
+    r.start("new x --token-cap 1k")
+    r.reply(5000)
+    held = denied(r.call())
+    child = os.path.join(r.work, "child")
+    os.mkdir(child)
+    outer, r.work = r.work, child
+    r.start("new y --token-cap 9M")
+    r.reply(700)
+    check(r.data().get("total") == 700 and r.data().get("cap") == 9_000_000, "a new run below another project has its own record", r.data())
+    r.work = outer
+    check(held and denied(r.call()), "and the one above keeps its count and its cap")
+    r = Run(phase="2")
+    r.start("new x --token-cap 100k")
+    r.reply(200_000)
+    held = denied(r.call())
+    time.sleep(0.05)
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new --prd missing.md")
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct resume")
+    note = os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")
+    there = os.path.exists(note)
+    check(held and there and r.cap() == 100_000 and (r.total() or 0) >= 200_000 and denied(r.call()), "a `new` that never began (a refused PRD) loses nothing: resume finds the paused run", r.data())
+    for done in ({"phase": "7", "current_step": {"status": "completed"}}, {"workflow_complete": True}, {"workflow_status": "completed"}):
+        r = Run(phase="2")
+        r.start()
+        r.reply(10_000)
+        r.state(**done)
+        r.call()
+        r.reply(5_000_000)
+        r.call()
+        check(r.total() == 10_000, f"the count of a finished run stands still: {done}", r.total())
+
+
+def at_the_cap():
+    r = Run(phase="2")
+    r.start("new x --token-cap 100k")
+    r.reply(200_000)
+    state = os.path.join(r.work, "conductor-state.json")
+    check(all(denied(r.call(tool)) for tool in ("Agent", "Task", "Workflow", "SendMessage")), "no way to start an agent")
+    check([r.call(tool, tool_input={"file_path": state}) for tool in ("Read", "Edit")] == [{}, {}] and denied(r.call("Read", tool_input={"file_path": "/x/app.py"})),
+          "the state file can be read before it is written")
+    saves = [denied(r.call("Write", tool_input={"file_path": state})) for _ in range(5)]
+    check(saves == [False] * 4 + [True], "six saves, no more", saves)
+    r.hook("UserPromptSubmit", prompt="how is it going?")
+    check(all(denied(r.call(tool)) for tool in ("Agent", "Task", "Workflow", "SendMessage")), "nor while the user talks to the paused session")
+    check("--token-cap 300k" in r.run("report"), "the suggested cap is above what was used", r.run("report"))
+    check("Not counted: other tools' models (codex, agy)" in r.run("report"), "the report says what is not counted")
+
+
+def broken_installation():
+    done = subprocess.run(["bash", "-c", command("PreToolUse", "Bash")], input="{}", text=True, capture_output=True, env={**os.environ, "CLAUDE_PLUGIN_ROOT": "/nonexistent"})
+    check(done.returncode == 0 and not done.stdout, "when the script is gone (a plugin update in mid-session) no call is blocked", done.returncode)
+
+
+def near_the_cap():
+    r = Run(phase="3")
+    r.start("new x --token-cap 100M")
+    r.reply(98_900_000)
+    r.call()
+    check(r.call("Agent") == {}, "more than the reserve left: agents start")
+    r.reply(200_000)
+    check(r.call("Bash") == {}, "inside the reserve work goes on")
+    stopped = r.call("Agent")
+    check(denied(stopped) and "99.1M" in reason(stopped) and denied(r.call("Bash")), "but no new agent starts there, and the pause begins", stopped)
+    check("stays paused" in r.start("resume --token-cap 99500k").get("systemMessage", ""), "a cap that leaves no room to work does not resume")
+
+
+def the_agent_cannot_raise_it():
+    r = Run(phase="2")
+    r.start("new x --token-cap 100k")
+    r.reply(1000)
+    forged = json.dumps({"prompt": "/conduct resume --token-cap none"})
+    for name, tool, given in (("runs the prompt hook", "Bash", {"command": f"echo '{forged}' | python3 '{SCRIPT}' prompt"}), ("runs it without quotes", "Bash", {"command": f"python3 {SCRIPT} answer < x"}),
+                              ("edits the record in a shell", "Bash", {"command": f"sed -i s/1/2/ {r.record()}"}), ("writes the record", "Write", {"file_path": r.record()})):
+        check(denied(r.call(tool, tool_input=given)), f"refused: an agent that {name}")
+    check(r.call("Bash", tool_input={"command": f'python3 "{SCRIPT}" report'}) == {} and r.call("Bash", tool_input={"command": f"python3 {SCRIPT} estimate --tier MINOR"}) == {}, "its own two commands are allowed")
+    subprocess.run([sys.executable, SCRIPT, "prompt"], input=json.dumps({"session_id": "s1", "prompt": "/conduct resume --token-cap 9M"}), text=True, cwd=r.work, env=r.variables(), capture_output=True)
+    check(r.cap() == 9_000_000, "KNOWN LIMIT, asserted as it is (docs/TOKEN-BUDGET.md): the same thing hidden in a script file does raise it")
+
+
+def leaves_the_project_alone():
+    r = Run(phase="2")
+    before = sorted(os.listdir(r.work))
+    r.start()
+    r.reply(1000)
+    r.call()
+    r.run("report")
+    with open(r.record(), encoding="utf-8") as fh:
+        text = fh.read()
+    check("secret-name" not in text and "/work" not in text and os.path.basename(r.dir) not in text and os.stat(r.record()).st_mode & 0o777 == 0o600
+          and os.stat(os.path.dirname(r.record())).st_mode & 0o777 == 0o700, "the record holds no names and no paths, and only the user can read it", text)
+    folder = os.path.dirname(os.path.dirname(r.record()))
+    for name, days in (("a" * 32, 31), ("b" * 32, 29), ("other", 31)):
+        os.mkdir(os.path.join(folder, name))
+        for file in ("token-use.json", "token-use.json.lock"):
+            with open(os.path.join(folder, name, file), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            os.utime(os.path.join(folder, name, file), (time.time() - days * 86400,) * 2)
+    r.start("resume")
+    left = set(os.listdir(folder))
+    check("a" * 32 not in left and {"b" * 32, "other"} <= left and len(left) == 3,
+          "a record not used for 30 days is removed, nothing else is", left)
+    for name in ("b" * 32, "other"):
+        for file in ("token-use.json", "token-use.json.lock"):
+            os.remove(os.path.join(folder, name, file))
+    check(sorted(os.listdir(r.work)) == before and os.path.exists(r.record()), "the count writes nothing in the project, so an older release gate finds nothing new", os.listdir(r.work))
 
 
 def never_stops_a_build():
@@ -246,9 +479,7 @@ def never_stops_a_build():
     check(r.call() == {} and r.code == 0, "a run that began without a record is picked up")
     r.reply(1500)
     check(r.total() == 1500 and "At least" in r.run("report"), "and counts from there, saying so", r.total())
-    path = os.path.join(r.work, ".conductor-cache", "token-use.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(r.record(), "w", encoding="utf-8") as fh:
         fh.write("{broken")
     check(r.call() == {} and r.code == 0, "a broken record does not stop the call")
     r.reply(1500)
@@ -257,6 +488,7 @@ def never_stops_a_build():
     for raw in ("", "[]", "{broken"):
         check(r.call(raw=raw) == {} and r.code == 0 and "not counted" in r.err, f"input {raw!r}: the call goes on, with a line on stderr", r.err)
     with open(r.path(), "a", encoding="utf-8") as fh:
+        fh.write('{"type":"assistant","message":{"id":"y","usage":{"output_tokens":Infinity}}}\n' + '{"usage":' * 100000 + "\n")
         fh.write('{"type":"assistant","message":{"id":"x","usage":"?"}}\n{"usage"\n[1,"usage"]\n')
     before = r.total()
     r.reply(100)
@@ -266,12 +498,13 @@ def never_stops_a_build():
     r.reply(5000)
     r.state(workflow_status="completed")
     check(r.call() == {} and r.code == 0, "a finished run is not paused")
-    r = Run()
-    os.symlink(r.dir, os.path.join(r.work, ".conductor-cache"))
-    r.start()
-    check(r.code == 0 and not os.path.exists(os.path.join(r.dir, "token-use.json")), "a linked cache folder is not written to")
     r = Run(phase="2")
-    check(r.call() == {} and r.code == 0 and not os.path.exists(os.path.join(r.work, ".conductor-cache")), "a session that runs no workflow leaves no trace")
+    os.symlink(r.dir, os.path.join(r.work, ".conductor-cache"))
+    r.start("new x --token-cap 1k")
+    r.reply(5000)
+    check(denied(r.call()) and not os.path.exists(os.path.join(r.dir, "TOKEN-CAP-PAUSED.txt")), "a linked folder is not written to, and the pause holds")
+    r = Run(phase="2")
+    check(r.call() == {} and r.code == 0 and not os.path.exists(r.record()), "a session that runs no workflow leaves no trace")
     check("unknown" in r.run("report"), "without a record the report says unknown")
 
 
@@ -287,12 +520,13 @@ def tier_event():
     sent = events({}, first)
     check(len(sent) == 1 and sent[0]["tier"] == "MINOR" and sent[0]["score"] == 2.1 and sent[0]["rationale"] == "small" and sent[0]["signals"] == {"scope": 2} and sent[0]["from_tier"] is None,
           "the first tier of a run is one audit event with score, rationale and signals", sent)
+    check(emitter.SEVERITY_BY_EVENT.get("workflow.tier_classified") == "info", "with a severity")
     check(events(first, {**first, "current_phase": {"number": 1}}) == [], "the same tier is no second event")
     sent = events(first, {**first, "tier": "MAJOR"})
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (tier_event, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:

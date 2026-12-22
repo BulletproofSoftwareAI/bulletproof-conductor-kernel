@@ -92,7 +92,7 @@ metrics:
     name: "Context Efficiency"
     description: "Useful output tokens per input token consumed"
     formula: "output_tokens_in_deliverables / total_input_tokens"
-    source: "token_budget.dispatches[] — input/output tokens"
+    source: "none today: scripts/token-budget.py counts per phase, not per agent. Report it as unknown."
     granularity: ["per_agent", "per_model_tier"]
     unit: "ratio"
     good_direction: "higher"

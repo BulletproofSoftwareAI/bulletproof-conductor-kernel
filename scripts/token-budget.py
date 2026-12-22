@@ -17,6 +17,7 @@ the build goes on: the hooks exit 0, except for a --token-cap that is not a numb
 import contextlib
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -26,13 +27,21 @@ import time
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE, RECORD, NOTE = ".conductor-cache", "token-use.json", "TOKEN-CAP-PAUSED.txt"
+RECORD, NOTE = "token-use.json", os.path.join(".conductor-cache", "TOKEN-CAP-PAUSED.txt")
 FIELDS = ("cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "input_tokens")
 LABELS = ("re-read context", "new context", "new text", "uncached input")
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}
 SAVES = {"conductor-state.json", "workflow-state.json", "BRD-tracker.json", "claude_progress.txt"}
-WRAP_UP = 6  # calls each agent still gets at the cap, to save its state, before the hard stop
+STARTS = ("Agent", "Task", "Workflow", "SendMessage")
+RESERVE = 1_000_000  # no new agent this close to the cap (at most a tenth of it), so that closing the run fits below it
+STOPS = ("TaskStop", "KillShell", "KillBash")  # ending background work is always allowed
+WRAP_UP = 6  # saves each agent still gets at the cap, and refused replies before it is stopped
+OTHERS = {"status", "reset", "validate", "workflow", "rc", "agent-status", "agent-suspend", "agent-unsuspend", "refresh-skill-index", "skill",
+          "promote-skill", "promote-skill-patch"}  # subcommands of /conduct that start no run
 COMMAND = re.compile(r"\s*/((?:[\w-]+:)?conduct)\b(.*)", re.S)
+KEEP_DAYS = 30  # a record nobody used for this long is removed when a new run starts
+OVER = "The count can end above the cap: 0.5M on one measured run, more with agents still at work."
+OWN = re.compile(r"token-use\.json|token-budget\.py[\"']?\s+(?:prompt|guard|answer)\b")
 PLAN = "What share of your plan this is cannot be shown: Claude Code does not tell a plugin."
 
 
@@ -41,12 +50,12 @@ def now():
 
 
 def parse_cap(text):
-    """'60M', '800k' or '60000000' as a number, 0 for 'none', None when it is not a cap."""
+    """'60M', '800k' or '60000000' as a number, 0 for 'none', None when it is not a cap (as '60', surely meant as 60M)."""
     if text.lower() == "none":
         return 0
     found = re.fullmatch(r"(\d{1,12}(?:\.\d{1,3})?)([kKmM]?)", text)
     value = int(float(found[1]) * {"": 1, "k": 1e3, "m": 1e6}[found[2].lower()]) if found else 0
-    return value or None
+    return value if value >= 1000 else None
 
 
 def show(tokens):
@@ -64,19 +73,34 @@ def above(start, *names):
         here = os.path.dirname(here)
 
 
-def home(event):
-    """The directory whose record belongs to this event: the session's project."""
-    start = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or "."
-    return above(start, os.path.join(CACHE, RECORD)) or os.path.abspath(start)
+def folder_of(project):
+    """Where the project's record is: in the user's cache, never in the project, where release gates count files."""
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "conductor-kernel", "token-use", hashlib.sha256(project.encode()).hexdigest()[:32])
 
 
-def read_state(event):
+def counted(project):
+    return os.path.exists(os.path.join(folder_of(project), RECORD))
+
+
+def home(event, new=False):
+    """The project whose record belongs to this event: the nearest one up to the repository's top, else (and for a new run) the session's."""
+    start = here = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ".")
+    while not new and not counted(here):
+        if os.path.dirname(here) == here or os.path.lexists(os.path.join(here, ".git")):
+            return start
+        here = os.path.dirname(here)
+    return here
+
+
+def read_state(event, since=0):
+    """The run's state file. One last written before `since` belongs to an earlier run."""
     for start in (event.get("cwd") or ".", os.environ.get("CLAUDE_PROJECT_DIR") or "."):
         where = above(start, "conductor-state.json", "workflow-state.json")
         for name in ("conductor-state.json", "workflow-state.json") if where else ():
             with contextlib.suppress(OSError, ValueError), open(os.path.join(where, name), encoding="utf-8") as fh:
                 state = json.load(fh)
-                if isinstance(state, dict):
+                if isinstance(state, dict) and os.fstat(fh.fileno()).st_mtime >= since:
                     return state
     return {}
 
@@ -91,13 +115,16 @@ def finished(state):
             or str(part(state, "current_phase").get("number")) == "7" and part(state, "current_step").get("status") == "completed")
 
 
+def closed(rec, state):
+    """The run is over: finished and counted to its end, or reset by the user (its state file is gone)."""
+    return bool(rec.get("done") and finished(state) or rec.get("begun") and not state)
+
+
 @contextlib.contextmanager
 def record(where):
     """The record of this run, locked and saved on the way out. Yields a dict that may be empty."""
-    folder = os.path.join(where, CACHE)
-    if os.path.islink(folder):
-        raise OSError(f"{CACHE} is a symbolic link")
-    os.makedirs(folder, exist_ok=True)
+    folder = folder_of(where)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
     path = os.path.join(folder, RECORD)
     with open(os.open(path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as lock:
         for attempt in range(100):
@@ -127,7 +154,7 @@ def record(where):
 
 
 def fresh(gap=None):
-    return {"started": now(), "sessions": {}, "files": {}, "seen": {}, "phases": {}, "phase": "start",
+    return {"started": now(), "since": 0 if gap else time.time(), "sessions": {}, "files": {}, "seen": {}, "phases": {}, "phase": "start",
             "gaps": [gap] if gap else [], "caps": {}, "paused": None, "calls": {}}
 
 
@@ -139,28 +166,37 @@ def join(rec, event):
     """Count this session from here on: what is already in its files belongs to earlier work."""
     session, main = event.get("session_id"), event.get("transcript_path") or ""
     if session and session not in rec["sessions"] and main.endswith(".jsonl"):
-        rec["sessions"][session] = main
-        for path in transcripts(main):
-            if os.path.exists(path):
-                rec["files"][path] = os.path.getsize(path)
+        count(rec, {})
+        kept = json.dumps(rec["phases"])
+        rec["sessions"][session] = 1
+        count(rec, {}, event)  # read what is there, so that a copy of it in a later file (a fork) is known, and count none of it
+        rec["phases"] = json.loads(kept)
 
 
-def count(rec, state):
-    """Add what the transcripts gained since the last call to the phase that was running."""
-    for main in rec["sessions"].values():
+def count(rec, state, event=None):
+    """Add what the transcripts gained since the last call to the phase that was running.
+
+    A hook reads its own session; without an event every session of the run is read, found by its id. The record
+    holds ids, no paths: a path would name the project.
+    """
+    places = glob.escape(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"))
+    mains = [event["transcript_path"]] if event else [
+        path for session in rec["sessions"] for path in glob.glob(f"{places}/projects/*/{glob.escape(session)}.jsonl")]
+    for main in mains:
         for path in transcripts(main):
+            key_of_file = os.path.basename(main)[:-len(".jsonl")] + path[len(main) - len(".jsonl"):]
             try:
                 with open(path, "rb") as fh:
-                    fh.seek(rec["files"].get(path, 0))
+                    fh.seek(rec["files"].get(key_of_file, 0))
                     new = fh.read()
             except OSError:
                 continue  # not written yet, or cleaned up: what was counted stays counted
             new = new[:new.rfind(b"\n") + 1]
-            rec["files"][path] = rec["files"].get(path, 0) + len(new)
+            rec["files"][key_of_file] = rec["files"].get(key_of_file, 0) + len(new)
             for line in new.split(b"\n"):
                 if b'"usage"' not in line and b'"compactMetadata"' not in line:
                     continue
-                with contextlib.suppress(ValueError, AttributeError, TypeError, KeyError):
+                with contextlib.suppress(Exception):  # one odd line never stops the count
                     entry = json.loads(line)
                     if entry.get("subtype") == "compact_boundary":  # the call that shortens a context is not in the transcript, its size is
                         key, usage = entry["uuid"], {FIELDS[0]: entry["compactMetadata"]["preTokens"]}
@@ -187,21 +223,63 @@ def estimates():
 def cap_of(rec, tier):
     """The one place that decides the cap: the user's prompt, the environment, the user's answer, the default."""
     default = estimates()["tiers"].get(tier) or estimates()["tiers"]["STANDARD"]
-    env = parse_cap(os.environ.get("CONDUCTOR_TOKEN_CAP", ""))
+    given = os.environ.get("CONDUCTOR_TOKEN_CAP", "")
+    env = parse_cap(given)
     base = int(default["default_cap"] * 1e6)
     for value, source in ((rec["caps"].get("prompt"), "your --token-cap"), (env, "CONDUCTOR_TOKEN_CAP")):
         if value is not None:
             return value, source
     if rec["caps"].get("answer") and rec["caps"]["answer"] < base:
         return rec["caps"]["answer"], "your answer"
-    return base, f"the default for {tier if tier in estimates()['tiers'] else 'STANDARD'}"
+    return base, f"the default for {tier or 'STANDARD'}" + ("; CONDUCTOR_TOKEN_CAP is not a cap and was ignored" if given and env is None else "")
 
 
-def cap_line(cap, source):
+def set_tier(rec, state, tier=None):
+    """The default cap follows the first tier of the run, and a lower one after it: only the user raises the cap.
+
+    The tier comes from the estimate or the user's answer; the state file, which can lag behind, counts only until then."""
+    tiers, tier = estimates()["tiers"], tier or not rec.get("estimated") and state.get("tier")
+    if isinstance(tier, str) and tier in tiers and (
+            not rec.get("tier") or tiers[tier]["default_cap"] < tiers[rec["tier"]]["default_cap"]):
+        rec["tier"] = tier
+
+
+def note_of(event, where):
+    """The pause note lies beside the state file, where the release gate looks."""
+    return os.path.join(above(event.get("cwd") or ".", "conductor-state.json", "workflow-state.json") or where, NOTE)
+
+
+def write_note(event, where, facts, again):
+    note = note_of(event, where)
+    with contextlib.suppress(OSError):  # the pause holds without the note
+        os.makedirs(os.path.dirname(note), exist_ok=True)
+        if not os.path.islink(os.path.dirname(note)):
+            with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
+                fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
+                         f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
+
+
+def unpause(rec, event, where):
+    if rec.get("paused"):
+        with contextlib.suppress(OSError):
+            os.remove(note_of(event, where))
+    rec["paused"], rec["calls"] = None, {}
+
+
+def sweep():
+    """Remove the records that nobody used for KEEP_DAYS."""
+    for path in glob.glob(os.path.join(glob.escape(os.path.dirname(folder_of(""))), "[0-9a-f]" * 32, RECORD)):
+        with contextlib.suppress(OSError):
+            if os.path.getmtime(path) < time.time() - KEEP_DAYS * 86400:
+                os.remove(path + ".lock")
+                os.remove(path)
+                os.rmdir(os.path.dirname(path))
+
+
+def cap_line(cap, source, change="The user changes it with `/conductor-dev:conduct resume --token-cap <n>`; the number is for the whole run, not on top."):
     if not cap:
         return "Token cap: none, as you asked. Nothing pauses this run."
-    return (f"Token cap: {show(cap)} ({source}). At the cap the run saves its state and pauses; no check is skipped. "
-            "Change it with `--token-cap 60M` at the end of the command.")
+    return (f"Token cap: {show(cap)} ({source}). At the cap the run saves its state and pauses; no check is skipped. {OVER} {change}")
 
 
 def estimate_text(tier):
@@ -211,6 +289,8 @@ def estimate_text(tier):
         text = f"{tier}: no estimate, because there is no usable record of a run of this tier."
     else:
         text = f"{tier}: {row['low']} to {row['high']} million tokens, from {row['runs']} runs of the maintainers with older versions."
+        if row["high"] > row["default_cap"]:
+            text += f" The default cap of {row['default_cap']}M is inside this range: a run like the larger ones pauses there."
     if row["simulated"]:
         text += f" The current version should use less: {row['simulated']}."
     if row["phases"]:
@@ -233,48 +313,57 @@ def hook_output(name, context=None, **more):
 
 def cmd_prompt(event):
     typed = COMMAND.match(str(event.get("prompt") or ""))
-    words = typed[2].split() if typed else []
-    route = next((w for w in words if not w.startswith("--")), "")
-    if route not in ("new", "resume"):
-        where = home(event)
-        if os.path.exists(os.path.join(where, CACHE, RECORD)):
-            with record(where) as rec:
-                if rec["paused"] and event.get("session_id") in rec["sessions"]:
-                    rec["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off
-        return
-    wanted = re.search(r"(?:^|\s)--token-cap(?:[ =]+(\S+))?", typed[2])
+    flag = r"(?:^|\s)--token-cap(?:[ =]+(\S+))?"
+    wanted = ([None, *re.finditer(flag, typed[2])] if typed else [None])[-1]  # the last one counts: a description can name the flag too
     cap = parse_cap(wanted[1] or "") if wanted else None
     if wanted and cap is None:
         print(json.dumps({"decision": "block", "reason": "--token-cap needs a number of tokens, such as 60M or 800k, or none. Nothing was started."}))
         return
-    state = read_state(event) if route == "resume" else {}
-    with record(home(event)) as rec:
+    words = re.sub(flag, "", typed[2]).split() if typed else []
+    route = next((w for w in words if not w.startswith("--")), "")
+    if route and route not in OTHERS and not read_state(event):  # plain text starts a run too, when there is none
+        route = "resume" if route == "resume" else "new"
+    if route not in ("new", "resume"):
+        where = home(event)
+        if counted(where):
+            with record(where) as rec:
+                if rec["paused"] and event.get("session_id") in rec["sessions"]:
+                    rec["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off
+        return
+    state, where = read_state(event) if route == "resume" else {}, home(event, route == "new")
+    sweep()
+    with record(where) as rec:
         if route == "new" or not rec:
+            before = {k: v for k, v in rec.items() if k != "before"}
+            unpause(rec, event, where)
             rec.clear()
-            rec.update(fresh("this run started before the count did" if route == "resume" else None))
+            rec.update(fresh("this run started before the count did" if route == "resume" else None), before=before)
+        elif rec.get("before") and not read_state(event, rec["since"]):  # the new run never began (a refused PRD): back to the one before
+            before = rec["before"]
+            rec.clear()
+            rec.update(before)
         join(rec, event)
         count(rec, state)
         if wanted:
             rec["caps"]["prompt"] = cap
-        rec["warned"] = False
-        rec["tier"] = state.get("tier")
-        limit, source = cap_of(rec, rec["tier"])
+        rec["warned"] = rec["told"] = False
+        set_tier(rec, state)
+        limit, source = cap_of(rec, rec.get("tier"))
         total = used(rec)
-        if rec["paused"] and (not limit or total < limit):
-            rec["paused"], rec["calls"] = None, {}
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(home(event), CACHE, NOTE))
+        if not limit or total < limit - reserve(limit):
+            unpause(rec, event, where)
         still = rec["paused"]
         if still:
-            still["talk"] = True
+            still["talk"], rec["calls"] = False, {}
+            write_note(event, where, f"{show(total)} tokens used, cap {show(limit)} ({source})", f"To go on, {resume_command(total)}")
     if route == "resume":
         text = f"Tokens so far in this run: {show(total)}. {cap_line(limit, source)}"
         if still:
-            text += f"\nThe run stays paused: the cap is not above what was used. Resume with `/{typed[1]} resume --token-cap {show(total * 1.5)}` or more."
+            text += f"\nThe run stays paused: the cap is not above what was used. To go on, {resume_command(total)}."
     else:
         text = "Token estimate before this run starts (the tier is decided first):\n" + "\n".join(
             estimate_text(name) for name in estimates()["tiers"]) + "\n" + split_text() + "\n"
-        text += cap_line(limit, source) if source[:3] != "the" else (
+        text += cap_line(limit, source, "Change it with `--token-cap 60M` at the end of the command.") if source != "the default for STANDARD" else (
             "Token cap: the default of the tier (" + ", ".join(f"{name} {row['default_cap']}M" for name, row in estimates()["tiers"].items())
             + "; chosen by judgment, not measured). At the cap the run saves its state and pauses; no check is skipped. Set your own with `--token-cap 60M` at the end of the command.")
     script = f'python3 "{os.path.abspath(__file__)}"'
@@ -283,14 +372,19 @@ def cmd_prompt(event):
 
 
 def resume_command(total):
-    return f"/conductor-dev:conduct resume --token-cap {show(total * 1.5)}"
+    return (f"type `/conductor-dev:conduct resume --token-cap {show(total * 1.5)}` (or more). "
+            "Only the user can raise the cap; no agent can do it for them")
+
+
+def reserve(limit):
+    return min(RESERVE, limit // 10)
 
 
 def cmd_guard(event):
     where, state = home(event), read_state(event)
     owner = part(state, "run_mode").get("session_id")
     mine = bool(state) and owner is not None and owner == event.get("session_id")
-    if not os.path.exists(os.path.join(where, CACHE, RECORD)) and not mine or finished(state):
+    if not counted(where) and not mine:
         return
     with record(where) as rec:
         if not rec:
@@ -299,44 +393,63 @@ def cmd_guard(event):
             join(rec, event)
         if event.get("session_id") not in rec["sessions"]:
             return
-        count(rec, state)
-        rec["tier"] = rec.get("tier") or state.get("tier")  # a tier raised later does not raise the cap: only the user does
-        limit, source = cap_of(rec, rec["tier"])
+        state = read_state(event, rec.get("since", 0))
+        if state:
+            rec["begun"] = True
+            rec.pop("before", None)
+        if closed(rec, state):
+            return
+        count(rec, state, event)
+        rec["done"] = finished(state) and not rec["paused"]
+        if rec["done"]:
+            return
+        set_tier(rec, state)
+        limit, source = cap_of(rec, rec.get("tier"))
         total, agent = used(rec), event.get("agent_id")
-        phase = rec["phase"]
-        if not limit or total < limit:
-            rec["paused"] = None
-            if limit and total >= 0.8 * limit and not rec.get("warned") and not agent:
-                rec["warned"] = True
+        phase, tool, given = rec["phase"], str(event.get("tool_name")), event.get("tool_input") or {}
+        if OWN.search(f"{given.get('command') or ''}\n{given.get('file_path') or ''}"):
+            deny("The token record and the token-budget hooks are not yours to change: only the user raises the cap, with --token-cap.")
+            return
+        bound = limit - (reserve(limit) if tool in STARTS else 0)
+        if not rec["paused"] and (not limit or total < bound):
+            if limit and total >= 0.8 * limit and not (rec.get("warned") if agent else rec.get("told")):
+                shown, rec["warned"] = rec.get("warned"), True
+                rec["told"] = not agent  # the user sees the first one; the conductor hears of it at its own next call
                 order = list((estimates()["tiers"]["STANDARD"]["phases"] or {}))[1:]
                 ahead = [p for p in order if p[:1] > phase[:1]] if phase[:1].isdigit() else order
                 text = (f"Token warning: {show(total)} of the {show(limit)} cap are used ({100 * total // limit}%), in phase {phase}. "
                         f"Still ahead: the rest of this phase{', then phase ' + ', '.join(ahead) if ahead else ''}. At the cap the run saves and pauses.")
-                hook_output("PreToolUse", text + " Tell the user this now, in one line. Skip and shorten no check because of it.", systemMessage=text)
+                told = "The user has seen this." if shown else "Tell the user this now, in one line."
+                hook_output("PreToolUse", None if agent else f"{text} {told} Skip and shorten no check because of it.", **({} if shown else {"systemMessage": text}))
+            return
+        if tool in STOPS:
             return
         if not rec["paused"]:
             rec["paused"] = {"at": now(), "phase": phase, "used": total, "cap": limit}
             rec["calls"] = {}
         facts = f"{show(total)} tokens used, cap {show(limit)} ({source}), phase {phase}"
-        again = f"To go on: {resume_command(total)}"
-        with open(os.open(os.path.join(where, CACHE, NOTE), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
-            fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}.\nThe work so far is on disk; the state file says where the run stands.\n{again}\n")
-        tool, given = str(event.get("tool_name")), event.get("tool_input") or {}
-        if rec["paused"].get("talk"):
-            if tool in ("Agent", "Task", "Workflow", "SendMessage"):
-                deny(f"The run is paused at its token cap ({facts}), so no agent starts. {again}. Only the user can type that.")
+        again = f"To go on, {resume_command(total)}"
+        write_note(event, where, facts, again)
+        if rec["paused"].get("talk") and not agent:
+            if tool in STARTS:
+                deny(f"The run is paused at its token cap ({facts}), so no agent starts. {again}.")
             return
         key = agent or "main"
-        rec["calls"][key] = rec["calls"].get(key, 0) + 1
+        saves, refused, seen_at = rec["calls"].get(key, [0, 0, -1])
         name = os.path.basename(str(given.get("file_path") or ""))
-        if rec["calls"][key] > WRAP_UP:
+        saving = tool in ("Read", "Write", "Edit", "MultiEdit") and (name in SAVES or name.endswith(".md")) and saves < WRAP_UP
+        # calls sent in one reply are one refusal: the agent has not read the first one yet
+        rec["calls"][key] = [saves + saving, refused + (not saving and seen_at != total), seen_at if saving else total]
+        if saving:
+            return
+        if rec["calls"][key][1] > WRAP_UP:
             print(f"token-budget: PAUSED at the token cap: {facts}. {again}", file=sys.stderr)
             deny(f"PAUSED at the token cap: {facts}. {again}", stop=True)
-        elif not (tool in ("Write", "Edit", "MultiEdit") and (name in SAVES or name.endswith(".md"))):
+        else:
             deny(f"TOKEN CAP REACHED: {facts}. The run pauses here; it is not failed and not done. " + (
                 "Write what is done and what is left to your handoff file (.md), then return with that; start nothing else." if agent else
                 "Save the state file as it stands: change no gate, mark nothing passed, skipped or completed. Start nothing else. Then end your turn "
-                f"and tell the user: the run is paused at the token cap, {facts}, what is done, what is left. {again}"))
+                f"and tell the user: the run is paused at the token cap, {facts}, what is done, what is left. {OVER} {again}."))
 
 
 def deny(reason, stop=False):
@@ -347,18 +460,21 @@ def deny(reason, stop=False):
 def cmd_answer(event):
     asked = [q.get("question") for q in (event.get("tool_input") or {}).get("questions") or [] if q.get("header") == "Token cap"]
     where = home(event)
-    if not asked or not os.path.exists(os.path.join(where, CACHE, RECORD)):
+    if not asked or not counted(where):
         return
     response = event.get("tool_response")
     answers = response.get("answers") if isinstance(response, dict) else None
     chosen = str((answers if isinstance(answers, dict) else {}).get(asked[0]) or "")
     with record(where) as rec:
         rec["asked"] = True
-        number = re.search(r"\b(\d+(?:\.\d+)?[kKmM])\b", chosen)
+        number = parse_cap(re.sub(r"^\s*lower cap:|illion|\s", "", chosen, flags=re.I))
+        smaller = re.search(r"\b(?:TRIVIAL|MINOR|STANDARD)\b", "" if "default" in chosen.lower() else chosen)
         if number:
-            rec["caps"]["answer"] = parse_cap(number[1])
-        limit, source = cap_of(rec, rec.get("tier") or read_state(event).get("tier"))
-    hook_output("PostToolUse", f"TOKEN-BUDGET: {cap_line(limit, source)} An answer can lower the cap; to raise it the user types --token-cap.")
+            rec["caps"]["answer"] = number
+        set_tier(rec, read_state(event, rec.get("since", 0)), smaller and smaller[0])
+        limit, source = cap_of(rec, rec.get("tier"))
+    unclear = "" if number or smaller or "default" in chosen.lower() else "The answer named no lower cap and no tier, so nothing changed: tell the user. "
+    hook_output("PostToolUse", f"TOKEN-BUDGET: {unclear}{cap_line(limit, source)} An answer can lower the cap; to raise it the user types --token-cap.")
 
 
 def cmd_estimate(tier):
@@ -366,24 +482,30 @@ def cmd_estimate(tier):
     if tier not in estimates()["tiers"]:
         sys.exit(f"--tier must be one of {', '.join(estimates()['tiers'])}")
     where, rec = home(event), fresh()
-    if os.path.exists(os.path.join(where, CACHE, RECORD)):
+    if counted(where):
         with record(where) as rec:
-            pass
-    limit, source = cap_of(rec, tier)
+            if rec.get("estimated") or rec["paused"]:
+                set_tier(rec, {}, tier)
+            else:  # the first estimate says what the run was classified as
+                rec["tier"], rec["estimated"] = tier, True
+    limit, source = cap_of(rec, rec.get("tier") or tier)  # the cap that holds, also when the tier was raised later
     print(estimate_text(tier) + "\n" + split_text() + "\n" + cap_line(limit, source))
     mode = part(read_state(event), "run_mode").get("mode")
-    ask = tier in ("STANDARD", "MAJOR") and mode == "interactive" and source[:3] == "the" and not rec.get("asked")
+    ask = tier in ("STANDARD", "MAJOR") and mode == "interactive" and source.startswith("the default") and not rec.get("asked")
     print("ASK-TOKEN-CAP: " + ("yes" if ask else "no"))
 
 
 def cmd_report(as_json):
-    where, state = home({}), read_state({})
-    if not os.path.exists(os.path.join(where, CACHE, RECORD)):
+    where = home({})
+    if not counted(where):
         print(json.dumps({"total": None, "reason": "no record"}) if as_json else "Tokens: unknown (this run has no token record).")
         return
     with record(where) as rec:
-        count(rec, state)
-        limit, source = cap_of(rec, rec.get("tier") or state.get("tier"))
+        state = read_state({}, rec.get("since", 0))
+        if not closed(rec, state):
+            count(rec, state)
+        set_tier(rec, state)
+        limit, source = cap_of(rec, rec.get("tier"))
     total = used(rec)
     known = bool(rec["phases"])
     if as_json:
@@ -402,7 +524,7 @@ def cmd_report(as_json):
     for gap in rec["gaps"]:
         print(f"At least this much: {gap}.")
     if rec["paused"]:
-        print(f"PAUSED at the token cap, not finished. To go on: {resume_command(total)}")
+        print(f"PAUSED at the token cap, not finished. To go on, {resume_command(total)}.")
 
 
 def main(argv):

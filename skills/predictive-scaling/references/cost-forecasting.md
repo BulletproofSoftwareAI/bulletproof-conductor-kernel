@@ -1,5 +1,7 @@
 # Cost Forecasting Methodology
 
+**Needs a cost record of your own.** The conductor's state file holds no costs, and `scripts/token-budget.py` counts tokens, not money. Without such a record the forecast is "unknown".
+
 ## Algorithm
 
 Cost forecasting projects total expenditure for active projects using:

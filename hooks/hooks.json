@@ -48,7 +48,7 @@
           },
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\" answer",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\" answer || exit 0",
             "timeout": 10
           }
         ]
@@ -85,7 +85,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\" guard",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\" guard || exit 0",
             "timeout": 10
           }
         ]
@@ -96,7 +96,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\" prompt",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\" prompt || exit 0",
             "timeout": 10
           }
         ]
