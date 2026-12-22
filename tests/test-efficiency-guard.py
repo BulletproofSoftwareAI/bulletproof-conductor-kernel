@@ -64,7 +64,11 @@ for command in (
         "until test -S /tmp/app.sock; do sleep 5; done", "until grep -q listening server.log; do sleep 1; done",
         "until make test; do sleep 5; done", "while [ -f queue ]; do ./worker; sleep 5; done", "(sleep 60; kill $P) & ./run-tests.sh",
         "for f in *.json; do [ -f $f ] && python3 import.py $f; sleep 5; done", "docker run -d app sh -c 'while true; do sleep 3600; done'",
-        "cat > wait.sh <<'EOF'\nuntil [ -f x ]; do ./tick; sleep 5; done\nEOF", "sleep", "for ((", "'"):
+        "cat > wait.sh <<'EOF'\nuntil [ -f x ]; do ./tick; sleep 5; done\nEOF", "cat > wait.sh <<'EOF'\nuntil [ -f x ]; do sleep 5; done\nEOF",
+        "sleep 60; cat draft.md > published.md", "make build && until test -f ready; do sleep 5; done; make verify",
+        "./server > s.log 2>&1 & until grep -q listening s.log; do sleep 3; done; ./run-tests.sh", "sleep 60; echo $(./deploy.sh)",
+        "(while true; do echo still running; sleep 30; done) & npm test; kill %1", "sleep 60; echo timeout & ./run-tests.sh",
+        "while kill -0 4242 2>/dev/null; do sleep 5; done; tail -5 suite.log", "while x; do sleep 5\n" * 1500, "sleep", "for ((", "'"):
     answer = hook("Bash", {"command": command})
     check(answer == {}, f"allowed: {command[:80]!r}", answer)
 POLL = {"command": "sleep 60; cat x"}
@@ -81,7 +85,8 @@ for name, answer in (("interactive session", hook("Agent", AGENT, entry="cli")),
                      ("already in the foreground", hook("Agent", {**AGENT, "run_in_background": False}))):
     check(answer == {}, f"dispatch left alone: {name}", answer)
 
-for name, fields in (("finished workflow", {"workflow_status": "completed"}), ("another session's workflow", {"run_mode": {"session_id": "other"}})):
+for name, fields in (("finished workflow", {"workflow_status": "completed"}),
+                     ("finished workflow, older field", {"workflow_status": None, "status": "completed"}), ("another session's workflow", {"run_mode": {"session_id": "other"}})):
     state(**fields)
     check(hook("Bash", POLL) == {} and hook("Agent", AGENT) == {}, f"not active: {name}")
 check(hook("Bash", POLL, cwd="/") == {}, "not active: no workflow")
@@ -91,7 +96,7 @@ check(hook("Bash", POLL) == {}, "a broken state file allows the call")
 check(hook("Bash", POLL, raw="not json") == {}, "input that is not JSON allows the call")
 
 agents = glob.glob(os.path.join(ROOT, "agents", "*.md"))
-missing = [os.path.basename(p) for p in agents if not re.search(r"(?m)\A---\n(?:.*\n)*?autoCompactWindow: 150000\n(?:.*\n)*?---\n", open(p, encoding="utf-8").read())]
+missing = [os.path.basename(p) for p in agents if not re.search(r"(?m)\A---\n(?:(?!---\n).*\n)*?autoCompactWindow: 150000\n", open(p, encoding="utf-8").read())]
 check(agents and not missing, "every agent sets autoCompactWindow: 150000", missing)
 with open(os.path.join(ROOT, "lib", "dispatcher-core.md"), encoding="utf-8") as fh:
     core = fh.read()

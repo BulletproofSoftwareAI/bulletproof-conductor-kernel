@@ -11,7 +11,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Changed
 
-- The performance step in the workflow references is sized to the requirements (MC-6): the full phase only for a stated performance target, otherwise one short concurrency test.
+- The performance step in the workflow references is sized to the requirements (MC-6): the full phase for a stated performance target, at the operator's request or in doubt, otherwise one short concurrency test.
 
 ## 0.2.16 — 2026-12-21
 

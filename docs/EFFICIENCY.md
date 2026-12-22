@@ -20,7 +20,7 @@ Without it nothing caps the orchestrator; the run works, but costs more. To make
 
 ## The short concurrency check
 
-Without a stated performance target, conductor-dev runs one short concurrency check instead of the full performance phase. Its starvation limits were tuned on one fault in one application, so it can miss other faults, and a pass is no load test.
+Without a stated performance target, a request of the operator or doubt, conductor-dev runs one short concurrency check instead of the full performance phase. Its starvation limits were tuned on one fault in one application, so it can miss other faults. It does not see a service that is evenly slow for every client (the result file has the times). A pass is no load test.
 
 ## The polling check
 

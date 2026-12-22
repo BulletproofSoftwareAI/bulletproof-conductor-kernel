@@ -19,14 +19,17 @@ import sys
 MAX_SLEEP = 30
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}
 SLEEP_FIRST = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?sleep\s+(\d+)\s*(?:;|&&|\n)(.*)", re.S)
-LOOP = re.compile(r"\b(?:while|until|for)\b(?:(?!\bdone\b).)*?[;\n]\s*do\b(?:(?!\bdone\b).)*?\bsleep\s+(?:[3-9]|\d\d).*?\bdone\b", re.S)
+SLEEP_IN_LOOP = re.compile(r"\bsleep\s+(?:[3-9]|\d\d)")
 SERVICE = re.compile(r"curl|wget|\bnc\b|docker|/dev/tcp|pg_isready|https?:|\s-S\s")
 LOOKS = re.compile(r"\s*(?:(?:do|then|if|while|until|!)\s+)*(?:for\s+\w+\s+in\b|done\b|fi\b|\[|test\b|grep\b|cat\b|tail\b|head\b|ls\b|wc\b|stat\b|pgrep\b|"
-                   r"echo\b|date\b|sleep\b|break\b|true\b|cd\b|cut\b|tr\b|sed\s+-n\b|jq\b|git\s+(?:log|status|rev-parse|diff|show)\b|\d*$)")
+                   r"echo\b|date\b|seq\b|sleep\b|break\b|true\b|cd\b|cut\b|tr\b|sed\s+-n\b|jq\b|git\s+(?:log|status|rev-parse|diff|show)\b|\d*$)")
 
 
 def only_waits(text):
-    return all(LOOKS.match(part) for part in re.split(r"&&|\|\||[;|\n]", re.sub(r"\d?>&\d|\d?>\s*/dev/null", "", text)))
+    """Every part of the whole command waits or looks: no file is written, no job is started."""
+    text = re.sub(r"\d?>&\d|\d?>\s*/dev/null", "", text)
+    text = text.replace("&&", ";")
+    return not re.search(r"[<>&`]", text) and all(LOOKS.match(part) for part in re.split(r"\$\(|[;|\n]", text))
 
 
 def polls(command):
@@ -34,9 +37,8 @@ def polls(command):
         return False
     command = re.sub(r"'[^']*'|\"[^\"$]*\"", "Q", command)
     first = SLEEP_FIRST.match(command)
-    if first and int(first.group(1)) > MAX_SLEEP and only_waits(first.group(2)):
-        return True
-    return any(only_waits(loop) for loop in LOOP.findall(command))
+    loop = re.split(r"\bdo\b", command, maxsplit=1)[-1].rpartition("done")[0]
+    return bool((first and int(first.group(1)) > MAX_SLEEP) or SLEEP_IN_LOOP.search(loop)) and only_waits(command)
 
 
 def in_workflow(event):
@@ -53,7 +55,7 @@ def in_workflow(event):
                 run_mode = state.get("run_mode")
                 owner = run_mode.get("session_id") if isinstance(run_mode, dict) else None
                 return (state.get("workflow_complete") is not True
-                        and str(state.get("workflow_status") or "").lower() not in FINISHED
+                        and str(state.get("workflow_status") or state.get("status") or "").lower() not in FINISHED
                         and (not owner or owner == event.get("session_id")))
         if os.path.dirname(here) == here:
             return False
@@ -77,7 +79,7 @@ def decide(event, env):
     else:
         advice = "End your turn: the completion notification of a background agent or command wakes you."
     return {"permissionDecision": "deny", "permissionDecisionReason": "NO POLLING: every look re-sends the whole conversation. "
-            f"{advice} Waiting for a service is fine: `for i in $(seq 1 60); do curl -sf URL && break; sleep 1; done`."}
+            f"{advice} Waiting for a service is fine: `curl -sf --retry 60 --retry-delay 1 --retry-all-errors URL`."}
 
 
 def main():

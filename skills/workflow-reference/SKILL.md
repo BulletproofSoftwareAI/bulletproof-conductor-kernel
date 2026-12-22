@@ -42,7 +42,7 @@ conductor-project-setup → conductor-research → conductor-ciso(requirements) 
 analyze-codebase → conductor-builder(plan, change-scope) → conductor-research → conductor-ciso(requirements) → CRITIC(post-ciso) → BRD-EXTRACTION → CRITIC(post-extraction) → [conductor-architect + api-design + database] → CRITIC(post-architect) → conductor-qa → CRITIC(post-qa) → conductor-builder(implement) → conductor-ciso(code-review) → [conductor-code-reviewer + conductor-qa + performance(sized)] → CRITIC(post-implementation) → FINAL-BRD-VERIFICATION → CRITIC(pre-release) → conductor-doc-gen → api-docs → conductor-completeness-validator(BLOCKING)
 ```
 
-`performance(sized)`: the full `conductor-performance` phase only when a requirement states a performance target, otherwise one short concurrency test (phase-workflows.md, step 13a).
+`performance(sized)`: the full `conductor-performance` phase only when a requirement states a performance target, the operator asks for it or it is unclear, otherwise one short concurrency test (phase-workflows.md, step 13a).
 
 ### Quick fix/bug workflow (TRIVIAL/MINOR tier)
 

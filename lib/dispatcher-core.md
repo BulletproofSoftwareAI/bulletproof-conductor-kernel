@@ -312,8 +312,8 @@ A turn that only sleeps and looks re-sends the whole conversation and does no wo
 
 - **Headless (`claude -p`):** dispatch every agent in the foreground (`run_in_background: false`), independent agents as several calls in ONE message. They run at the same time, and the call returns when they finish. Give a later round to a fresh agent with the files (spec, findings, commit), not to the finished one through `SendMessage`, which re-reads its whole old conversation in the background.
 - **Interactive:** after dispatching a background agent, do independent work or end the turn. Its completion notification starts the next turn.
-- **Workers** run a long command in the foreground with a `timeout` (up to 600000 ms). An agent that ends its turn loses its background commands.
-- Wait for a starting service in ONE command: `for i in $(seq 1 60); do curl -sf <url> && break; sleep 1; done`.
+- **Workers** run a long command in the foreground with a `timeout` (up to 600000 ms). An agent that ends its turn loses its background commands. For a command that needs more than 10 minutes, start it in the background with its output in a file and wait in one call, repeated if needed: `while kill -0 <pid> 2>/dev/null; do sleep 5; done; tail -5 <log>`.
+- Wait for a starting service in ONE command: `curl -sf --retry 60 --retry-delay 1 --retry-all-errors <url>` (it fails when the service never answers).
 
 ---
 
