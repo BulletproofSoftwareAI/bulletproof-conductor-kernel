@@ -72,7 +72,7 @@ pass.
 
 ```bash
 /plugin list | grep conductor-kernel
-# Expected: conductor-kernel  0.2.16  enabled
+# Expected: conductor-kernel  0.2.17  enabled
 ```
 
 ### 2. Every agent declares a tool list (RC-12)
@@ -130,7 +130,7 @@ same Claude Code session:
 - **14 skills** addressable as `conductor-kernel:<name>`.
 - **State schemas** under `schemas/` for domain plugins to extend.
 - **Hooks** (`hooks/hooks.json`): a `SessionStart` hook that writes a workflow status
-  summary to `conductor-last-status.txt` next to an active state file, and a
+  summary to `conductor-last-status.txt` next to an active state file, a
   `PostToolUse` hook that warns on state-file schema problems and blocks gated phase
   transitions, and a `PreToolUse` hook that saves tokens (foreground agents when headless) inside
   a workflow ([`EFFICIENCY.md`](EFFICIENCY.md)).
