@@ -132,7 +132,7 @@ same Claude Code session:
 - **Hooks** (`hooks/hooks.json`): a `SessionStart` hook that writes a workflow status
   summary to `conductor-last-status.txt` next to an active state file, and a
   `PostToolUse` hook that warns on state-file schema problems and blocks gated phase
-  transitions, and a `PreToolUse` hook that saves tokens (foreground agents, no polling) inside
+  transitions, and a `PreToolUse` hook that saves tokens (foreground agents when headless) inside
   a workflow ([`EFFICIENCY.md`](EFFICIENCY.md)).
 
 No files are written outside the plugin directory at install time. Runtime state

@@ -59,7 +59,7 @@ Declared in [`../hooks/hooks.json`](../hooks/hooks.json):
 |---|---|---|
 | `SessionStart` | `hooks/scripts/session-start.sh` | If an active workflow state file is found, writes its status summary to `conductor-last-status.txt` next to it. Prints nothing else. |
 | `PostToolUse` (matcher `Write\|Edit`) | `hooks/scripts/post-state-write.sh` | Validates state-file writes against the schema (warn-only), blocks gated phase transitions, and runs the opt-in audit emitter. |
-| `PreToolUse` (matcher `Bash\|Agent\|Task`) | `scripts/efficiency-guard.py` | Saves tokens, inside a conductor workflow only: runs agents in the foreground in a headless session and denies two forms of sleep-and-look. Not a security control; fails open. See [`EFFICIENCY.md`](EFFICIENCY.md). |
+| `PreToolUse` (matcher `Agent\|Task`) | `scripts/efficiency-guard.py` | Saves tokens, inside a conductor workflow only: runs agents in the foreground in a headless session. Never denies a call; not a security control; on an internal error the call goes through unchanged. See [`EFFICIENCY.md`](EFFICIENCY.md). |
 
 The `PostToolUse` hook checks a written state file's schema (with `jsonschema` if
 installed, else a `jq` required-field check) and only warns on problems; malformed

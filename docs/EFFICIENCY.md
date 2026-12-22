@@ -4,7 +4,10 @@ Every model turn re-sends the whole conversation, so a run costs mostly turns ×
 
 ## 1. Foreground agents: nothing to poll
 
-Foreground agents sent in one message run at the same time. The call returns when they are done and costs no turn. In a headless run (`claude -p`) the hook `scripts/efficiency-guard.py` changes every dispatch in a conductor workflow to a foreground one, except in auto permission mode, where Claude Code can refuse a changed call.
+Foreground agents sent in one message run at the same time. The call returns when they are done and costs no turn.
+
+- **Headless runs (`claude -p`, the Agent SDK): polling is prevented.** The hook `scripts/efficiency-guard.py` changes every agent dispatch in a conductor workflow to a foreground one, so there is nothing to wait for. It never denies a call, it is not a security control, and on an internal error the call goes through unchanged.
+- **Everywhere else polling is only discouraged,** by the prompt (`lib/dispatcher-core.md` §2.10): in interactive sessions, in auto permission mode (Claude Code can refuse a call that a hook changed), for forks, and inside an agent that waits for its own command.
 
 ## 2. A context cap of 150,000 tokens
 
@@ -20,13 +23,16 @@ Without it nothing caps the orchestrator; the run works, but costs more. To make
 
 ## The short concurrency check
 
-Without a stated performance target, a request of the operator or doubt, conductor-dev runs one short concurrency check instead of the full performance phase. Its starvation limits were tuned on one fault in one application, so it can miss other faults. It does not see a service that is evenly slow for every client (the result file has the times). A pass is no load test.
+Without a stated performance target, a request of the operator or doubt, conductor-dev runs one short concurrency check instead of the full performance phase. Its starvation limits were tuned on one fault in one application, so it can miss other faults. A 409 or 429 also fails the check, and the result says how to correct the scenario. It does not see a service that is evenly slow for every client (the result has the times). A pass is no load test.
 
-## The polling check
+## What it saves
 
-The same hook denies the two forms of sleep-and-look that recorded runs used, inside a conductor workflow only:
+Simulated on the transcripts of one recorded headless benchmark run, not measured on a new one. Millions of tokens, whole run:
 
-- `sleep N; look`, with N over 30;
-- a loop with sleeps of 3 seconds or more around a file, process, `grep` or `git` test.
+| | Capped session | Session started without the cap |
+|---|---|---|
+| as recorded: background agents, no cap anywhere | | 168.5 |
+| headless, foreground agents | **69.9** | **81.4** |
+| interactive, if it polled as much as the recorded run | **81.6** | **113.7** |
 
-**Scope:** it saves tokens. It is not a security boundary and it does not parse the shell, so other ways to wait get through. It allows every command that does something besides waiting and looking, that names a network tool, or that it does not understand, and it allows everything on an internal error. A command that is denied by mistake can be split, or run with a shorter sleep.
+The agents are capped in both columns; the columns differ in the orchestrator. An interactive session gets the cap on the agents, the cap on the orchestrator if it was started with it, and the instruction to end the turn instead of polling. The better it follows that instruction, the closer it gets to the headless row.

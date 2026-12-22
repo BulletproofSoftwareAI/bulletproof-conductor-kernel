@@ -6,7 +6,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Added
 
-- **Foreground agents and no polling (MC-1).** `scripts/efficiency-guard.py`, a PreToolUse hook that acts only inside a conductor workflow, runs every agent of a headless session in the foreground and denies two forms of sleep-and-look. It saves tokens, is not a security control, and allows whatever it does not understand. `lib/dispatcher-core.md` §2.10 states the rule.
+- **Foreground agents, so there is nothing to poll (MC-1).** `scripts/efficiency-guard.py`, a PreToolUse hook that acts only inside a conductor workflow, runs every agent of a headless session in the foreground. It never denies a call and is not a security control. In an interactive session and in auto permission mode, `lib/dispatcher-core.md` §2.10 only tells the agents not to poll.
 - **Context cap of about 150,000 tokens (MC-2).** All 19 agents set `autoCompactWindow: 150000`; models are unchanged. Start the orchestrator with `claude --autocompact 150k`: a plugin cannot set it. `lib/dispatcher-core.md` §5, `docs/EFFICIENCY.md`.
 
 ### Changed
