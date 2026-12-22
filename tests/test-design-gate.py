@@ -10,9 +10,11 @@ to pre_release through every kernel hook on a state write and counts the refusal
 Run: python3 tests/test-design-gate.py
 """
 
+import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -166,10 +168,9 @@ def gate(p, name="pre_release"):
 def launch(payload, *args):
     """(decision, reason, everything printed as JSON, stderr) of the shipped launcher."""
     code, out, err = sh("bash", LAUNCHER, *args, stdin=json.dumps(payload))
-    try:
-        data = json.loads(out) if out.strip() else {}
-    except ValueError:
-        data = {"unparseable": out}
+    data = json.loads(out) if out.strip() else {}
+    if code not in (0, 2):
+        raise RuntimeError(f"the hook ended with {code}: {err[:200]}")
     hso = data.get("hookSpecificOutput") or {}
     return hso.get("permissionDecision"), hso.get("permissionDecisionReason", "") or data.get("reason", ""), data, err
 
@@ -299,16 +300,48 @@ def test_junit():
         old = "<testsuite>" + "".join(f'<testcase classname="tests.check" name="{r["test"]}"><failure/></testcase>'
                                       for r in RULES) + "</testsuite>"
         p = project(t, run={"argv": [sys.executable, "junit.py", "{junit}", "{files}"]})
-        put(p, "junit.py", "import os, signal, sys\nopen(sys.argv[1], 'w').write( + old + )\n"
+        put(p, "junit.py", f"import os, signal, sys\nwith open(sys.argv[1], 'w') as f:\n    f.write({old!r})\n"
             "os.kill(os.getpid(), signal.SIGKILL)\n")
         code, out, _ = design(p, "--red")
-        check("junit: a framework that crashed is no red run", code == 1 and all(r["id"] in out for r in RULES), out)
+        check("junit: a framework that crashed is no red run", code == 1 and out.count("is crashed") == 3, out)
         put(p, "junit.py", f"open('seen', 'a').write(__import__('sys').argv[1] + chr(10))\nraise SystemExit(1)\n")
         design(p, "--red")
         code, out, _ = design(p, "--red")
         seen = (p / "seen").read_text().split()
         check("junit: each run gets a report path of its own, so an old report never counts",
               code == 1 and len(set(seen)) == 2 and not any(Path(x).exists() for x in seen), (seen, out))
+    code, out, _ = run([["other.test_add", r["test"], "failure"] for r in RULES])
+    check("junit: tests of another file never stand in for the design's", code == 1 and out.count("is missing") == 3, out)
+    code, out, _ = run([["svc.tests.check", r["test"], "failure"] for r in RULES])
+    check("junit: nor do those of a file whose path ends the same", code == 1 and out.count("is missing") == 3, out)
+    code, out, _ = run([[w, r["test"], x] for r in RULES for w, x in (("svc/tests/check.py", "passed"),
+                                                                     ("tests/check.py", "failure"))])
+    check("junit: with both files the rule's own counts", code == 0, out)
+    code, out, _ = run([["/work/proj/tests/check.py", r["test"], "failure"] for r in RULES])
+    check("junit: an absolute path names the file", code == 0, out)
+    many = [{**r, "test": f"TestAdd::{r['test']}"} for r in RULES]
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, rules=many, run={"argv": [sys.executable, "junit.py", "{junit}"]})
+        put(p, "junit.py", JUNIT)
+        put(p, "tests/check.py", TESTS + "class TestAdd: pass\nclass TestAddMany: pass\n")
+        for cls, want in {"TestAddMany": 1, "TestAdd": 0}.items():
+            code, out, _ = design(p, "--red", RESULTS=json.dumps([[f"tests.check.{cls}", r["test"], "failure"] for r in RULES]))
+            check(f"junit: a rule of TestAdd {'takes' if not want else 'does not take'} a test of {cls}", code == want, out)
+    code, out, _ = run([["test", r["test"], "failure"] for r in RULES])
+    check("junit: a report that names no file is matched by test name", code == 0, out)
+    nodes = [{**r, "test": f"tests/check.py::{r['test']}"} for r in RULES]
+    code, out, _ = run([["tests.check", r["test"], "failure"] for r in RULES], rules=nodes)
+    check("junit: a full pytest node id names the same test", code == 0, out)
+    code, out, _ = run([["tests.check", r["test"], "failure"] for r in RULES],
+                       rules=[{**r, "test": f"src/app.py::{r['test']}"} for r in RULES])
+    check("junit: a node id of another file is refused", code != 0 and "SEC-1" in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        design(p, "--red")
+        write_design(p, run={"argv": [sys.executable, "junit.py", "{junit}", "{files}"]})
+        put(p, "junit.py", JUNIT.replace("sys.exit(any(r != \"passed\" for _, _, r in cases))", "sys.exit(3)"))
+        code, out, _ = design(p, "--green", RESULTS=json.dumps([["tests.check", r["test"], "passed"] for r in RULES]))
+        check("junit: passing tests in a run that ended with an error are no green run", code == 1, out)
     code, out, _ = run(good, HEAD_XML='<!DOCTYPE x [<!ENTITY a "b">]>')
     check("junit: a report with a document type is refused", code != 0, out)
     if importlib.util.find_spec("pytest"):
@@ -346,6 +379,10 @@ def test_phase_entry():
         check("entry: a phase given as text is read as the kernel reads it", write_hook(p, state("3"))[0] == "deny")
         check("entry: a phase given as a bare number is read too",
               write_hook(p, {**state(), "current_phase": 3})[0] == "deny")
+        for named in ("phase_3", {"name": "implementation"}):
+            dec, why, _, _ = write_hook(p, {**state(), "current_phase": named})
+            check(f"entry: the phase {named} is refused as unreadable", dec == "deny" and "as a number" in why, why)
+        check("entry: a state without a phase is not", write_hook(p, {**state(), "current_phase": None})[0] is None)
         design(p, "--red")
         check("entry: with the red run Phase 3 is allowed", write_hook(p, state(3))[0] is None, write_hook(p, state(3)))
         put(p, "tests/check.py", TESTS + "\n# weakened\n")
@@ -357,10 +394,11 @@ def test_phase_entry():
         dec, why, _, _ = write_hook(p, state(3))
         check("entry: no design file at all is denied on STANDARD", dec == "deny" and "design.json" in why, why)
         for tier in ("MINOR", "TRIVIAL"):
-            put(p, "conductor-state.json", state(2, tier))
-            check(f"entry: {tier} is not denied", write_hook(p, state(3, tier))[0] is None)
-        put(p, "conductor-state.json", state(2, domain="soc"))
-        check("entry: another domain is not denied", write_hook(p, state(3, domain=" SOC "))[0] is None)
+            put(p, "conductor-state.json", state(2, tier, initiated_at=tier))
+            check(f"entry: {tier} is not denied", write_hook(p, state(3, tier, initiated_at=tier))[0] is None)
+        put(p, "conductor-state.json", state(2, domain="soc", initiated_at="soc"))
+        check("entry: another domain is not denied",
+              write_hook(p, state(3, domain=" SOC ", initiated_at="soc"))[0] is None)
     with tempfile.TemporaryDirectory() as t:
         p = project(t, st=False, design=False)
         check("entry: a first state file that starts in Phase 3 is denied", write_hook(p, state(3))[0] == "deny")
@@ -396,6 +434,14 @@ def test_older_run():
         put(p, "conductor-state.json", state(3))
         sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
         check("older: a run this version saw before Phase 3 never becomes an older one",
+              dispatch(p, "Build.")[0] == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2, "MINOR"), design=False)
+        landed(p, state(2, "MINOR"))
+        put(p, "conductor-state.json", state(3, "MINOR"))
+        sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+        put(p, "conductor-state.json", state(3))
+        check("older: a MINOR run this version saw, raised to STANDARD in Phase 3, is no older one",
               dispatch(p, "Build.")[0] == "deny")
     with tempfile.TemporaryDirectory() as t:
         p = project(t, st=state(3), design=False)
@@ -435,10 +481,20 @@ def test_dispatch():
         put(p, "docs/plans/add.md", PLAN + "\nAlso rewrite the login.\n")
         check("dispatch: a plan changed after it was accepted is denied", dispatch(p)[0] == "deny")
         check("dispatch: another agent is not judged", dispatch(p, "x", agent="conductor-dev:conductor-qa")[0] is None)
-        put(p, "conductor-state.json", state(3, "MINOR"))
+        put(p, "conductor-state.json", state(3, "MINOR", initiated_at="other"))
         check("dispatch: MINOR is not denied", dispatch(p, "Build.")[0] is None)
         put(p, "conductor-state.json", state(3, workflow_complete=True))
-        check("dispatch: a finished workflow is not judged", dispatch(p, "Build.")[0] is None)
+        dec, why, _, _ = dispatch(p, "Build.")
+        check("dispatch: a workflow called finished with an unfinished design is judged like a running one",
+              dec == "deny" and "never recorded passing" in why, why)
+        put(p, "conductor-state.json", state(3, workflow_status="stopped"))
+        check("dispatch: so is one called stopped", dispatch(p, "Build.")[0] == "deny")
+        put(p, "src/app.py", CODE)
+        design(p, "--green")
+        check("dispatch: finished with every rule passed it is not judged", dispatch(p, "Build.")[0] is None)
+        new = {"initiated_at": "2026-12-23T00:00:00Z", "workflow_complete": True}
+        put(p, "conductor-state.json", state(3, **new))
+        check("dispatch: another workflow's passing run does not finish it", dispatch(p, "Build.")[0] == "deny")
         put(p, "conductor-state.json", "{broken")
         check("dispatch: an unreadable state is denied, not guessed", dispatch(p)[0] == "deny")
         (p / "conductor-state.json").unlink()
@@ -459,6 +515,125 @@ def test_dispatch():
         check("dispatch: once its red run is recorded it is allowed", dispatch(p)[0] is None)
 
 
+def test_other_run():
+    """A second workflow in the same folder has its own failing runs and its own accepted plan."""
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        accept(p)
+        check("other run: control, the first one may build", dispatch(p)[0] is None, dispatch(p))
+        put(p, "conductor-state.json", state(3, workflow_id="W-1"))
+        check("other run: a run that gets an id later is the same run", dispatch(p)[0] is None, dispatch(p))
+        new = {"initiated_at": "2026-12-23T00:00:00Z"}
+        put(p, "conductor-state.json", state(2, **new))
+        dec, why, _, _ = write_hook(p, state(3, **new))
+        check("other run: the old failing runs do not open its Phase 3", dec == "deny" and "design --red" in why, why)
+        code, out, _ = design(p, "--red")
+        check("other run: a test that passes on its starting code is refused", code == 1 and "already_met" in out, out)
+        write_design(p, [{**r, "already_met": "src/app.py"} for r in RULES] + [rule("AC-2", "acceptance", "test_finding")])
+        code, out, _ = design(p, "--red")
+        check("other run: with its own rule it opens", code == 0 and write_hook(p, state(3, **new))[0] is None, out)
+        put(p, "conductor-state.json", state(3, **new))
+        dec, why, _, _ = dispatch(p)
+        check("other run: the old plan is not accepted for it", dec == "deny" and "accept-plan" in why, why)
+
+
+def test_unsure():
+    """When the check itself fails, the design gate refuses."""
+    def broken(p, text):
+        """The kernel with one function that fails, run through its own launcher."""
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d, dirs_exist_ok=True)
+        shutil.copy(ROOT / "gates.yaml", k)
+        s = (k / "scripts/record-run.py").read_text()
+        assert s.count(text[0]) == 1, text[0]
+        (k / "scripts/record-run.py").write_text(s.replace(*text))
+        return k / "hooks/scripts/code-gate-runs.sh"
+    global LAUNCHER
+    shipped = LAUNCHER
+    crash = ("def load_design(project: Path) -> dict[str, Any] | None:\n",
+             "def load_design(project: Path) -> dict[str, Any] | None:\n    raise TypeError('x')\n")
+    slow = (crash[0], crash[0] + "    time.sleep(9)\n")
+    for label, text in {"crashes": crash, "takes too long": slow}.items():
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t)
+            LAUNCHER = broken(p, text)
+            code = (LAUNCHER.parent.parent.parent / "scripts/record-run.py")
+            code.write_text(code.read_text().replace("signal.alarm(25)", "signal.alarm(2)"))
+            check(f"unsure: Phase 3 is refused when the check {label}", write_hook(p, state(3))[0] == "deny")
+            put(p, "conductor-state.json", state(3))
+            check(f"unsure: a gate is refused when the check {label}", write_hook(p, state(3, vs=PASSED))[0] == "deny")
+            check(f"unsure: a builder is refused when the check {label}", dispatch(p)[0] == "deny")
+            check(f"unsure: other state writes go on when the check {label}", write_hook(p, state(3))[0] is None)
+            LAUNCHER = shipped
+    for tier in ("MINOR", "TRIVIAL"):
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, st=state(3, tier))
+            for when, (_, _, data, _) in {"before": write_hook(p, state(3, tier, vs=PASSED)),
+                                          "after": landed(p, state(3, tier, vs=PASSED))}.items():
+                check(f"unsure: a {tier} gate is judged {when} the write, not skipped by a crash",
+                      "advisory tier" in json.dumps(data) and "NOT CHECKED" not in json.dumps(data), data)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(phase="phase_3"))
+        design(p, "--red")
+        accept(p)
+        dec, why, _, _ = dispatch(p)
+        check("unsure: a phase that is no number does not start a builder", dec == "deny" and "Phase 3" in why, why)
+
+
+def test_scope_changes():
+    """What decides whether a run is judged cannot be changed for the moment a gate is set."""
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2), design=False)
+        landed(p, state(2))
+        record(p)
+        for label, less in {"domain": {"domain": "soc"}, "tier": {"tier": "MINOR"}}.items():
+            dec, why, _, _ = write_hook(p, state(3, **less))
+            check(f"scope: a judged run stays judged when its {label} changes, and is told so",
+                  dec == "deny" and "new workflow" in why, why)
+            put(p, "conductor-state.json", state(2, **less))
+            landed(p, state(2, **less))
+            check(f"scope: also in a second write after the {label} change", write_hook(p, state(3, **less))[0] == "deny")
+            put(p, "conductor-state.json", state(2))
+    for label, less in {"another domain": {"domain": "soc"}, "MINOR": {"tier": "MINOR"}}.items():
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, st=state(3, **less), design=False)
+            landed(p, state(3, **less))
+            sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+            record(p)
+            gates = state(3, vs=PASSED, **less)
+            check(f"scope: control, a run of {label} is not judged", write_hook(p, gates)[0] is None)
+            landed(p, gates)
+            dec, why, data, _ = write_hook(p, state(3, vs=PASSED))
+            check(f"scope: gates set as {label} are judged when the run becomes a STANDARD dev one",
+                  dec == "deny" and OLDER not in json.dumps(data), data)
+            put(p, "conductor-state.json", state(3))
+            check(f"scope: a run first seen as {label} never becomes an older one", dispatch(p, "Build.")[0] == "deny")
+    for less in ({"tier": "MINOR"}, {"domain": "soc"}):
+        with tempfile.TemporaryDirectory() as t:  # no checks and no design: nothing is remembered here
+            p = project(t, st=state(3, **less), design=False, checks=False)
+            landed(p, state(3, **less))
+            sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+            check(f"scope: without a memory a run of {less} raised in Phase 3 is judged too",
+                  write_hook(p, state(3))[0] == "deny" and not (p / ".conductor/runs").exists())
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2))
+        landed(p, state(2))
+        new = {"initiated_at": "2026-12-23T00:00:00Z"}
+        put(p, "conductor-state.json", state(1, "MINOR", **new))
+        landed(p, state(1, "MINOR", **new))
+        (p / ".conductor/design.json").unlink()
+        check("scope: a MINOR run after a STANDARD one is not judged", write_hook(p, state(3, "MINOR", **new))[0] is None,
+              write_hook(p, state(3, "MINOR", **new)))
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=False, design=False, checks=False)
+        for tool, ti in {"Edit": {"old_string": "", "new_string": json.dumps(state(3))},
+                         "MultiEdit": {"edits": [{"old_string": "", "new_string": json.dumps(state(3))}]}}.items():
+            dec, why, _, _ = launch({"tool_name": tool, "tool_input": {
+                "file_path": str(p / "conductor-state.json"), **ti}}, "--pre")
+            check(f"scope: {tool} that creates the state in Phase 3 is judged", dec == "deny" and "PHASE 3" in why, why)
+
+
 def test_accept_plan():
     for label, text in {"a missing section": PLAN.replace("## Approach\nOne function.\n", ""),
                         "an empty section": PLAN.replace("One function.\n", ""),
@@ -472,6 +647,30 @@ def test_accept_plan():
         dec, why, _, _ = launch({"tool_name": "Write", "tool_input": {
             "file_path": str(p / ".conductor/runs/design-plans.json"), "content": "{}"}}, "--pre")
         check("accept-plan: its record cannot be written with a tool", dec == "deny", why)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2))
+        code, _, err = accept(p, text=PLAN.replace("## Files\nsrc/app.py", "## Files\n### New\nsrc/app.py\n```sh\n# x\n```"))
+        check("accept-plan: a section may have subheadings and code", code == 0, err)
+        code, _, err = accept(p, text=PLAN.replace("## Files\nsrc/app.py", "## Files\n### New\n"))
+        check("accept-plan: control, an empty one under a subheading is not", code == 2 and "Files" in err, err)
+        code, _, err = accept(p, text=PLAN.replace("None.\n", "### Open\nWhich port?\n"))
+        check("accept-plan: a question under a subheading is one", code == 2 and "open questions" in err, err)
+    with tempfile.TemporaryDirectory() as t:
+        for name in ("design-red.json", "design-green.json", "design-plans.json", "design-status.json"):
+            dec, _, _, _ = launch({"tool_name": "Write", "tool_input": {
+                "file_path": f"{t}/fresh/.conductor/runs/{name}", "content": "{}"}}, "--pre")
+            check(f"records: {name} cannot be written before the project has a state either", dec == "deny")
+        dec, _, _, _ = launch({"tool_name": "Write", "tool_input": {
+            "file_path": f"{t}/fresh/.conductor/runs/notes.txt", "content": "x"}}, "--pre")
+        check("records: control, another file in such a folder is not ours", dec is None)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(3))
+        design(p, "--red")
+        accept(p)
+        (p.parent / "secret.md").write_text(PLAN)
+        (p / "docs/plans/add.md").unlink()
+        (p / "docs/plans/add.md").symlink_to(p.parent / "secret.md")
+        check("accept-plan: a plan that became a link out of the project is not read", dispatch(p)[0] == "deny")
 
 
 def built(t, st=None, rules=None):
@@ -537,6 +736,72 @@ def test_green():
         (p / ".conductor/design.json").unlink()
         record(p)
         check("green: deleting the design file is denied", write_hook(p, state(3, vs=PASSED))[0] == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        put(p, "tests/check.py", TESTS.replace("    assert app.add(1, 2) == 3", "    pass"))
+        write_design(p, RULES[:2] + [{**RULES[2], "already_met": "src/app.py"}])
+        code, out, _ = design(p, "--red")
+        check("green: already_met does not replace a run that failed", code == 1 and "AC-1" in out, out)
+        design(p, "--green")
+        record(p)
+        check("green: so the gate stays closed for it", write_hook(p, state(3, vs=PASSED))[0] == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        landed(p, state(3))
+        put(p, "conductor-state.json", state(2))
+        write_design(p, [RULES[0], RULES[2], rule("PRIV-2", "privacy", "test_finding")])
+        design(p, "--red")
+        design(p, "--red")
+        put(p, "conductor-state.json", state(3))
+        put(p, "src/app.py", CODE + "LIMIT = 5\n")
+        design(p, "--green")
+        record(p)
+        code, out, _ = gate(p)
+        check("green: a rule removed after going back to Phase 2 is named for review",
+              code == 0 and "PRIV-1 (removed)" in out, out)
+        was = get(p, ".conductor/runs/design-red.json").get("revised", {}).get("PRIV-1", {})
+        check("green: and the record keeps what it was", was.get("rule") == "rule PRIV-1" and was.get("test_sha256"), was)
+        check("green: the summary says it too",
+              "PRIV-1 (removed)" in json.dumps(get(p, ".conductor/runs/design-summary.json")))
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2))
+        design(p, "--red")
+        landed(p, state(2))
+        write_design(p, RULES[:1] + RULES[2:], none={"privacy": "no personal data"})
+        design(p, "--red")
+        check("green: before Phase 3 a rule may go without a note",
+              get(p, ".conductor/runs/design-red.json").get("revised") == {})
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        design(p, "--green")
+        record(p)
+        gate(p)
+        one = get(p, ".conductor/runs/design-summary.json")
+        files = {f["path"]: f for f in one.get("files", [])}
+        check("summary: it names the judged code and every file with its hash and size",
+              one.get("format") == "bulletproof.design-summary.v1" and one.get("rules") == 3
+              and one["code"]["fingerprint"].startswith("sha256:") and ".conductor/runs/design-green.json" in files
+              and all(hashlib.sha256((p / n).read_bytes()).hexdigest() == f["sha256"]
+                      and (p / n).stat().st_size == f["bytes"] for n, f in files.items()), one)
+        put(p, "src/app.py", CODE + "x = 1\n")
+        gate(p)
+        check("summary: a refused gate does not write one", get(p, ".conductor/runs/design-summary.json") == one)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        write_design(p, run={"argv": [sys.executable, "-B", "{file}", "{test}"]})
+        _, out, _ = design(p, "--green")
+        record(p)
+        code, told, _ = gate(p)
+        check("green: a command changed after the failing run is named for review",
+              code == 0 and "command changed" in out and "command changed" in told, out + told)
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        for label, change in {"text": {"rule": "something easier"}, "kind": {"kind": "privacy"}}.items():
+            write_design(p, [{**RULES[0], **change}] + RULES[1:], none={"security": "x"})
+            design(p, "--green")
+            record(p)
+            dec, why, _, _ = write_hook(p, state(3, vs=PASSED))
+            check(f"green: a rule whose {label} changed after its failing run is denied", dec == "deny" and "SEC-1" in why, why)
     with tempfile.TemporaryDirectory() as t:
         p = built(t)
         write_design(p, RULES + [rule("AC-9", "acceptance", "test_adds")])
@@ -626,7 +891,66 @@ def test_findings():
         check("findings: a security-critical MEDIUM one cannot",
               dropped("wording", severity="MEDIUM", stop_level=True)[0] == "deny")
         check("findings: a finding without a severity cannot", dropped("wording", severity=None)[0] == "deny")
+        def asked(answer, f="3:security_impl:F-1", **extra):
+            q = f"F-1 says the path is not checked. It was a mistake: line 7 checks it. Drop {f}?"
+            return sh("bash", LAUNCHER, "--answer", stdin=json.dumps({
+                "tool_name": "AskUserQuestion", "cwd": str(p), "tool_input": {"questions": [
+                    {"question": q, "header": "Finding", "multiSelect": False,
+                     "options": [{"label": f"Drop {f}", "description": ""}, {"label": "Keep it", "description": ""}]}]},
+                "tool_response": {"questions": [], "answers": {q: answer}}, **extra}))
+
+        def judged(**st):
+            put(p, "conductor-state.json", {**findings_state(), **st})
+            return gate(p, "post_implementation")
+        records = p / ".conductor/runs/design-answers.json"
+        dropped("line 7 checks it", severity="MEDIUM")
+        code, out, _ = judged()
+        check("findings: a HIGH one is told how the operator can drop it", code == 1 and "AskUserQuestion" in out, out)
+        write_design(p, RULES + [rule("FIX-1", "security", "test_finding")], dropped=[
+            {"findings": both, "reason": "wrong", "operator_verbatim": "drop it", "operator": "drop it"}])
+        design(p, "--green")
+        record(p)
+        check("findings: words an agent writes into the design do not count", judged()[0] == 1)
+        asked("Keep it")
+        asked("Do not Drop 3:security_impl:F-1")
+        asked("Drop 3:security_impl:F-10")
+        check("findings: another answer is no drop, and is not kept",
+              judged()[0] == 1 and (not records.is_file() or json.loads(records.read_text())["answers"] == {}))
+        asked("Drop 3:security_impl:F-1", tool_name="Other")
+        check("findings: another tool's result is not an answer", judged()[0] == 1)
+        put(p, "conductor-state.json", findings_state() | {"run_mode": {"mode": "unattended"}})
+        asked("Drop 3:security_impl:F-1")
+        check("findings: an unattended run records no answer", judged()[0] == 1)
+        asked("Drop 3:security_impl:F-1 since line 7 checks it")
+        code, out, _ = judged()
+        check("findings: the operator's answer drops a HIGH one; the gate shows finding, words and date",
+              code == 0 and 'dropped by the operator: 3:security_impl:F-1 "Drop 3:security_impl:F-1 since line 7' in out
+              and json.loads(records.read_text())["answers"][both[1]]["at"] in out, out)
+        one = get(p, ".conductor/runs/design-summary.json").get("dropped_by_operator") or []
+        check("findings: the summary has the same entry", len(one) == 1 and one[0]["finding"] == both[1]
+              and one[0]["severity"] == "HIGH" and "line 7" in one[0]["words"] and one[0]["question"], one)
+        check("findings: it does not count in an unattended run", judged(run_mode={"mode": "unattended"})[0] == 1)
+        check("findings: nor in another workflow", judged(initiated_at="2026-12-23T00:00:00Z")[0] == 1)
+        put(p, "conductor-state.json", findings_state(severity="CRITICAL"))
+        code, out, _ = gate(p, "post_implementation")
+        check("findings: a CRITICAL one cannot be dropped by anyone", code == 1 and "AskUserQuestion" not in out, out)
+        dec, _, _, _ = launch({"tool_name": "Write", "tool_input": {"file_path": str(records), "content": "{}"}}, "--pre")
+        check("findings: the answer cannot be written with a tool", dec == "deny")
+        judged()
+        asked("Keep it")
+        check("findings: a later answer takes it back", judged()[0] == 1)
+        reg = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]["PostToolUse"]
+        check("findings: the hook is registered on the question tool", any(
+            e["matcher"] == "AskUserQuestion" and "code-gate-runs.sh\" --answer" in h["command"]
+            for e in reg for h in e["hooks"]))
         check("findings: a drop without a reason is denied", dropped(" ", severity="LOW")[0] == "deny")
+    with tempfile.TemporaryDirectory() as t:
+        p = built(t)
+        write_design(p, [{**RULES[0], "findings": both}] + RULES[1:])
+        design(p, "--green")
+        record(p)
+        dec, why, _, _ = write_hook(p, findings_state())
+        check("findings: one hung on a rule after the fix is denied", dec == "deny" and both[1] in why, why)
     with tempfile.TemporaryDirectory() as t:
         p = built(t, rules=RULES + [rule("FIX-1", "security", "test_old", already_met="fixed before",
                                          findings=["3:security_impl:F-1"])])

@@ -9,7 +9,8 @@
     "run",
     "recorder",
     "code_changed_during_run",
-    "rules"
+    "rules",
+    "revised"
   ],
   "additionalProperties": false,
   "properties": {
@@ -34,6 +35,23 @@
       "additionalProperties": {
         "$ref": "#/$defs/rule"
       }
+    },
+    "revised": {
+      "type": "object",
+      "description": "red: rules removed or recorded again after Phase 3 had begun, as they were first",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "change",
+          "at",
+          "workflow",
+          "kind",
+          "rule",
+          "file",
+          "test",
+          "test_sha256"
+        ]
+      }
     }
   },
   "$defs": {
@@ -57,7 +75,10 @@
         "duration_s",
         "output_file",
         "output_sha256",
-        "code"
+        "code",
+        "workflow",
+        "command",
+        "command_changed_after_red"
       ],
       "additionalProperties": false,
       "properties": {
@@ -179,6 +200,21 @@
               "pattern": "^sha256:[0-9a-f]{64}$"
             }
           }
+        },
+        "workflow": {
+          "type": "string",
+          "description": "the id or start time of the workflow the run was made in; empty without one"
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "run.argv of the design as written, before anything is filled in"
+        },
+        "command_changed_after_red": {
+          "type": "boolean",
+          "description": "green: the command differs from that of the failing run"
         }
       }
     }

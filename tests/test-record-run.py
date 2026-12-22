@@ -96,7 +96,8 @@ def test_release_gate_output():
         check("release gate: its evidence leaves a recorded run current", gate(p)[0] == 0, gate(p))
         for rel in (".conductor/rc/v1.0.0-rc.1/app.py", ".conductor/rc/v1.0.0-rc.1/artifacts/app.py",
                     ".conductor/rc/helpers/gate-result.json", ".conductor/rc/v1.0.0-rc.1/scans/semgrep.py",
-                    ".conductor/rc/v1.0.0-rc.1/gate-result.json/app.py", "compliance-evidence/attestations/app.py",
+                    ".conductor/rc/unversioned/scans/team-settings.json", ".conductor/rc/v1.0.0-rc.1/coverage-rules.json",
+                    ".conductor/rc/v1.0.0-rc.1/build-steps.log", ".conductor/rc/v1.0.0-rc.1/gate-result.json/app.py", "compliance-evidence/attestations/app.py",
                     "src/.conductor/rc/v1.0.0-rc.1/gate-result.json"):
             f = p / rel
             if f.parent.is_file():
@@ -443,6 +444,20 @@ def test_review_round_2():
         write_state(p, {"post_implementation": "pass"})
         hook(p)
         check("a project that has not opted in gets no .conductor/runs/", not (p / ".conductor" / "runs").exists())
+        for tier in ("MINOR", "STANDARD"):
+            for phase in (2, 3):
+                write_state(p, {}, tier=tier, domain="dev", current_phase={"number": phase}, initiated_at="x")
+                name = p / "conductor-state.json"
+                write = {"tool_name": "Write", "tool_input": {"file_path": str(name), "content": name.read_text()}}
+                asked = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [
+                    {"question": "q", "options": [{"label": "Drop 3:g:F-1"}]}]}, "tool_response": {"answers": {
+                        "q": "Drop 3:g:F-1"}}}
+                build = {"tool_name": "Agent", "tool_input": {"subagent_type": "conductor-dev:conductor-builder"}}
+                for flag, payload in (("--pre", write), ("", write), ("--dispatch", build), ("--answer", asked)):
+                    subprocess.run(["bash", str(LAUNCHER), *([flag] if flag else [])], capture_output=True, text=True,
+                                   input=json.dumps({"cwd": str(p), **payload}))
+                    check(f"nor from {flag or 'the hook after a write'} on {tier} in Phase {phase}",
+                          not (p / ".conductor" / "runs").exists())
     with tempfile.TemporaryDirectory() as tmp:  # exit_code false is not 0
         p = project(tmp)
         record(p)

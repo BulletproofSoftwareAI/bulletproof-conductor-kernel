@@ -3,7 +3,8 @@
 # satisfying status in conductor-state.json / workflow-state.json must be backed by a
 # recorded run of the project's declared checks. The logic is scripts/record-run.py hook;
 # see docs/RECORDED-RUNS.md. With --dispatch (PreToolUse on Agent|Task) it judges the start of a
-# builder; see docs/DESIGN-GATE.md.
+# builder; with --answer (PostToolUse on AskUserQuestion) it keeps the operator's
+# `Drop <finding>`; see docs/DESIGN-GATE.md.
 #
 # Exit codes are the hook's: 0 allowed (or a system message), 2 blocked. Fails open, like
 # post-state-write.sh, when no Python 3.9+ is found: it says so on stderr and passes.
@@ -25,6 +26,6 @@ if [ -z "$PY" ] || [ ! -f "$RECORDER" ]; then
     exit 0
 fi
 case "${1:-}" in
-    --pre|--dispatch) exec "$PY" -I "$RECORDER" hook "$1" ;;
+    --pre|--dispatch|--answer) exec "$PY" -I "$RECORDER" hook "$1" ;;
     *) exec "$PY" -I "$RECORDER" hook ;;
 esac

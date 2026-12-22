@@ -85,7 +85,8 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800
 GIT_TIMEOUT = [120]  # seconds per git call; the hook lowers it to stay inside its own 30 s budget
-RESERVED_NAMES = {"gate-status", "design-red", "design-green", "design-plans", "design-status"}
+RESERVED_NAMES = {"gate-status", "design-red", "design-green", "design-plans", "design-status",
+                  "design-answers", "design-summary"}
 BLOCKING_TIERS = {"STANDARD", "MAJOR", "CRITICAL"}
 ADVISORY_TIERS = {"MINOR", "TRIVIAL"}
 DESIGN_FILE = ".conductor/design.json"
@@ -96,7 +97,8 @@ DROPPABLE = {"MEDIUM", "LOW", "INFO"}  # a finding above these closes with a tes
 PLAN_SECTIONS = ("Understanding", "Files", "Approach", "Assumptions", "Questions")
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}  # as efficiency-guard.py
 OLDER_RUN = "design tests: not applied, run started before this version"
-CHANGED_TEST = "test changed after the failing run"
+CHANGED = {"test_changed_after_red": "test changed after the failing run",
+           "command_changed_after_red": "test command changed after the failing run"}
 
 
 class RunError(Exception):
@@ -214,8 +216,10 @@ _RC_TAG = r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-rc\.[1-9]\d*"
 _RELEASE_OUTPUT = re.compile(
     rf"compliance-evidence/attestations/{_RC_TAG}\.intoto\.jsonl"
     rf"|\.conductor/rc/(?:{_RC_TAG}|unversioned)/(?:gate-result\.json|rc-manifest\.json|\.coverage"
-    r"|(?:tests|install|build)(?:-[a-z]+)?\.log|coverage-[a-z]+(?:\.(?:json|info|lcov|xml|txt))?"
-    r"|compliance-report\.(?:json|md|log)|provenance-signing-key\.pub\.pem|scans/[a-z-]+\.(?:json|sarif|log)"
+    r"|tests-(?:python|node|configured)\.log|install-(?:python|node)\.log|build\.log|coverage-python\.json"
+    r"|coverage-(?:node|configured)(?:\.(?:json|info|lcov|xml|txt))?|compliance-report\.(?:json|md|log)"
+    r"|provenance-signing-key\.pub\.pem|scans/semgrep\.json|scans/(?:semgrep|gitleaks|trivy)\.(?:sarif|log)"
+    r"|scans/codehardener-(?:scan|findings)\.json"
     rf"|[A-Za-z0-9._-]+-{_RC_TAG}\.src\.tar|artifacts/[A-Za-z0-9._+-]+\.(?:whl|tar\.gz|tgz|zip))")
 
 
@@ -543,6 +547,12 @@ def _strings(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
 
 
+def _test_name(rule: dict[str, Any]) -> str:
+    """The rule's test without its file, when it is written as a pytest node id."""
+    first, sep, rest = rule["test"].partition("::")
+    return rest if sep and first == rule["file"] else rule["test"]
+
+
 def _check_rule(project: Path, rule: dict[str, Any]) -> None:
     if rule.get("kind") not in DESIGN_KINDS:
         raise RunError(f"kind must be one of {', '.join(DESIGN_KINDS)}")
@@ -556,7 +566,9 @@ def _check_rule(project: Path, rule: dict[str, Any]) -> None:
     test, full = rule.get("test"), _project_file(project, rule.get("file"), "test file")
     if not (isinstance(test, str) and test.strip()) or test.startswith("-"):
         raise RunError(f"test {test!r} must be a test name that does not start with '-'")
-    text = full.read_text(encoding="utf-8", errors="replace")
+    test, text = _test_name(rule), full.read_text(encoding="utf-8", errors="replace")
+    if "/" in test.partition("::")[0] and "::" in test:
+        raise RunError(f"test {test!r} names another file than {rule['file']}")
     dotted = "" if re.search(r"\s", test) else test.rsplit(".", 1)[-1]
     if not (test in text or all(part in text for part in re.split(r"::| > ", test)) or (dotted and dotted in text)):
         raise RunError(f"{rule['file']} has no test named {test!r}")
@@ -637,38 +649,41 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def junit_results(report: Path, rules: dict[str, dict[str, Any]]) -> dict[str, str]:
-    """passed, failed, skipped, missing or ambiguous for each rule's test, from a JUnit XML report."""
+def junit_results(report: Path, rules: dict[str, dict[str, Any]]) -> tuple[dict[str, str], bool]:
+    """(passed, failed, skipped, missing or ambiguous for each rule's test, whether any test failed) from a report."""
     try:
         raw = report.read_bytes()
         if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw or b"\0" in raw:  # no entities, no UTF-16 to hide them
             raise RunError("the JUnit report declares a document type, which this check does not read")
         cases = [(f"{c.get('classname') or ''} {c.get('file') or ''}", c.get("name") or "",
-                  "skipped" if c.find("skipped") is not None else
+                  "skipped" if c.find("skipped") is not None or c.get("status") in ("notrun", "disabled") else
                   "failed" if c.find("failure") is not None or c.find("error") is not None else "passed")
                  for c in ET.fromstring(raw).iter("testcase")]
     except (OSError, ET.ParseError):
         cases = []
 
-    def of_file(where: str, file: str) -> bool:  # by path, or as a dotted module name
-        names = (file, os.path.splitext(file)[0].replace("/", "."))
-        return any(re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", where) for n in names)
-    has_files = any(of_file(where, r["file"]) for where, _, _ in cases for r in rules.values())
+    def of_file(where: str, file: str) -> bool:  # by path (relative or absolute), or as a dotted module name
+        path, module = re.escape(file), re.escape(os.path.splitext(file)[0].replace("/", "."))
+        return bool(re.search(rf"(?:^|\s)(?:(?:\./|/\S*/)?{path}|{module})(?![\w-])", where))
+
+    def has(where: str, scope: str) -> bool:  # a class or describe block, as a whole name
+        return bool(re.search(r"(?<!\w)" + re.escape(scope) + r"(?!\w)", where))
     out = {}
     for rid, rule in rules.items():
-        *scopes, last = rule["test"].split("::")
+        *scopes, last = _test_name(rule).split("::")
         found = [(name, result) for where, name, result in cases
-                 if (of_file(where, rule["file"]) or not has_files) and all(s in where for s in scopes)
-                 and (name in (rule["test"], last) or name.endswith(" > " + last) or name.startswith(last + "["))]
+                 if (of_file(where, rule["file"]) or not re.search(r"[/.]", where)) and all(has(where, s) for s in scopes)
+                 and (name in (_test_name(rule), last) or name.endswith(" > " + last) or name.startswith(last + "["))]
         variants = {name for name, _ in found if name.startswith(last + "[")}  # one parametrised test
         results = {result for _, result in found}
         out[rid] = ("missing" if not found else
                     "ambiguous" if len(found) > 1 and len(variants) != len(found) else
                     next((r for r in ("failed", "skipped") if r in results), "passed"))
-    return out
+    return out, any(result == "failed" for _, _, result in cases)
 
 
-def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], bool]:
+def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str, Any]], workflow: str
+               ) -> tuple[dict[str, Any], bool]:
     """(one entry per rule, whether the runs changed the project). A command with {junit} starts once."""
     code, entries = code_fingerprint(project), {}
     end = time.monotonic() + design["total_timeout_s"]
@@ -685,7 +700,9 @@ def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str,
         elif exit_code < 0 or exit_code >= 126:  # killed by a signal, or never started
             results = dict.fromkeys(batch, "not_started" if exit_code in (126, 127) else "crashed")
         elif report:
-            results = junit_results(report, batch)
+            results, any_failed = junit_results(report, batch)
+            if exit_code and not any_failed:  # it ended with an error that no test is
+                results = {rid: "crashed" if r == "passed" else r for rid, r in results.items()}
         else:
             results = dict.fromkeys(batch, "failed" if exit_code else "passed")
         digest = hashlib.sha256(output).hexdigest()
@@ -695,9 +712,12 @@ def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str,
                 "kind": rule["kind"], "rule": rule["rule"], "file": rule["file"], "test": rule["test"],
                 **{k: rule.get(k, []) for k in ("requirements", "legal_refs", "findings")},
                 "already_met": rule.get("already_met"), "test_sha256": _sha(project / rule["file"]),
-                "test_changed_after_red": False, "result": results[rid], "argv": shown, "exit_code": exit_code,
+                "test_changed_after_red": False,
+                "command_changed_after_red": False, "command": design["argv"], "result": results[rid],
+                "argv": shown, "exit_code": exit_code,
                 "started_at": started, "duration_s": round(time.monotonic() - t0, 3),
-                "output_file": f"design-{digest[:16]}.out", "output_sha256": digest, "code": code}
+                "output_file": f"design-{digest[:16]}.out", "output_sha256": digest, "code": code,
+                "workflow": workflow}
 
     if any("{junit}" in a for a in design["argv"]):
         files = list(dict.fromkeys(r["file"] for r in rules.values()))
@@ -712,50 +732,79 @@ def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str,
     return entries, code_fingerprint(project)["fingerprint"] != code["fingerprint"]
 
 
-def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None) -> bool:
-    """The recorded run before the code is of this rule's test, and is what the rule claims."""
-    return entry is not None and (entry.get("file"), entry.get("test")) == (rule["file"], rule["test"]) and \
+def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None, state: dict[str, Any]) -> bool:
+    """The recorded run before the code is of this workflow, this rule and its test, and is what the rule claims."""
+    return entry is not None and _same_run(entry, state) and \
+        all(entry.get(k) == rule[k] for k in ("kind", "rule", "file", "test")) and \
+        set(rule.get("findings", [])) <= set(entry.get("findings") or []) and \
         entry.get("result") == ("passed" if rule.get("already_met") else "failed")
 
 
-def judge_start(project: Path, fresh: bool) -> list[str]:
+def _still_judged(state: dict[str, Any]) -> list[str]:
+    """Why a run that no longer names a judged tier or domain is judged."""
+    if _tier_of(state) not in ADVISORY_TIERS and str(state.get("domain") or "dev").strip().lower() == "dev":
+        return []
+    return ["this run was of a judged tier and domain before and stays so: only a new workflow, with an id or start "
+            "time of its own, is not"]
+
+
+def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
     """Why Phase 3 code may not start: every rule needs its run before the code. With `fresh`, of the test as it is."""
     design = load_design(project)
     how = f"then run `{SELF} design --red`"
     if design is None:
         return [f"there is no {DESIGN_FILE}: write the security, privacy and acceptance rules with one test each "
-                f"(for a run already being built, those of the remaining work), {how}"]
+                f"(for a run already being built, those of the remaining work), {how}", *_still_judged(state)]
     red = _load_record(project, "design-red.json", "rules")
-    bad = [rid for rid, rule in design["rules"].items() if not _red_holds(rule, red.get(rid)) or
+    bad = [rid for rid, rule in design["rules"].items() if not _red_holds(rule, red.get(rid), state) or
            (fresh and red[rid].get("test_sha256") != _sha(project / rule["file"]))]
-    reasons = [f"no recorded run before the code for {', '.join(bad)}: write the tests, {how}"] if bad else []
+    reasons = [f"no recorded run before the code for {', '.join(bad)} as it is written now (its text, kind, test and "
+               f"findings count): put a changed rule back, or write the tests, {how}"] if bad else []
     if not bad and all(r.get("already_met") for r in design["rules"].values()):
         reasons.append(f"no rule has a failing test, so nothing is left to build: add the rules of the new code, {how}")
-    return reasons
+    return reasons + _still_judged(state) if reasons else []
 
 
-def _closed_findings(state: dict[str, Any]) -> dict[str, bool]:
-    """Each finding review-budget.py recorded as resolved or fixed, and whether a reason is enough to drop it."""
+def _changed(entries: dict[str, Any]) -> list[str]:
+    """What differs from the failing run, for the reviewer."""
+    named = {text: [rid for rid, e in entries.items() if e.get(key)] for key, text in CHANGED.items()}
+    return [f"{text}, to be reviewed: {', '.join(rids)}" for text, rids in named.items() if rids]
+
+
+def _closed_findings(state: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """Each finding review-budget.py recorded as resolved or fixed: what closes it without a test, and its severity.
+
+    "reason": a reason in the design. "operator": also the operator's recorded answer. "test": nothing else."""
     budget = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
     gates = budget.get("gates") if isinstance(budget.get("gates"), dict) else {}
     closed = [(f"{key}:{f.get('id')}", f) for key, g in gates.items() if isinstance(g, dict)
               for f in g.get("findings") or [] if isinstance(f, dict) and f.get("resolved") is True]
     closed += [(f"{b.get('phase')}:{b.get('gate')}:{b.get('finding_id')}", b) for b in budget.get("backlog") or []
                if isinstance(b, dict) and b.get("status") == "fixed"]
-    out: dict[str, bool] = {}
+    order, out = ("reason", "operator", "test"), {}
     for fid, f in closed:
-        out[fid] = out.get(fid, True) and f.get("severity") in DROPPABLE and not f.get("stop_level")
+        severity = str(f.get("severity"))
+        how = "test" if severity not in DROPPABLE | {"HIGH"} else \
+            "operator" if severity == "HIGH" or f.get("stop_level") else "reason"
+        out[fid] = max(out.get(fid, (how, severity)), (how, severity), key=lambda x: order.index(x[0]))
     return out
+
+
+def _unattended(state: dict[str, Any]) -> bool:
+    """As review-budget.py: a run without an operator to ask."""
+    mode = state.get("run_mode")
+    return os.environ.get("CONDUCTOR_UNATTENDED") == "1" or (
+        isinstance(mode, dict) and mode.get("mode") == "unattended")
 
 
 def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], list[str]]:
     """(why the design does not back a gate that ends Phase 3, what backs it)."""
-    reasons = judge_start(project, fresh=False)
+    reasons = judge_start(project, state, fresh=False)
     design = load_design(project)
     if design is None:
         return reasons, []
     rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
-    gone = [rid for rid in red if rid not in rules]
+    gone = [rid for rid, entry in red.items() if rid not in rules and _same_run(entry, state)]
     if gone:
         reasons.append(f"{', '.join(gone)} had a recorded run before the code but left {DESIGN_FILE}: put it back")
     green = _load_record(project, "design-green.json", "rules")
@@ -771,23 +820,46 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
             if not path.is_file() or _sha(path) != digest:
                 reasons.append(f"the recorded output {name} is missing or changed: {again}")
     closed = _closed_findings(state)
-    tested = {f for rid, r in rules.items() if not r.get("already_met") and _red_holds(r, red.get(rid))
+    tested = {f for rid, r in rules.items() if not r.get("already_met") and _red_holds(r, red.get(rid), state)
               for f in r.get("findings", [])}
     weak = {f: rid for rid, r in rules.items() for f in r.get("findings", [])}
-    need = [f + (f" ({weak[f]} never failed)" if f in weak else "") for f, by_reason in closed.items()
-            if f not in tested and not by_reason]
-    either = [f for f, by_reason in closed.items() if f not in tested and by_reason and f not in design["dropped"]]
-    if need:
-        reasons.append(f"closed without a test that failed before the fix: {', '.join(need)}. Name each in the "
-                       f"`findings` of a rule in {DESIGN_FILE} and record its --red run on the code without the fix")
-    if either:
-        reasons.append(f"closed without a test or a reason: {', '.join(either)}. Name each in the `findings` of a "
-                       f"rule, or in `dropped` with a reason, in {DESIGN_FILE}")
-    backing = [f"{len(rules)} design rules passed"]
-    changed = [rid for rid in rules if green.get(rid, {}).get("test_changed_after_red")]
-    if changed:
-        backing.append(f"{CHANGED_TEST}, to be reviewed: {', '.join(changed)}")
-    return reasons, backing
+    answers = {} if _unattended(state) else {
+        f: a for f, a in _load_record(project, "design-answers.json", "answers").items() if _same_run(a, state)}
+    left = {f: how for f, (how, _) in closed.items() if f not in tested and not (
+        f in design["dropped"] and (how == "reason" or (how == "operator" and f in answers)))}
+    named = {how: ", ".join(f + (f" ({weak[f]} never failed)" if f in weak else "") for f in left if left[f] == how)
+             for how in left.values()}
+    if named:
+        reasons.append(f"closed without a test that failed before the fix: {', '.join(named.values())}. Name each in "
+                       f"the `findings` of a rule in {DESIGN_FILE} and record its --red run on the code without the fix")
+    if "reason" in named:
+        reasons.append(f"or, for {named['reason']}: name it in `dropped` with a reason")
+    if "operator" in named:
+        reasons.append(f"or, for {named['operator']}, if it was wrong: name it in `dropped` with a reason and have the "
+                       "operator choose the option `Drop <finding>` in AskUserQuestion (not in an unattended run)")
+    review = _changed(green)
+    revised = [f"{rid} ({r.get('change')})" for rid, r in _load_record(project, "design-red.json", "revised").items()
+               if _same_run(r, state)]
+    if revised:
+        review.append(f"rules changed after Phase 3 had begun, to be reviewed: {', '.join(revised)}")
+    dropped = [{"finding": f, "severity": severity, **{k: answers[f].get(k) for k in ("question", "words", "at")}}
+               for f, (how, severity) in closed.items() if how == "operator" and f not in tested and f not in left]
+    if not reasons:
+        _save_summary(project, {"workflow": _identity(state), "judged_at": _now(), "code": now(), "rules": len(rules),
+                                "to_review": review, "dropped_by_operator": dropped})
+    return reasons, [f"{len(rules)} design rules passed", *review,
+                     *(f"dropped by the operator: {d['finding']} \"{d['words']}\" {d['at']}" for d in dropped)]
+
+
+def _save_summary(project: Path, data: dict[str, Any]) -> None:
+    """What a release gate and a dossier bind: the judged design and the hash of every file it was read from."""
+    names = [DESIGN_FILE, *(f".conductor/runs/design-{n}.json" for n in ("red", "green", "plans", "answers"))]
+    files = [{"path": n, "sha256": _sha(project / n), "bytes": (project / n).stat().st_size}
+             for n in names if (project / n).is_file()]
+    try:
+        _save_record(project, "design-summary.json", {"format": "bulletproof.design-summary.v1", **data, "files": files})
+    except (OSError, RunError):
+        pass  # the gate is judged from the records themselves
 
 
 def _phase(state: dict[str, Any]) -> float | None:
@@ -809,44 +881,73 @@ def _read_state(path: Path) -> dict[str, Any]:
     return state
 
 
-def design_scope(project: Path, state_name: str, disk: dict[str, Any], tier: str,
-                 state: dict[str, Any] | None = None, landed: bool = False) -> tuple[str, bool]:
-    """The one place that says whether the design gate judges a run: ("judge" | "older" | "off", first time seen).
+def _opted_in(project: Path) -> bool:
+    """Whether the project uses the recorder. In any other project the hooks write nothing."""
+    return any(os.path.lexists(project / name) for name in (".conductor/checks.json", DESIGN_FILE))
 
-    Older: the kernel's own phase record (post-state-write.sh) had this workflow in Phase 3 before this version saw
-    it. That is remembered per workflow, and so is every workflow this version saw first (`landed`: the state on disk
-    is the write just made), so neither a missing design file nor a later phase makes a run an older one."""
+
+def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: dict[str, Any] | None = None,
+                 landed: bool = False) -> tuple[str, bool, bool]:
+    """The one place that says whether the design gate judges a run: ("judge" | "older" | "off", first time seen as
+    older, judged from now on although it was not before).
+
+    Each workflow's status is remembered. "applies": judged, whatever tier or domain a later write names. "seen": of a
+    tier or domain that is not judged, until a write changes that. "older": the kernel's own phase record
+    (post-state-write.sh) had it in Phase 3 before this version saw it (`landed`: `disk` is the write just made)."""
     state = disk if state is None else state
-    domain = state.get("domain")
-    domain = re.sub(r"\s", "", domain).lower() if isinstance(domain, str) else ""
     try:
         others = json.loads((KERNEL_ROOT / "schemas" / "gate-contract.json").read_text(encoding="utf-8"))
         others = others["known_non_dev_domains"]
     except (OSError, ValueError, KeyError):
         others = []
-    if tier in ADVISORY_TIERS or domain in others:
-        return "off", False
-    ident = _identity(disk)
+
+    def judged(st: dict[str, Any]) -> bool:
+        domain = st.get("domain")
+        domain = re.sub(r"\s", "", domain).lower() if isinstance(domain, str) else ""
+        return _tier_of(st) not in ADVISORY_TIERS and domain not in others
+    now, ident = judged(state), _identity(disk)
+    if not ident:  # nothing to remember it by: a tier the code gates saw as blocking stays so
+        try:
+            pins = json.loads((project / ".conductor/runs/gate-status.json").read_text(encoding="utf-8"))
+            pinned = pins.get(f"_tier:{state_name}") in BLOCKING_TIERS
+        except (OSError, ValueError, AttributeError):
+            pinned = False
+        return "judge" if now or judged({**state, **({"tier": "MAJOR"} if pinned else {})}) else "off", False, False
     try:
         seen = _load_record(project, "design-status.json", "workflows")
     except RunError:
-        return "judge", False
+        return "judge" if now or judged(disk) else "off", False, False
     mine = seen.get(state_name, {})
-    if ident and mine.get("workflow") == ident:
-        return ("older" if mine.get("status") == "older" else "judge"), False
-    try:
-        cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
-        last = _phase({"current_phase": {"number": cache.read_text(encoding="utf-8").split()[0]}})
-    except (OSError, ValueError, IndexError):
-        last = None
-    older = bool(ident) and not landed and min(_phase(disk) or 0, last or 0) >= 3
-    if ident and (older or landed):
-        seen[state_name] = {"workflow": ident, "status": "older" if older else "applies", "at": _now()}
+    was = status = mine.get("status") if _same_run(mine, disk) else None
+    if was is None:
+        try:
+            cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
+            last = _phase({"current_phase": {"number": cache.read_text(encoding="utf-8").split()[0]}})
+        except (OSError, ValueError, IndexError):
+            last = None
+        status = "older" if judged(disk) and not landed and min(_phase(disk) or 0, last or 0) >= 3 else "seen"
+    if status == "seen" and judged(disk):
+        status = "applies"
+    known = was is not None and mine.get("phase3") is True
+    begun = known or (landed and (_phase(disk) or 0) >= 3)
+    if _opted_in(project) and (status != was or begun != known):
+        seen[state_name] = {"workflow": ident, "status": status, "at": _now(), "phase3": begun}
         try:
             _save_record(project, "design-status.json", {"format": "bulletproof.design-status.v1", "workflows": seen})
         except (OSError, RunError):
             pass
-    return ("older" if older else "judge"), older
+    if status == "older":
+        return "older" if now else "off", now and was is None, False
+    turned = now and (was == "seen" or (was is None and not judged(disk)))
+    return "judge" if now or status == "applies" else "off", False, turned
+
+
+def _unjudged(exc: Exception) -> str:
+    """A check that failed refuses: what went wrong, and what to do."""
+    if isinstance(exc, RunError):
+        return str(exc)
+    return (f"the check itself failed ({type(exc).__name__}: {str(exc)[:200]}): remove the cause and try again; "
+            f"`{SELF} gate --gate post_implementation` shows it outside the hook")
 
 
 def _hook_dispatch() -> int:
@@ -863,7 +964,7 @@ def _hook_dispatch() -> int:
     try:
         reasons, note = judge_dispatch(Path(payload.get("cwd") or "."), str(ti.get("prompt") or ""))
     except Exception as exc:  # a builder that cannot be judged does not start
-        reasons, note = [f"it cannot be judged: {str(exc)[:300] or type(exc).__name__}"], ""
+        reasons, note = [_unjudged(exc)], ""
     if reasons:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -882,23 +983,16 @@ def judge_dispatch(cwd: Path, prompt: str) -> tuple[list[str], str]:
         return [], ""
     project, state = path.parent, _read_state(path)
     status = str(state.get("workflow_status") or state.get("status") or "").lower()
-    if state.get("workflow_complete") is True or status in FINISHED:
-        return [], ""
-    tier = _tier_of(state)
-    if tier in ADVISORY_TIERS:  # a tier the code gates already saw as blocking stays so
-        try:
-            pins = json.loads((project / ".conductor/runs/gate-status.json").read_text(encoding="utf-8"))
-            tier = pins.get(f"_tier:{path.name}") or tier
-        except (OSError, ValueError, AttributeError):
-            pass
-    scope, first = design_scope(project, path.name, state, tier)
+    finished = state.get("workflow_complete") is True or status in FINISHED
+    scope, first, _ = design_scope(project, path.name, state)
     modes = {m.strip(" \t\r\"'*`,}").lower() for m in re.findall(r"(?im)^[\s\"'{*`-]*mode[\"'*`]*\s*[:=](.*)$", prompt)}
     if scope != "judge" or modes == {"plan-only"}:
-        return [], OLDER_RUN if first else ""
-    reasons = judge_start(project, fresh=False)
-    phase = _phase(state)
-    if phase is not None and phase < 3:
-        reasons.append("the workflow is not in Phase 3 yet: write that phase to the state first (a dispatch that only "
+        return [], OLDER_RUN if first and not finished else ""
+    if finished and _design_passed(project, state):
+        return [], ""
+    reasons = judge_start(project, state, fresh=False)
+    if (_phase(state) or 0) < 3:
+        reasons.append("the state does not say Phase 3 yet: write current_phase.number 3 first (a dispatch that only "
                        "plans says `MODE: plan-only` on a line of its own)")
     plans = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN[\"'*`]*:(.*)$", prompt)]
     if not plans:
@@ -906,27 +1000,91 @@ def judge_dispatch(cwd: Path, prompt: str) -> tuple[list[str], str]:
                        f"run `{SELF} accept-plan --plan <file>` and put `PLAN: <file>` in the prompt")
     accepted = _load_record(project, "design-plans.json", "plans")
     for plan in plans:
-        full = project / plan
-        if not full.is_file() or accepted.get(plan, {}).get("sha256") != _sha(full):
+        entry = accepted.get(plan)
+        try:
+            same = bool(entry) and _same_run(entry, state) and entry.get("sha256") == _sha(
+                _project_file(project, plan, "plan"))
+        except RunError:
+            same = False
+        if not same:
             reasons.append(f"the plan {plan} is not accepted as it is now: read it, then run "
                            f"`{SELF} accept-plan --plan {plan}`")
+    if reasons and finished:
+        reasons.append("the state says the workflow is finished, but its design was never recorded passing, so it is "
+                       "judged like a running one: finish it, or start a new workflow")
     return reasons, ""
+
+
+def _design_passed(project: Path, state: dict[str, Any]) -> bool:
+    design, green = load_design(project), _load_record(project, "design-green.json", "rules")
+    return design is not None and all(
+        green.get(rid, {}).get("result") == "passed" and _same_run(green[rid], state) for rid in design["rules"])
+
+
+def _hook_answer() -> int:
+    """PostToolUse on AskUserQuestion: the operator's choice of `Drop <finding>` is kept, any other answer to that
+    question takes it back. No other answer is stored."""
+    payload = json.loads(sys.stdin.read() or "{}")
+    result = payload.get("tool_response")
+    result = json.loads(result) if isinstance(result, str) else result
+    given = result.get("answers") if isinstance(result, dict) else None
+    here = Path(os.path.abspath(payload.get("cwd") or "."))
+    path = next((d / n for d in (here, *here.parents) for n in STATE_FILES if (d / n).is_file()), None)
+    if payload.get("tool_name") != "AskUserQuestion" or not isinstance(given, dict) or path is None:
+        return 0
+    state, changed = _read_state(path), False
+    if _unattended(state):
+        return 0
+    answers = _load_record(path.parent, "design-answers.json", "answers")
+    for q in (payload.get("tool_input") or {}).get("questions") or []:
+        words = given.get(q.get("question"))
+        for option in q.get("options") or []:
+            finding = re.fullmatch(r"Drop (\S+)", str(option.get("label")).strip())
+            if not finding or not isinstance(words, str):
+                continue
+            changed = True
+            if re.match(re.escape(finding[0]) + r"(?!\S)", words.strip()):
+                answers[finding[1]] = {"workflow": _identity(state), "question": q["question"], "words": words.strip(),
+                                       "at": _now()}
+            else:
+                answers.pop(finding[1], None)
+    if changed and _opted_in(path.parent):
+        _save_record(path.parent, "design-answers.json", {"format": "bulletproof.design-answers.v1", "answers": answers})
+    return 0
+
+
+def _project_state(project: Path) -> dict[str, Any]:
+    path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
+    return _read_state(path) if path else {}
+
+
+def _plan_sections(text: str) -> dict[str, str]:
+    """The text under each heading of PLAN_SECTIONS, with its subheadings and code blocks."""
+    names, out = {s.casefold() for s in PLAN_SECTIONS}, {}
+    current, level, code = "", 0, False
+    for line in text.splitlines():
+        code ^= line.lstrip().startswith(("```", "~~~"))
+        head = None if code else re.fullmatch(r"(#+)[ \t]*(.*?)[ \t]*", line)
+        if head and (head[2].casefold() in names or len(head[1]) <= level):
+            current, level = head[2].casefold(), len(head[1])
+        else:
+            out[current] = out.get(current, "") + line + "\n"
+    return {k: v.strip() for k, v in out.items()}
 
 
 def cmd_accept_plan(args: argparse.Namespace) -> int:
     project = Path(args.project)
     try:
         full = _project_file(project, args.plan, "plan")
-        parts = re.split(r"(?m)^#+[ \t]*(.*?)[ \t]*$", full.read_text(encoding="utf-8"))
-        sections = {title.casefold(): text.strip() for title, text in zip(parts[1::2], parts[2::2])}
-        empty = [s for s in PLAN_SECTIONS if not sections.get(s.casefold())]
+        sections = _plan_sections(full.read_text(encoding="utf-8"))
+        empty = [s for s in PLAN_SECTIONS if not re.sub(r"(?m)^#.*$", "", sections.get(s.casefold(), "")).strip()]
         if empty:
             raise RunError(f"{args.plan} has no text under the heading(s) {', '.join(empty)}")
         if sections["questions"].strip(" .-*").casefold() != "none":
             raise RunError(f"{args.plan} has open questions: answer them, have the builder write the answers into the "
                            f"plan and `none` under Questions, then accept it")
         plans = _load_record(project, "design-plans.json", "plans")
-        plans[args.plan] = {"sha256": _sha(full), "accepted_at": _now()}
+        plans[args.plan] = {"sha256": _sha(full), "accepted_at": _now(), "workflow": _identity(_project_state(project))}
         _save_record(project, "design-plans.json", {"format": "bulletproof.design-plans.v1", "plans": plans})
     except (RunError, OSError, ValueError) as exc:
         print(f"record-run: plan not accepted: {exc}", file=sys.stderr)
@@ -965,32 +1123,47 @@ def cmd_design(args: argparse.Namespace) -> int:
         if design is None:
             raise RunError(f"there is no {DESIGN_FILE} (docs/DESIGN-GATE.md)")
         rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
-        state_path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
-        building = state_path is not None and (_phase(_read_state(state_path)) or 0) >= 3
+        state = _project_state(project)
+        building = (_phase(state) or 0) >= 3
+        begun = any(m.get("phase3") is True and _same_run(m, state)
+                    for m in _load_record(project, "design-status.json", "workflows").values())
+        revised = {rid: r for rid, r in _load_record(project, "design-red.json", "revised").items()
+                   if _same_run(r, state)}
         want = "green" == args.run
         todo = rules if want else {
-            rid: r for rid, r in rules.items() if not _red_holds(r, red.get(rid)) or
+            rid: r for rid, r in rules.items() if not _red_holds(r, red.get(rid), state) or
             # once the code is being built, a changed test keeps its first record, so the change stays visible
             (not building and red[rid].get("test_sha256") != _sha(project / r["file"]))}
-        entries, changed = run_design(project, design, todo) if todo else ({}, False)
+        entries, changed = run_design(project, design, todo, _identity(state)) if todo else ({}, False)
         record = {"format": DESIGN_RUN_FORMAT, "run": args.run, "code_changed_during_run": changed,
                   "recorder": "bulletproof-conductor-kernel scripts/record-run.py"}
-        problems = []
+        problems, first = [], dict(red)
         for rid, entry in entries.items():
             passes = want or bool(rules[rid].get("already_met"))
-            entry["test_changed_after_red"] = want and rid in red and red[rid].get("test_sha256") != entry["test_sha256"]
+            before = red.get(rid, {}) if want else {}
+            entry["test_changed_after_red"] = bool(before) and before.get("test_sha256") != entry["test_sha256"]
+            entry["command_changed_after_red"] = bool(before) and before.get("command") != entry["command"]
             if entry["result"] != ("passed" if passes else "failed"):
                 hint = "" if want or entry["result"] != "passed" else \
                     "; it must fail before the code, or say in already_met which existing code meets it"
                 problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} is {entry['result']}, not "
                                 f"{'passed' if passes else 'failed'} (.conductor/runs/{entry['output_file']}){hint}")
+            elif not want and building and entry["result"] == "passed" and rid in red and _same_run(red[rid], state) \
+                    and red[rid].get("result") == "failed":
+                problems.append(f"REFUSED {rid}: its test failed before the code, so already_met cannot stand for it: "
+                                "take already_met out and record --green")
             elif not want:
                 red[rid] = entry
         if want:
-            _save_record(project, "design-green.json", {**record, "rules": entries})
+            _save_record(project, "design-green.json", {**record, "revised": {}, "rules": entries})
         else:
+            for rid, old in first.items():  # back in Phase 2 a rule may change or go, but not unseen
+                if begun and not building and _same_run(old, state) and (rid not in rules or red[rid] is not old):
+                    revised.setdefault(rid, {
+                        "change": "removed" if rid not in rules else "recorded again", "at": _now(),
+                        **{k: old.get(k) for k in ("workflow", "kind", "rule", "file", "test", "test_sha256")}})
             red = {rid: e for rid, e in red.items() if building or rid in rules}  # before the code a rule may go
-            _save_record(project, "design-red.json", {**record, "rules": red})
+            _save_record(project, "design-red.json", {**record, "revised": revised, "rules": red})
     except (RunError, OSError) as exc:
         print(f"record-run: {exc}", file=sys.stderr)
         return 2
@@ -998,13 +1171,12 @@ def cmd_design(args: argparse.Namespace) -> int:
     met = [rid for rid, r in rules.items() if r.get("already_met")]
     if want:
         print(f"DESIGN GREEN: {len(rules) - len(problems)} of {len(rules)} rules passed")
-        late = [rid for rid, e in entries.items() if e["test_changed_after_red"]]
-        if late:
-            print(f"NOTE {CHANGED_TEST}, to be reviewed: {', '.join(late)}")
+        for text in _changed(entries):
+            print(f"NOTE {text}")
         if changed:
             print("WARNING the tests changed the project, so this run backs no gate: gitignore what they write")
     else:
-        failing = [rid for rid in rules if rid not in met and _red_holds(rules[rid], red.get(rid))]
+        failing = [rid for rid in rules if rid not in met and _red_holds(rules[rid], red.get(rid), state)]
         if not failing and not problems:
             problems.append("no failing test")
             print("REFUSED: no rule has a failing test: add the rules of the code to be built")
@@ -1025,13 +1197,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         ok, reasons, backing = judge_gate(project, args.gate, gates, now)
         state_path = next((project / n for n in STATE_FILES if (project / n).is_file()), None)
         state = _read_state(state_path) if state_path else None
-        if state is not None:
-            scope = design_scope(project, state_path.name, state, _tier_of(state))[0]
-        else:  # no workflow: judged when the project has a design
-            files = (DESIGN_FILE, ".conductor/runs/design-red.json")
-            scope = "judge" if any(os.path.lexists(project / f) for f in files) else "off"
+        scope = design_scope(project, state_path.name, state)[0] if state is not None else "off"
         if scope == "judge":
-            design_reasons, design_backing = judge_design(project, state or {}, now)
+            design_reasons, design_backing = judge_design(project, state, now)
             reasons, backing = reasons + design_reasons, backing + design_backing
         elif scope == "older":
             backing.append(OLDER_RUN)
@@ -1106,8 +1274,6 @@ def _satisfying(status: Any, advisory: bool) -> bool:
 
 
 def cmd_hook(args: argparse.Namespace) -> int:
-    if args.dispatch:
-        return _hook_dispatch()
     GIT_TIMEOUT[0] = 20  # inside the hook's 30 s budget
 
     def _deadline(_sig, _frm):
@@ -1116,7 +1282,7 @@ def cmd_hook(args: argparse.Namespace) -> int:
         signal.signal(signal.SIGALRM, _deadline)
         signal.alarm(25)
     try:
-        return _hook(args)
+        return _hook_dispatch() if args.dispatch else _hook_answer() if args.answer else _hook(args)
     except Exception as exc:  # a crash must not pass silently: say the gates were not checked
         print(json.dumps({"systemMessage": f"CODE GATES NOT CHECKED (W4-9): the check failed: "
                                            f"{type(exc).__name__}: {str(exc)[:200]}"}))
@@ -1135,7 +1301,7 @@ def _after_edit(path: Path, ti: dict[str, Any], tool: str) -> str | None:
         content = ti.get("content")
         return content if isinstance(content, str) else None
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8") if path.exists() else ""  # an edit of "" creates the file
     except (OSError, ValueError):
         return None
     edits = ti.get("edits") if tool == "MultiEdit" else [ti]
@@ -1149,9 +1315,18 @@ def _after_edit(path: Path, ti: dict[str, Any], tool: str) -> str | None:
     return text
 
 
+def _identities(state: dict[str, Any]) -> list[str]:
+    return [v for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
+            for v in [state.get(k)] if isinstance(v, str) and v]
+
+
 def _identity(state: dict[str, Any]) -> str:
-    return next((v for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
-                 for v in [state.get(k)] if isinstance(v, str) and v), "")
+    return next(iter(_identities(state)), "")
+
+
+def _same_run(entry: dict[str, Any], state: dict[str, Any]) -> bool:
+    """The record was made in this workflow, also when the workflow got an id after it."""
+    return entry.get("workflow") in (_identities(state) or [""])
 
 
 def _tier_of(state: dict[str, Any]) -> str:
@@ -1198,7 +1373,8 @@ def _hook(args: argparse.Namespace) -> int:
         for i in range(1, len(low) - n):
             if low[i:i + n] == runs_parts:
                 base = Path(*parts[:i])
-                if (base / gates_cfg["checks_file"]).exists() or any((base / n).exists() for n in STATE_FILES) or \
+                if low[-1].startswith("design-") or (base / gates_cfg["checks_file"]).exists() or \
+                        any((base / n).exists() for n in STATE_FILES) or \
                         (base / gates_cfg["runs_dir"] / "gate-status.json").exists():
                     guarded = True
     if guarded:
@@ -1287,7 +1463,7 @@ def _hook(args: argparse.Namespace) -> int:
     tier = _tier_of(state)
     pin_key = f"_tier:{state_name}"  # per state file: a write that renames the workflow keeps the pin
     if tier in ADVISORY_TIERS:
-        tier = next((t for t in (seen.get(pin_key), before and _tier_of(before)) if t in BLOCKING_TIERS), tier)
+        tier = next((t for t in (seen.get(pin_key), _tier_of(before) if before else None) if t in BLOCKING_TIERS), tier)
     advisory = tier in ADVISORY_TIERS
     pin_changed = not pre and seen.get(pin_key) != tier  # only a write that landed pins the tier
     if not pre:
@@ -1295,14 +1471,16 @@ def _hook(args: argparse.Namespace) -> int:
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
-    scope, first = design_scope(project, state_name, before if pre else state, tier, state, landed=not pre)
+    scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
     if first:
         notes.append(OLDER_RUN)
-    if scope == "judge" and pre and (_phase(state) or 0) >= 3 and (_phase(before) or 0) < 3:
+    if scope == "judge" and pre and state.get("current_phase") is not None and _phase(state) is None:
+        return refuse("PHASE NOT READABLE (design gate, docs/DESIGN-GATE.md): write current_phase.number as a number")
+    if scope == "judge" and pre and (_phase(state) or 0) >= 3 and (turned or (_phase(before) or 0) < 3):
         try:
-            start = judge_start(project, fresh=True)
-        except RunError as exc:
-            start = [str(exc)]
+            start = judge_start(project, state, fresh=True)
+        except Exception as exc:
+            start = [_unjudged(exc)]
         if start:
             return refuse("PHASE 3 REFUSED (design gate, docs/DESIGN-GATE.md): code starts once the design's tests "
                           "are recorded failing. " + " | ".join(start))
@@ -1318,13 +1496,14 @@ def _hook(args: argparse.Namespace) -> int:
         if not _satisfying(status, advisory):
             new_seen[gate] = status
             continue
-        if seen_here.get(gate) == status and (not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status)):
+        if not turned and seen_here.get(gate) == status and (
+                not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status)):
             continue  # judged when it was set; a later state write does not re-judge it
         if scope == "judge" and design_reasons is None:
             try:
                 design_reasons = judge_design(project, state, now)[0]
-            except RunError as exc:
-                design_reasons = [str(exc)]
+            except Exception as exc:
+                design_reasons = [_unjudged(exc)]
         reasons = [checks_error] if checks_error else []
         if checks is None:  # nothing is stored as seen then: the note repeats until the project declares checks
             notes.append(f"{gate} is {status} but the project declares no checks ({gates['checks_file']}), so no "
@@ -1332,8 +1511,8 @@ def _hook(args: argparse.Namespace) -> int:
         elif not checks_error:
             try:
                 reasons = judge_gate(project, gate, gates, now)[1]
-            except RunError as exc:
-                reasons = [str(exc)]
+            except Exception as exc:
+                reasons = [_unjudged(exc)]
         reasons += design_reasons or []
         if not reasons:
             new_seen[gate] = status
@@ -1389,6 +1568,7 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("hook", help="Write/Edit hook for conductor-state.json writes (PostToolUse; --pre: PreToolUse)")
     h.add_argument("--pre", action="store_true", help="judge the write before it happens and deny it")
     h.add_argument("--dispatch", action="store_true", help="judge an agent dispatch (PreToolUse on Agent|Task)")
+    h.add_argument("--answer", action="store_true", help="keep an operator's answer (PostToolUse on AskUserQuestion)")
     h.set_defaults(func=cmd_hook)
     d = sub.add_parser("design", help="run the tests of .conductor/design.json and record them")
     d.add_argument("--project", default=".")
