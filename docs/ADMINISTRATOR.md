@@ -61,6 +61,8 @@ Declared in [`../hooks/hooks.json`](../hooks/hooks.json):
 | `PostToolUse` (matcher `Write\|Edit`) | `hooks/scripts/post-state-write.sh` | Validates state-file writes against the schema (warn-only), blocks gated phase transitions, and runs the opt-in audit emitter. |
 | `PreToolUse` (matcher `Agent\|Task`) | `scripts/efficiency-guard.py` | Saves tokens, inside a conductor workflow only: runs agents in the foreground in a headless session. Never denies a call; not a security control; on an internal error the call goes through unchanged. See [`EFFICIENCY.md`](EFFICIENCY.md). |
 
+**When a hook's script is gone** (a plugin update removed the running version in the middle of a session): the hooks that only help do nothing, and a gate prints `NOT CHECKED` with its script's name. Restart Claude Code before you go on. **Known limit:** a gate whose script is gone is reported in the session, but the release gate does not know it.
+
 The `PostToolUse` hook checks a written state file's schema (with `jsonschema` if
 installed, else a `jq` required-field check) and only warns on problems; malformed
 JSON is a warning too. At the STANDARD, MAJOR and CRITICAL tiers it blocks a phase
