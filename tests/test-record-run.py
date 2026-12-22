@@ -365,9 +365,9 @@ def test_review_round_1():
         rec = rr.run_and_record(p, ".conductor/runs", "slow", slow, 2)
         check("a timed-out check returns although its child holds the pipes", rec["timed_out"] is True and
               _t.monotonic() - t0 < 30, f"{_t.monotonic() - t0:.1f}s")
-        rc, out, err = sh(sys.executable, str(RECORDER), "exec", "--project", str(p), "--name", "gate-status", "--",
-                          "true")
-        check("the name gate-status is reserved", rc == 2 and "reserved" in err, err)
+        for name in ("gate-status", "must-fix"):  # must-fix.json is review-budget.py's
+            rc, out, err = sh(sys.executable, str(RECORDER), "exec", "--project", str(p), "--name", name, "--", "true")
+            check(f"the name {name} is reserved", rc == 2 and "reserved" in err, err)
     with tempfile.TemporaryDirectory() as tmp:  # a crash in the hook says so
         p = project(tmp)
         write_state(p, {"post_implementation": "pass"})
