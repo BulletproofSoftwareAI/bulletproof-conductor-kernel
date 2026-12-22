@@ -168,7 +168,7 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 - A hook whose script is gone no longer blocks agents; a gate hook says that it was not checked.
 - Recorded runs follow stricter rules (`docs/RECORDED-RUNS.md`).
 
-A domain plugin that pins `^0.2.x` does not accept this version: it needs its own release. See `CHANGELOG.md`.
+A domain plugin that pins `^0.2.x` does not accept this version: it needs its own release. The 0.2.x line keeps getting security fixes until a conductor-dev release that accepts 0.3.0 is out. See `CHANGELOG.md`.
 
 **v0.2.17** — the release after v0.2.16. Fewer tokens per run:
 

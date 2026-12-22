@@ -1784,10 +1784,11 @@ The disclosure channel is GitHub private vulnerability reporting on this reposit
 | Version    | Support Status              | Until           |
 |------------|------------------------------|-----------------|
 | 0.3.x      | Active (current: 0.3.0)      | 0.4.0 release   |
-| < 0.3.0    | Not supported                | n/a             |
+| 0.2.x      | Security fixes only          | conductor-dev accepts 0.3.0 |
+| < 0.2.0    | Not supported                | n/a             |
 ```
 
-Updated on every release.
+Updated on every release. The 0.2.x line keeps getting security fixes until a conductor-dev release that accepts 0.3.0 is out.
 
 ### 17.4 Data Flow & Classifications
 
