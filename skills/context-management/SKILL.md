@@ -16,7 +16,6 @@ Every conductor agent, the orchestrator included, stays under about **150,000 to
 
 - **Subagents:** `autoCompactWindow: 150000` in the agent's frontmatter (Claude Code 2.1.296 or later). Compaction starts about 33,000 tokens below the window.
 - **Orchestrator:** the session itself; start it with `claude --autocompact 150k` (or `CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000`).
-- **Backstop:** `hooks/scripts/efficiency-guard.sh` reads the real size of the last request. Over the cap, a subagent may only write its handoff and commit; the orchestrator may not dispatch.
 
 This is a setting for the effective window, not a new threshold: every percentage on these pages is still a percentage of the effective window. Details: `docs/EFFICIENCY.md`.
 

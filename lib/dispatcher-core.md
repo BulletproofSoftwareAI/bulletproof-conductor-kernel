@@ -310,13 +310,10 @@ The architecture stays at the interface level: contracts, data shapes, file and 
 
 A turn that only sleeps and looks re-sends the whole conversation and does no work. Never wait with `sleep`, and never read a running task's output file to see whether it is done.
 
-- **Headless (`claude -p`):** dispatch every agent in the foreground (`run_in_background: false`); send independent agents as several calls in ONE message, so they run at the same time. The calls return when the agents finish and cost no turn. Do not use the background here: after 10 idle minutes `claude -p` stops a background agent and drops its result.
-- **Interactive:** after dispatching a background agent, continue with independent work or end the turn. Its completion notification starts the next turn.
-- **Workers** run a long command in the foreground with a `timeout` (up to 600000 ms), or start it with `&` and `wait` in the same call. An agent that ends its turn loses its background commands.
-- A service that is starting is waited for in ONE command that probes it (`for i in $(seq 1 60); do curl -sf <url> && break; sleep 1; done`).
-- In a headless run a later round goes to a **fresh** agent that is given the files (the spec, the findings, the commit), not to the finished agent through `SendMessage`: a resumed agent runs in the background and re-reads its whole old conversation.
-
-`hooks/scripts/efficiency-guard.sh` enforces this inside a workflow (`docs/EFFICIENCY.md`).
+- **Headless (`claude -p`):** dispatch every agent in the foreground (`run_in_background: false`), independent agents as several calls in ONE message. They run at the same time, and the call returns when they finish. Give a later round to a fresh agent with the files (spec, findings, commit), not to the finished one through `SendMessage`, which re-reads its whole old conversation in the background.
+- **Interactive:** after dispatching a background agent, do independent work or end the turn. Its completion notification starts the next turn.
+- **Workers** run a long command in the foreground with a `timeout` (up to 600000 ms). An agent that ends its turn loses its background commands.
+- Wait for a starting service in ONE command: `for i in $(seq 1 60); do curl -sf <url> && break; sleep 1; done`.
 
 ---
 
@@ -362,7 +359,7 @@ The base state schema is `schemas/workflow-state.schema.json` (kernel v3.0). Dom
 The `conductor-kernel:context-management` skill is the canonical reference for context-budget rules. Key invariants:
 
 - Maximum 3 specs per planning session.
-- **Absolute cap: about 150,000 tokens for every agent, the orchestrator included**, whatever the model's window. Each kernel and domain agent sets `autoCompactWindow: 150000` in its frontmatter, so Claude Code compacts it before the cap. The orchestrator is the session itself and has no frontmatter: start it with `claude --autocompact 150k`. A hook refuses new dispatches from an orchestrator over the cap; then bring the state file up to date and pause or compact. The cap never drops a check: every open check stays open in the state.
+- **Absolute cap: about 150,000 tokens for every agent, the orchestrator included**, whatever the model's window. Each kernel and domain agent sets `autoCompactWindow: 150000` in its frontmatter, so Claude Code compacts it before the cap. The orchestrator is the session itself and has no frontmatter: start it with `claude --autocompact 150k`. The cap never drops a check: an open check stays open in the state.
 - State lives on disk, not in the conversation: after a compaction, or in a new session, re-read the state file and the latest handoff, not the old transcript.
 - Below the cap, the 60% rule applies to the effective window: stop absorbing new context at 60% of it and start shedding via handoff documents.
 - Small chunks: one implementer dispatch covers one TODO spec, two at most, and ends with a handoff file that the next one reads.
