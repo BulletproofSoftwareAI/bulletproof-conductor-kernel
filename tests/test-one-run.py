@@ -254,17 +254,18 @@ def test_before_the_write():
         (p.parent / "link.json").symlink_to(p / B)
         ok, said = pre(p.parent, "link.json", run("two", 2))
         check("before: a write through a link is refused too", not ok and TWO in said, said)
-        q = Path(t) / "q"
-        put(q, B, run("two", 1))
-        put(p, "far.json", run("one", 1))
-        (q / A).symlink_to(p / "far.json")
-        ok, said = pre(q, A, run("one", 1, note="n"))
-        check("before: a state file that is a link counts in the folder of the link, too", not ok and TWO in said, said)
-        ok, said = pre(q, A, {"notes": 1})
-        check("before: and may be emptied", ok and TWO not in said, said)
-        (q / B).unlink()
-        ok, said = pre(q, A, run("one", 1, note="n"))
-        check("before: and is written when it is the only one", ok and TWO not in said, said)
+        for far in ("far/state.json", f"far/{A}"):  # the target is a state file by its own name, or only by the link's
+            q = Path(t) / far.replace("/", "-")
+            put(q, B, run("two", 1))
+            put(q.parent, far, run("one", 1))
+            (q / A).symlink_to(q.parent / far)
+            ok, said = pre(q, A, run("one", 1, note="n"))
+            check(f"before: a link to {far} counts in the folder of the link, too", not ok and TWO in said, said)
+            ok, said = pre(q, A, {"notes": 1})
+            check(f"before: a link to {far} may be emptied", ok and TWO not in said, said)
+            (q / B).unlink()
+            ok, said = pre(q, A, run("one", 1, note="n"))
+            check(f"before: a link to {far} is written when it is the only one", ok and TWO not in said, said)
         text = json.dumps({"tool_name": "AskUserQuestion", "cwd": str(p)})
         put(p, A, base.findings_state(status="open"))
         out = base.answer(p, "Which?", ["Drop 3:security_impl:F-1", "Keep"], "Drop 3:security_impl:F-1")
@@ -478,17 +479,43 @@ def orders(peer):
         case(f"{one} changes its id", shed)
 
         def new_folder(f, says):
-            f.write(one, 2)
-            says("a folder without a record starts cold, as before", "COLD START" in f.said and not f.write(one, 3, (1,)))
-        if not peer:
-            case(f"{one} in a new folder", new_folder)
+            says("no phase on record: judged from phase 1", not f.full(one, 2) and "post_ciso" in f.said and "from phase 1 on" in f.said)
+            says("a run with its gates goes on at once", f.write(one, 3, (1, 2)))
+            (f.dir / ".conductor-cache/conductor_last_phase").unlink()
+            says("a deleted record skips nothing, and every missing gate is named", not f.write(one, 4, (2,)) and all(
+                g in f.said for g in ("post_ciso", "post_extraction", "builder_readback", "post_implementation", "hardening", "adversarial_review")))
+            says("and nothing on a second try", not f.write(one, 4, (2,)))
+        case(f"{one} in a new folder", new_folder)
+
+        def small_without_record(f, says):
+            for tier in ("MINOR", "TRIVIAL"):
+                says(f"{tier}: a first write in phase 3 is asked for the gates of STANDARD and the block says the way out",
+                     not f.write(one, 3, tier=tier) and "spec_alignment" in f.said and "write its state once in phase 1" in f.said)
+                says(f"{tier}: again on a second try" , peer or not f.write(one, 3, tier=tier))
+                says(f"{tier}: written once in phase 1 it goes on", f.write(one, 1, tier=tier) and "phase 1 on" not in f.said
+                     and "RECLASSIFIED" not in f.said and f.write(one, 3, tier=tier))
+                shutil.rmtree(f.dir / ".conductor-cache")
+        case(f"{one} is small and has no record", small_without_record)
+
+        def lowered(f, says):
+            f.write(one, 1)
+            f.write(one, 2, (1,))
+            for what, more in (("the tier", {"tier": "MINOR"}), ("the tier and the id", {"tier": "TRIVIAL", "workflow_id": "new"}),
+                               ("the domain", {"domain": "soc"})):
+                record = f.dir / ".conductor-cache/conductor_last_phase"
+                record.unlink()
+                says(f"deleting the record and lowering {what} skips no gate", not f.write(one, 3, (1,), **more)
+                     and "write its state once in phase 1" in f.said)
+                put(f.dir, ".conductor-cache/conductor_last_phase", f"x MINOR soc 2 - {token(one[0])}\n")
+                says(f"nor does a record that cannot be read ({what})", not f.write(one, 3, (1,), **more))
+        case(f"{one} with its record deleted and its tier lowered", lowered)
 
         # with one state file at a time nothing is new: these were blocked before and stay so
         def rename_alone(f, says):
             f.write(one, 1)
             f.write(one, 2, (1,))
             (f.dir / one).rename(f.dir / other)
-            says("blocked as before", not f.write(other, 3, (1,)) and "spec_alignment" in f.said and "COLD" not in f.said)
+            says("blocked as before", not f.write(other, 3, (1,)) and "spec_alignment" in f.said)
         case(f"one file, {one} renamed to {other}", rename_alone)
 
         def in_turn(f, says):
@@ -499,7 +526,7 @@ def orders(peer):
             f.write(other, 2, (1,))
             f.away(other)
             f.back(one)
-            says("blocked as before", not f.write(one, 3, (1,)) and "spec_alignment" in f.said and "COLD" not in f.said)
+            says("blocked as before", not f.write(one, 3, (1,)) and "spec_alignment" in f.said)
         case(f"one file, {other} ran while {one} was away", in_turn)
 
         def after_the_end(f, says):
@@ -521,7 +548,7 @@ def orders(peer):
             f.write(A, 2, (1,))
             g.write(B, 1)
             g.write(B, 2, (1,))
-            says("blocked as before", not f.write(A, 3, (1,)) and "spec_alignment" in f.said and "COLD" not in f.said)
+            says("blocked as before", not f.write(A, 3, (1,)) and "spec_alignment" in f.said)
     case("two projects with one SESSION_DIR", one_session_dir)
 
 
@@ -538,7 +565,8 @@ def test_left_behind():
         put(f.dir, ".conductor-cache/phase_entered_6", "")
         check("left behind: phase 6 of an earlier run blocks and names the file and the way out",
               not f.write(A, 7, (1, 2, 3, 4, 5)) and "phase_entered_6" in f.said and "never in phase 6" in f.said, f.said)
-        check("left behind: not when another gate is missing", not f.write(A, 7, (1, 2, 3, 4)) and "phase_entered_6" not in f.said, f.said)
+        check("left behind: also when another gate is missing, which is named as well", not f.write(A, 7, (1, 2, 3, 4))
+              and "phase_entered_6" in f.said and "post_documentation" in f.said, f.said)
     with tempfile.TemporaryDirectory() as t:
         p = base.project(t, st=run("one", 3), design=False)
         put(p, ".conductor-cache/conductor_last_phase", "3 STANDARD dev 2 -\n")

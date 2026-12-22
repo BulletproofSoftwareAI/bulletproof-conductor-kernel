@@ -122,9 +122,9 @@ CONDUCTOR_KERNEL_ROOT=. CONDUCTOR_DEV_ROOT=../bulletproof-conductor-dev \
 A `SKIP:` line means that assertion was **not made** — usually a missing sibling checkout. Treat skips as unverified, never as passes. CI runs this script without a dev checkout, so the cross-repo assertions skip there by design; the paired conductor-dev job closes the other direction with a pinned kernel checkout.
 
 > **Migration note — in-flight workflows on the legacy vocabulary.** Deploying this hook over a workflow whose state still uses the schema_version 1.0 `verification_status` vocabulary (`extraction_complete`, `specs_complete`, …) hard-BLOCKS its next phase transition at STANDARD/MAJOR/CRITICAL: those keys share no ids with the gate contract, so every gate reads `null` and fails closed.
-> Reproduce with conductor-dev's `tests/fixtures/conductor-state.v1.0.json` at a 3 → 4 transition; the block names `builder_readback is null`.
-> Recover either by completing the gates under the new vocabulary, or — for a one-write override — delete `<state-dir>/.conductor-cache/conductor_last_phase` to force the cold-start path, which skips enforcement for exactly one write and records the gap as a `COLD START` notice plus a `gate_cold_start` audit event.
-> Finish a legacy workflow before upgrading where you can; the override leaves one transition unverified.
+> Reproduce with conductor-dev's `tests/fixtures/conductor-state.v1.0.json` at a 3 → 4 transition; the block names every gate that is `null`.
+> Recover by completing the gates under the new vocabulary. There is no override: deleting the hook's phase record no longer skips a check.
+> Finish a legacy workflow before upgrading where you can.
 
 ---
 

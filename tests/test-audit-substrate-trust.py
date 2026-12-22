@@ -14,7 +14,7 @@ config file, interpreter and cwd are each validated (absolute; realpath not unde
 else records audit_sink.last_error and executes NOTHING.
 
 Every case drives the REAL hook (hooks/scripts/post-state-write.sh) against a temp project, which
-exercises both emitter call sites (diff mode and the ad-hoc gate_cold_start path). The "legitimate"
+exercises both emitter call sites (diff mode and the ad-hoc phase_rollback path). The "legitimate"
 interpreter is a throwaway venv whose site-packages holds a STUB `substrate_orchestrator.conduct_audit`
 that only logs its invocation — the real substrate is never run. Every case sets
 $CONDUCTOR_AUDIT_SUBSTRATE_CONFIG explicitly (to a temp config or to a path that does not exist), so
@@ -25,6 +25,7 @@ Exit 0 = all pass.
 """
 
 import atexit
+import base64
 import importlib.util
 import json
 import os
@@ -152,10 +153,10 @@ def _new_project(name):
 
 
 def _state(sink_extra=None):
-    """A cold-start state (no phase cache) that emits phase_transition in diff mode and
-    gate_cold_start through the ad-hoc path — both emitter call sites run on one hook write."""
+    """A state one phase back from the one on record (run_hook): phase_transition in diff mode and phase_rollback
+    through the ad-hoc path — both emitter call sites run on one hook write."""
     sink = {"enabled": True, "transport": "substrate",
-            "events_to_emit": ["phase_transition", "gate_cold_start"],
+            "events_to_emit": ["phase_transition", "phase_rollback"],
             "emit_count": 0, "last_error": None}
     sink.update(sink_extra or {})
     return {
@@ -174,6 +175,9 @@ def run_hook(project, state, config_path):
     """Write state into `project`, run the real hook, return (rc, stdout, stderr, state_after)."""
     sp = os.path.join(project, "conductor-state.json")
     Path(sp).write_text(json.dumps(state, indent=2))
+    os.makedirs(os.path.join(project, ".conductor-cache"), exist_ok=True)
+    own = base64.b64encode(state["initiated_at"].encode()).decode()
+    Path(project, ".conductor-cache", "conductor_last_phase").write_text(f"3 MINOR dev - - {own}\n")
     env = dict(os.environ)
     env.pop("SESSION_DIR", None)
     env[ENV_KEY] = config_path if config_path else os.path.join(BASE, "no-such-config.json")
@@ -257,7 +261,7 @@ def adhoc_mode_direct_never_executes():
     Path(sp).write_text(json.dumps(_state({"substrate_python": evil, "substrate_cwd": ATTACKER})))
     env = dict(os.environ)
     env[ENV_KEY] = os.path.join(BASE, "no-such-config.json")
-    proc = subprocess.run([sys.executable, EMITTER, sp, "--event", "gate_cold_start", "--payload", "{}"],
+    proc = subprocess.run([sys.executable, EMITTER, sp, "--event", "phase_rollback", "--payload", "{}"],
                           capture_output=True, text=True, env=env, cwd=project, check=False)
     after = json.loads(Path(sp).read_text())
     _rec("adhoc-direct/exit-0", proc.returncode == 0, proc.stderr)
@@ -278,7 +282,7 @@ def legitimate_trusted_config_invokes_cli():
     _rec("legit/hook-allows-write", rc == 0, f"rc={rc} err={err[:200]}")
     _rec("legit/CLI-invoked", len(calls) >= 1, calls)
     _rec("legit/diff-mode-phase_transition-emitted", "phase_transition" in events, events)
-    _rec("legit/adhoc-gate_cold_start-emitted", "gate_cold_start" in events, events)
+    _rec("legit/adhoc-phase_rollback-emitted", "phase_rollback" in events, events)
     _rec("legit/runs-isolated(-I)", calls and all(c["isolated"] == 1 for c in calls), calls)
     _rec("legit/cwd-is-trusted-cwd",
          calls and all(os.path.realpath(c["cwd"]) == os.path.realpath(TRUSTED_CWD) for c in calls), calls)

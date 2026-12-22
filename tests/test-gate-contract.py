@@ -21,7 +21,7 @@ Three halves:
 
   2. SPECIALS. Cases the manifest cannot express: live-regression fixture, tier
      garbage, git ratchet, cache/symlink handling, domain guard, casing, N3
-     current_phase shapes, cold start, block persistence, non-string gate values.
+     current_phase shapes, no phase on record, block persistence, non-string gate values.
 
 Usage: python3 tests/test-gate-contract.py [--verbose] [--jobs N]
 Exit 0 = all pass.
@@ -390,7 +390,7 @@ def check(name, got_rc, got_out, expect):
 # state file, fresh .conductor-cache) and the hook touches nothing outside it, so
 # there is no ordering-dependent shared state to race on. The order-DEPENDENT
 # cases — specials(), which carries a phase cache forward across writes, drives
-# git repositories and asserts cold-start counters — are deliberately NOT run
+# git repositories and asserts what the record holds — are deliberately NOT run
 # through here and stay serial.
 #
 # Two properties this runner must preserve, because a faster suite nobody can
@@ -852,42 +852,32 @@ def specials():
     rc, out, _ = run_hook(st, 2)
     check("S6/transition-INTO-fractional-still-enforces-source-phase", rc, out, "block")
 
-    # --- S7 cold start (CISO C4) --------------------------------------------
+    # --- S7 no phase on record: judged from phase 1 ---------------------------
     st = base_state(4, "MAJOR")
-    st["verification_status"]["post_implementation"] = "fail"
-    rc, out, tmp = run_hook(st, None, keep=True, workdir=mkdtemp(prefix="gcx-cold-"))
-    ok = rc == 0 and "COLD START" in out
-    RESULTS.append(("S7/cold-start-emits-systemMessage", ok, rc, out[:200], "advise"))
-    if not ok:
-        print(f"FAIL S7/cold-start-emits-systemMessage rc={rc} out={out[:200]}")
+    rc, out, tmp = run_hook(st, None, keep=True, workdir=mkdtemp(prefix="gcx-clone-"))
+    check("S7/no-record-with-every-gate-passes", rc, out, "allow")
     cachef = os.path.join(tmp, ".conductor-cache", "conductor_last_phase")
     seeded = os.path.isfile(cachef) and Path(cachef).read_text().split()[0] == "4"
-    RESULTS.append(("S7/cold-start-seeds-cache", seeded, rc, "", "seeded"))
+    RESULTS.append(("S7/no-record-seeds-the-record", seeded, rc, "", "seeded"))
     if not seeded:
-        print("FAIL S7/cold-start-seeds-cache")
-    # next transition IS enforced (cache now seeded at 4 -> phase-4 gates apply)
+        print("FAIL S7/no-record-seeds-the-record")
     st["current_phase"]["number"] = 5
     st["verification_status"]["pre_release"] = "fail"
     rc, out, _ = run_hook(st, None, workdir=tmp)
-    check("S7/cold-start-next-transition-IS-enforced", rc, out, "block")
-    RESULTS.append(("S7/cold-start-second-write-has-no-COLD-START-notice",
-                    "COLD START" not in out, rc, out[:200], "no-notice"))
-    if "COLD START" in out:
-        print("FAIL S7/cold-start-second-write-has-no-COLD-START-notice")
-
-    # cold start emits an audit event through audit_emitter (file transport)
-    audit_dir = mkdtemp(prefix="gcx-audit-")
-    audit_path = os.path.join(audit_dir, "audit.jsonl")
-    st2 = base_state(4, "MAJOR")
-    st2["audit_sink"] = {
-        "enabled": True, "transport": "file", "syslog_target": audit_path,
-        "events_to_emit": ["gate_cold_start", "phase_transition"],
-    }
-    rc, out, _tmp2 = run_hook(st2, None, keep=True, workdir=mkdtemp(prefix="gcx-cold2-"))
-    emitted = os.path.isfile(audit_path) and "gate_cold_start" in Path(audit_path).read_text()
-    RESULTS.append(("S7/cold-start-emits-audit-event", emitted, rc, "", "audit"))
-    if not emitted:
-        print(f"FAIL S7/cold-start-emits-audit-event (file={audit_path} exists={os.path.isfile(audit_path)})")
+    check("S7/no-record-next-transition-is-enforced", rc, out, "block")
+    st = base_state(4, "MAJOR")
+    st["verification_status"]["post_ciso"] = "fail"
+    del st["verification_status"]["post_qa"]
+    st["verification_status"]["post_implementation"] = "pending"
+    tmp = mkdtemp(prefix="gcx-clone-")
+    for n in (1, 2, 3):  # and again after the record is deleted
+        rc, out, _ = run_hook(st, None, workdir=tmp)
+        check(f"S7/no-record-with-missing-gates-is-blocked-{n}", rc, out, "block")
+        ok = all(g in out for g in ("gate post_ciso is fail", "gate post_qa is null", "gate post_implementation is pending", "from phase 1 on"))
+        RESULTS.append((f"S7/the-block-names-every-missing-gate-{n}", ok, rc, out[:300], "block"))
+        if not ok:
+            print(f"FAIL S7/the-block-names-every-missing-gate-{n} out={out[:500]}")
+        Path(tmp, ".conductor-cache", "conductor_last_phase").unlink(missing_ok=True)
 
     # --- S8 block persistence ------------------------------------------------
     work = mkdtemp(prefix="gcx-persist-")
@@ -1006,41 +996,22 @@ def specials():
     st = base_state(4, "MAJOR")
     st["verification_status"]["post_implementation"] = "fail"
     rc, out, _ = run_hook(st, None, workdir=gwork2)
-    # M2: an unreadable cache is a cold start (loud + audited + reseeded), not a
-    # silent skip. It still must not block — that is the C4 escape hatch.
-    check("S10/garbage-cache-value-is-a-cold-start-not-a-silent-skip", rc, out, "advise")
-    ok = "phase_cache_unparseable" in out or "no usable phase cache" in out
-    RESULTS.append(("M2/corrupt-cache-names-the-reason", ok, rc, out[:220], "advise"))
+    # an unreadable record is no record: judged from phase 1
+    check("S10/garbage-cache-value-is-judged-from-phase-1", rc, out, "block")
+    ok = "from phase 1 on" in out and "post_implementation" in out
+    RESULTS.append(("M2/corrupt-cache-names-the-reason", ok, rc, out[:220], "block"))
     if not ok:
         print(f"FAIL M2/corrupt-cache-names-the-reason out={out[:300]}")
-    reseeded = Path(gwork2, ".conductor-cache", "conductor_last_phase").read_text().split()[0] == "4"
-    RESULTS.append(("M2/corrupt-cache-is-reseeded", reseeded, rc, "", "reseeded"))
-    if not reseeded:
-        print("FAIL M2/corrupt-cache-is-reseeded")
 
-    # --- M4 repeated cold starts escalate ------------------------------------
-    rwork = mkdtemp(prefix="gcx-repeat-")
-    st = base_state(4, "MAJOR")
-    rc, out1, _ = run_hook(st, None, workdir=rwork)
-    os.remove(os.path.join(rwork, ".conductor-cache", "conductor_last_phase"))
-    rc, out2, _ = run_hook(st, None, workdir=rwork)
-    os.remove(os.path.join(rwork, ".conductor-cache", "conductor_last_phase"))
-    rc3, out3, _ = run_hook(st, None, workdir=rwork)
-    ok = ("REPEATED" not in out1 and "REPEATED cold start (2)" in out2
-          and "REPEATED cold start (3)" in out3 and rc3 == 0)
-    RESULTS.append(("M4/repeat-cold-start-escalates-and-never-blocks", ok, rc3,
-                    (out2 + " | " + out3)[:220], "escalate"))
-    if not ok:
-        print(f"FAIL M4/repeat-cold-start-escalates\n  1={out1[:120]}\n  2={out2[:160]}\n  3={out3[:160]}")
-
-    # --- L: cold-start wording is not breach language at workflow start ------
-    iwork = mkdtemp(prefix="gcx-init-")
-    st = base_state(1, "MAJOR")
-    rc, out, _ = run_hook(st, None, workdir=iwork)
-    ok = rc == 0 and "Initialized phase cache" in out and "COLD START" not in out
-    RESULTS.append(("L/phase-1-cold-start-uses-initialisation-wording", ok, rc, out[:220], "advise"))
-    if not ok:
-        print(f"FAIL L/phase-1-cold-start-uses-initialisation-wording out={out[:300]}")
+    # --- L: a new project starts without a word -------------------------------
+    for number in (0, 1):
+        st = base_state(number, "MAJOR")
+        st["verification_status"] = {}
+        rc, out, _ = run_hook(st, None, workdir=mkdtemp(prefix="gcx-init-"))
+        ok = rc == 0 and "phase 1 on" not in out and "decision" not in out
+        RESULTS.append((f"L/a-new-project-starts-in-phase-{number}", ok, rc, out[:220], "allow"))
+        if not ok:
+            print(f"FAIL L/a-new-project-starts-in-phase-{number} out={out[:300]}")
 
     # --- S11 hook ignores non-state files -----------------------------------
     proc = subprocess.run(["bash", HOOK],
@@ -1345,25 +1316,19 @@ def specials():
         print("FAIL S13/copy-B-enforces-its-own-gate-after-copy-A-advanced-the-cache "
               f"rc={rc_b} out={out_b[:300]}")
 
-    # Two copies of one write are ONE cold start. The M4 "REPEATED cold start ...
-    # possible gate-bypass pattern" escalation exists to catch a delete-cache-and-
-    # rewrite LOOP; a second registered handler on a single write is not that, and
-    # must not be made to look like it by the fix for NC-5.
-    dcold = mkdtemp(prefix="gcx-divergent-cold-")
+    # With no phase on record, too: the first copy's record does not vouch for the second's own gate.
+    dcold = mkdtemp(prefix="gcx-divergent-new-")
     st_c = base_state(4, "MAJOR")
     st_c["verification_status"]["divergent_probe"] = "fail"
     csp = os.path.join(dcold, "conductor-state.json")
     Path(csp).write_text(json.dumps(st_c, indent=2))
-    _fire(hook_a, csp, dcold)
+    rc_ac, out_ac = _fire(hook_a, csp, dcold)
     rc_bc, out_bc = _fire(hook_b, csp, dcold)
-    _csf = os.path.join(dcold, ".conductor-cache", "cold_start_count")
-    _cs = Path(_csf).read_text().strip() if os.path.isfile(_csf) else "<absent>"
-    ok = _cs == "1" and "REPEATED cold start" not in out_bc
-    RESULTS.append(("S13/one-write-two-copies-is-ONE-cold-start-not-a-bypass-alarm",
-                    ok, rc_bc, f"cold_start_count={_cs} out={out_bc[:150]}", "cold-start"))
+    check("S13/no-record-copy-A-passes", rc_ac, out_ac, "allow")
+    ok = rc_bc == BLOCK_RC and "divergent_probe" in out_bc
+    RESULTS.append(("S13/no-record-copy-B-enforces-its-own-gate", ok, rc_bc, out_bc[:220], "block"))
     if not ok:
-        print("FAIL S13/one-write-two-copies-is-ONE-cold-start-not-a-bypass-alarm "
-              f"cold_start_count={_cs} out={out_bc[:300]}")
+        print(f"FAIL S13/no-record-copy-B-enforces-its-own-gate rc={rc_bc} out={out_bc[:300]}")
 
     # --- S13 legacy cache contract (A2 Step 4) --------------------------------
     # A one-, two-, three- or four-field line is an OLDER WRITER, not an attack.
@@ -1453,7 +1418,7 @@ def a7_shed_is_loud():
 
     `_gate_applicable` is consulted as `... || continue` at both enforcement
     loops. It is the only enforcement-reducing path in the hook that says
-    nothing: cold start emits gate_cold_start, rollback emits phase_rollback,
+    nothing: rollback emits phase_rollback,
     re-tier emits tier_reclassified. These cases assert the shed is announced
     once per write, names the effective domain and EVERY gate dropped, and is
     audited -- and that the domain/initiator cross-check is loud on mismatch

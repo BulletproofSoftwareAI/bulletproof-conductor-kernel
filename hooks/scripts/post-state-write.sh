@@ -25,7 +25,7 @@ SCHEMA_FILE="$PLUGIN_ROOT/schemas/workflow-state.schema.json"
 # ---------------------------------------------------------------------------
 # Deferred systemMessage buffer.
 # A PostToolUse hook may emit at most ONE JSON object on stdout. Schema warnings,
-# cold-start notices and gate advisories are accumulated here and flushed once at
+# notices and gate advisories are accumulated here and flushed once at
 # exit. A block decision short-circuits and prints only the block object.
 # ---------------------------------------------------------------------------
 _MSGS=""
@@ -632,8 +632,8 @@ _enforce_phase_gates() {
     # `.number`, or an absent `current_phase`. Every one of those is LEGAL:
     # workflow-state.schema.json declares current_phase as `oneOf [object,
     # string]` with `required: []` and `additionalProperties: true`. The whole
-    # enforcement block below and the cold-start alarm at the `[ -n "$CURR_PHASE" ]`
-    # guard are then skipped, so the write enforced nothing, warned nothing, and
+    # enforcement block below is
+    # then skipped, so the write enforced nothing, warned nothing, and
     # exited 0 -- a schema-valid state file silently turning the gates off.
     #
     # This is NOT fixed by string-matching phase names to invent an ordering the
@@ -736,26 +736,36 @@ _enforce_phase_gates() {
         PREV_PHASE="$CACHE_PREV_PHASE"
     fi
 
-    # The phase on record counts only for the run it names. For another run, for a state without an id and for a record
-    # of an older version, which names none, this write is judged from phase 1 on. The tier and domain on record still
+    # The phase on record counts only for the run it names. For another run, for a state without an id, for a record of
+    # an older version, which names none, and with no phase on record, this write is judged from phase 1 on. The tier and domain on record still
     # hold: else a write with a new id could shed the gates.
     local RUN
     RUN="$(_run_token "$STATE_FILE")"
-    _others_record() { [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && { [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ]; }; }
+    local NO_RECORD=""
+    [ -n "$PREV_PHASE" ] || NO_RECORD=1
+    _others_record() { [ -n "$CURR_PHASE" ] && { [ -n "$NO_RECORD" ] || [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ]; }; }
     if _others_record; then
         PREV_PHASE=1
         _phase_gt 1 "$CURR_PHASE" && PREV_PHASE="$CURR_PHASE"
         if [ -z "$RUN" ]; then
             BLOCK_HINT=" Every write is judged from phase 1 on, because the state has no \`initiated_at\` that shows whose the phase on record is: add it, as text, with the time the run started."
         else
-            BLOCK_HINT=" This write is judged from phase 1 on, because the phase on record is another run's or an older version's. That lasts until one write has passed."
+            BLOCK_HINT=" This write is judged from phase 1 on, because no phase is on record for this run (a new clone, a deleted record, another run or an older version). That lasts until one write has passed."
             [ -z "$CACHE_RUN" ] || { _p=""; CACHE_PREV_PHASE=""; }  # another run's phase 6 is not this one's
+        fi
+        # With no record nothing shows that the tier or the domain was not lowered just now: STANDARD and dev at least.
+        if [ -n "$NO_RECORD" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
+            PREV_DOMAIN="dev"
+            if [ "$MODE" = "advisory" ]; then
+                MODE="blocking"
+                BLOCK_HINT="${BLOCK_HINT} With no phase on record the gates of STANDARD are asked at every tier. A $TIER run does not need them: write its state once in phase 1, then in its phase."
+            fi
         fi
     fi
 
     # ---- Optional phases: remember every one this hook has seen ----------------
-    # Recorded before any gate is judged, on every write (a cold start or a blocked
-    # write included): the phase of this write, and both phases the cache line names
+    # Recorded before any gate is judged, on every write (a blocked
+    # one included): the phase of this write, and both phases the cache line names
     # (a cache written by an older hook still shows a phase-6 write in field 1 or 4,
     # e.g. "5 ... 6 <id>" after a 6 -> 5 rollback).
     local _op _seen
@@ -764,54 +774,6 @@ _enforce_phase_gates() {
             [ -n "$_seen" ] && [ "$(_phase_int "$_seen")" = "$_op" ] && _mark_phase_entered "$_op"
         done
     done
-
-    # ---- CISO C4: cold start escape hatch -------------------------------------
-    # No usable previous phase — either no cache file at all (fresh clone, cleared
-    # cache, first write of a resumed workflow) or a cache that is present but
-    # unreadable as a phase token (M2: truncated, corrupted or hand-edited). Either
-    # way enforcement cannot know what the previous phase was, so this one write is
-    # unenforced. Record it loudly and emit an audit event so the gap is visible in
-    # the evidence trail rather than silent. The cache is reseeded below, so the
-    # NEXT transition is enforced.
-    #
-    # M4: a workflow that keeps cold-starting is the shape of a gate-bypass loop
-    # (delete cache -> write -> repeat). The count is kept beside the cache and the
-    # message escalates from the second occurrence. It never blocks: the cold-start
-    # path is also the documented recovery route for a legacy-vocabulary workflow.
-    #
-    # NC-5 corollary: SAME_WRITE means a peer copy already processed THIS write and
-    # already recorded its cold start. Counting it again would push CS_COUNT to 2
-    # on a single ordinary write and fire the "REPEATED cold start ... possible
-    # gate-bypass pattern" alarm at every cold start, purely because two handlers
-    # are registered. The cold-start record is per-WRITE, and write_id is what
-    # identifies a write. Enforcement is unchanged either way: field 4 was "-", so
-    # the peer had no previous phase to enforce against and neither does this copy.
-    if [ -z "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$SAME_WRITE" -eq 0 ]; then
-        local CS_REASON="phase_cache_absent"
-        [ "$CACHE_PRESENT" -eq 1 ] && CS_REASON="phase_cache_unparseable"
-
-        local CS_FILE="${CACHE_DIR}/cold_start_count" CS_COUNT=1
-        if [ -f "$CS_FILE" ] && [ ! -L "$CS_FILE" ]; then
-            local _c
-            _c="$(tr -cd '0-9' < "$CS_FILE" 2>/dev/null || printf '')"
-            [ -n "$_c" ] && CS_COUNT=$((_c + 1))
-        fi
-        printf '%s\n' "$CS_COUNT" > "$CS_FILE" 2>/dev/null || true
-
-        local CS_MSG
-        if [ "$CS_COUNT" -ge 2 ]; then
-            CS_MSG="REPEATED cold start (${CS_COUNT}) — possible gate-bypass pattern: the phase cache at ${PHASE_CACHE_FILE} has now been missing or unreadable ${CS_COUNT} times in this workflow (${CS_REASON}). Gate enforcement is SKIPPED for this write (observed phase ${CURR_PHASE}, tier ${TIER}). Investigate what is removing the cache."
-        elif [ "$CURR_PHASE" = "0" ] || [ "$CURR_PHASE" = "1" ]; then
-            # L: at the very start of a workflow there is nothing to have bypassed.
-            CS_MSG="Initialized phase cache at ${PHASE_CACHE_FILE} (observed phase ${CURR_PHASE}, tier ${TIER}). No previous phase to enforce against on this write; the next phase transition is enforced."
-        else
-            CS_MSG="COLD START: no usable phase cache at ${PHASE_CACHE_FILE} (${CS_REASON}); gate enforcement is SKIPPED for this write (observed phase ${CURR_PHASE}, tier ${TIER}). The cache is now seeded — the next phase transition is enforced."
-        fi
-        _note "$CS_MSG"
-        _emit_adhoc_audit "$STATE_FILE" gate_cold_start \
-            "$(jq -cn --arg p "$CURR_PHASE" --arg r "$CS_REASON" --argjson n "$CS_COUNT" \
-                '{reason:$r, observed_phase:$p, enforcement:"skipped_this_write", cold_start_count:$n}' 2>/dev/null)"
-    fi
 
     local DOMAIN
     DOMAIN="$(_effective_domain "$STATE_FILE")"
@@ -846,7 +808,7 @@ _enforce_phase_gates() {
     # off the dev domain, in the SAME write that advances the phase would otherwise
     # shed the gates on the way past them.
     if [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
-        [ -z "$BLOCK_HINT" ] || local NEW_RUN=" If this is another run than the one before, write its state once in phase 1, then in its phase."
+        [ -z "$BLOCK_HINT" ] || local NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
         if [ -n "$PREV_TIER" ] && [ "$(_tier_mode "$PREV_TIER")" = "blocking" ] && [ "$MODE" = "advisory" ]; then
             BLOCK_HINT="${BLOCK_HINT}${NEW_RUN:-}"
             _block "$(jq -cn --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
@@ -920,8 +882,8 @@ _enforce_phase_gates() {
 
         # ---- A7 Step 2: shedding is no longer silent (CISO C9 / C10) ----------
         # _gate_applicable is consulted per gate inside BOTH enforcement loops
-        # below as `... || continue`, and it said nothing. Cold start emits
-        # gate_cold_start, rollback emits phase_rollback, re-tier emits
+        # below as `... || continue`, and it said nothing. Rollback
+        # emits phase_rollback, re-tier emits
         # tier_reclassified.
         #
         # The shed is one of two enforcement-reducing paths. The other is an
@@ -966,6 +928,7 @@ _enforce_phase_gates() {
                 local -a GATES
                 IFS=',' read -ra GATES <<< "$REQUIRED_GATES"
 
+                local MISSING_GATES="" HINT=""
                 for gate in "${GATES[@]}"; do
                     gate="$(echo "$gate" | tr -d ' ')"
                     [ -z "$gate" ] && continue
@@ -976,18 +939,19 @@ _enforce_phase_gates() {
                     STATUS="$(_gate_status "$STATE_FILE" "$gate")"
 
                     if ! _gate_satisfied "$STATUS" "$gate" "$MODE"; then
+                        MISSING_GATES="${MISSING_GATES}${MISSING_GATES:+, }gate $gate is $STATUS"
                         # A gate of an optional phase that only the marker shows as entered: say how to go on.
-                        local HINT="" _op
+                        local _op
                         for _op in $OPTIONAL_PHASES; do
                             case ",$(_gates_for_range "$_op" "$_op")," in *",$gate,"*)
                                 [ -e "$(_phase_marker "$_op")" ] && HINT=" Phase $_op counts as entered because $(_phase_marker "$_op") is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it." ;;
                             esac
                         done
-                        # Do NOT update the phase cache — keep it at PREV_PHASE so the block persists
-                        _block "$(jq -cn --arg g "$gate" --arg s "$STATUS" --arg p "$PREV_PHASE" --arg t "$TIER" --arg h "$HINT" \
-                            '{decision:"block", reason:"Phase transition blocked: gate \($g) is \($s), which does not satisfy the gate contract before leaving phase \($p) (tier \($t)).\($h)"}')"
                     fi
                 done
+                # Every missing gate at once. Do NOT update the phase cache: at PREV_PHASE the block persists
+                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT" \
+                    '{decision:"block", reason:"Phase transition blocked: \($g). The gate contract needs each of them satisfied on the way from phase \($p) to \($c) (tier \($t)).\($h)"}')"
             fi
 
             # --- Git ratcheting: uncommitted changes block phase transitions ---

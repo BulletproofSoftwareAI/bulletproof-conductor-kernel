@@ -411,11 +411,16 @@ def test_phase_entry():
         check("entry: a tier lowered in the same write stays blocking", write_hook(p, state(3, "MINOR"))[0] == "deny")
 
 
+def older_record(p, phase=3):
+    """The phase record as a kernel before 0.3.0 wrote it: it names no run."""
+    put(p, ".conductor-cache/conductor_last_phase", f"{phase} STANDARD dev - -\n")
+
+
 def test_older_run():
     """A workflow the previous kernel already had in Phase 3 is not refused; its gates say so."""
     def old(t, phase=3, **extra):
         p = project(t, st=state(phase, **extra), design=False)
-        sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
+        older_record(p, phase)
         record(p)
         return p
     with tempfile.TemporaryDirectory() as t:
@@ -930,7 +935,7 @@ def test_honest_runs():
         sh("bash", STATE_HOOK, stdin=json.dumps({"tool_input": {"file_path": str(p / "conductor-state.json")}}))
     with tempfile.TemporaryDirectory() as t:
         p = project(t, st=state(3), design=False, checks=False)
-        seen_by_kernel(p)
+        older_record(p)
         done = state(3, vs=PASSED)
         dec, _, before, _ = write_hook(p, done)
         put(p, "conductor-state.json", done)

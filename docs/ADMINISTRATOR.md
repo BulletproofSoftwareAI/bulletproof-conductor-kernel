@@ -99,16 +99,40 @@ accepts, and `review-budget.py`, which works on the state file named in its call
 **Whose phase is on record.** The hook keeps the last phase in
 `.conductor-cache/conductor_last_phase`, with the run it belongs to: `initiated_at`
 and `workflow_id` of the state, else `session_started_at`. When the record names
-another run or none, the write is judged from phase 1 on: every gate of the phases
+another run or none, or when there is no record (a new clone, a deleted file), the
+write is judged from phase 1 on: every gate of the phases
 before has to be satisfied, and everything has to be committed. That lasts until one
 write has passed. A state without any of the three is judged so on every write; the
 block names `initiated_at` as the way out. A write that also lowers the tier, or
 leaves the dev domain, is blocked while the record holds the higher one: when it is
 another run, write its state once in phase 1, then in its phase.
 
-Limits: the hook does not run for state files written through `Bash`; deleting
-`.conductor-cache/conductor_last_phase` skips enforcement for one transition
-(reported as `COLD START`); without `jq`, gate enforcement is disabled with a
+A block names every missing gate at once. **At the STANDARD, MAJOR and CRITICAL
+tiers there is no way to pass one gate by hand**: deleting the record, which used to
+skip one check, no longer does. What stays is a lower tier for the whole run: an
+operator who decides that writes it without changing the phase, and the hook reports
+it as `RECLASSIFIED` (audit event `tier_reclassified`). It cannot see who decided.
+
+Without a record nothing shows whether the tier or the domain was changed just now.
+So a write after phase 1 is then asked for the gates of STANDARD at every tier, and
+is blocked outside the dev domain. A run of tier MINOR or TRIVIAL, or of another
+domain, writes its state once in phase 1 and then goes on in its phase. A clone of
+such a run needs this one step, too.
+
+**What this does not stop:** a run of a higher tier whose record is deleted and whose
+state is then written once in phase 1 as MINOR goes on without its phase gates. That
+is the same step as for a real MINOR run, and with no earlier tier on record it is
+not reported as `RECLASSIFIED`. You can notice it afterwards:
+
+- The hook prints `ADVISORY` with every unchecked gate when such a run changes phase.
+- When the state file is committed, `git log -p -G'"tier"' -- conductor-state.json`
+  shows each commit that changed the tier.
+
+In a project with `.conductor/checks.json` or `.conductor/design.json` the code gates
+and the design gate still hold: they keep the higher tier they saw, in
+`.conductor/runs/gate-status.json`, as long as that file is there.
+
+Limits: the hook does not run for state files written through `Bash`; without `jq`, gate enforcement is disabled with a
 warning.
 
 ---
