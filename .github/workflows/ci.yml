@@ -210,3 +210,6 @@ jobs:
         run: python3 tests/test-orchestration-rules.py
       - name: Foreground dispatch when headless, no polling, and a context window for every agent (MC-1, MC-2)
         run: python3 tests/test-efficiency-guard.py
+      - name: A hook whose script is gone blocks nothing, and a gate says it was not checked
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-hook-missing-script.py

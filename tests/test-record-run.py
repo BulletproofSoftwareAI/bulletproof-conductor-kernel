@@ -404,7 +404,7 @@ def test_review_round_2():
     reg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     pre_cmds = [h["command"] for m in reg["hooks"].get("PreToolUse", []) for h in m["hooks"]]
     check("hooks.json registers the launcher on PreToolUse with --pre",
-          any("code-gate-runs.sh\" --pre" in c for c in pre_cmds), str(pre_cmds))
+          any(c.startswith('f="${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh";') and 'exec bash "$f" --pre;' in c for c in pre_cmds), str(pre_cmds))
     with tempfile.TemporaryDirectory() as tmp:  # exec cannot stand in for the declared check
         p = project(tmp)
         argv = json.loads((p / ".conductor" / "checks.json").read_text())["checks"]["test"]["argv"]
