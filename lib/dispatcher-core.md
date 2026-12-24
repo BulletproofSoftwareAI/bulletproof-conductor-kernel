@@ -136,41 +136,13 @@ Record the result in `state.spec_alignment`:
 
 ### 2.3 Builder Readback (MANDATORY — Before Implementation Starts)
 
-Before any implementer agent begins writing code, require it to echo back its understanding. Aviation-style readback catches handoff ambiguity before code is written.
+The implementer plans in a dispatch of its own, and you accept the plan before any code is written. One plan may cover several specs.
 
-**Inject into implementer dispatch prompt:**
+1. Dispatch it with the line `MODE: plan-only`. It writes `docs/plans/<name>.md` with the headings Understanding, Files, Approach, Assumptions and Questions, and no code.
+2. Read the plan. If it lists assumptions → flag them for operator review. If the implementer lists questions → escalate to operator. If it contradicts the architecture → send it back with corrections.
+3. Run `record-run.py accept-plan --plan <file>` and dispatch it with the lines `MODE: implement-only` and `PLAN: <file>`. A dispatch that fixes findings names the same plan.
 
-> **READBACK REQUIRED** — Before writing any code, respond with a Readback section:
->
-> ## Readback
-> 1. **My understanding of the task** (1-3 sentences)
-> 2. **Key files I will create/modify** (list)
-> 3. **Approach** (1-2 sentences on implementation strategy)
-> 4. **Assumptions I'm making** (list any gaps you're filling with assumptions)
-> 5. **Questions (if any)** (anything unclear)
->
-> Then proceed with implementation.
-
-**Orchestrator checks the readback:**
-1. If the implementer lists assumptions → flag for operator review before continuing.
-2. If the implementer lists questions → escalate to operator.
-3. If the readback contradicts the architecture → halt and re-dispatch with corrections.
-4. If the readback aligns → implementation proceeds.
-
-Record in `state.builder_readback`:
-
-```json
-{
-  "builder_readback": {
-    "understanding_summary": "...",
-    "files_planned": [],
-    "assumptions": [],
-    "questions": [],
-    "verdict": "PROCEED|ESCALATE|CORRECT",
-    "checked_at": "ISO-8601"
-  }
-}
-```
+On blocking tiers a hook refuses an implementer without an accepted, unchanged plan. Record `state.builder_readback` {`understanding_summary`, `files_planned[]`, `assumptions[]`, `questions[]`, `verdict`: `PROCEED|ESCALATE|CORRECT`, `checked_at`}.
 
 ### 2.4 Gemini Validation Protocol (MANDATORY — Every Producing Agent Run)
 
@@ -274,7 +246,7 @@ The Gemini half of a domain's dual-model adversarial review is not this protocol
 
 ### 2.5 Review Budget and Escalation (MANDATORY — Every Review Loop)
 
-Every review loop (a critic checkpoint, a CISO review, spec alignment, QA or code review) is bounded by the kernel's `scripts/review-budget.py`. After each review round, write the round's findings to a JSON file in the `.conductor-cache/` directory next to the state file (which the git ratchet ignores), one object per finding (`id`, `severity` as the reviewer gave it, `category`, `title`, and `security`, `source` and `blocking` whenever the reviewer gives them; pass every finding with its fields and let the script filter: it drops a `blocking: false` finding below the stop severities (by default anything but CRITICAL, HIGH included), so list those in the review's report as well; a reviewer that returns a plain list of mismatches gets one object per mismatch, and a finding without a severity counts as CRITICAL), list the ids a re-review confirms fixed under `resolved` (the file is then `{"findings": [...], "resolved": [...]}`; a re-review prompt names every earlier open id of the gate and asks the reviewer to confirm each fixed or not, and only the ids it confirms go under `resolved`), and record the round with `review-budget.py round --state <state file> --findings <findings file> --phase <current phase> --gate <gate id> --reviewer <the dispatched reviewer agent's name>`, with the same `--phase` and `--gate` on every round of one loop (the reviewer name decides whether a HIGH finding is security-critical); its first output line decides, and overrides every "re-dispatch until" wording for that loop. The Gemini remediation loop (§2.4) is not a review round: it keeps its own bound (at most 2 loops, then escalate). `review-budget.py` writes the state's `review_budget` block itself: never write that block, re-read the state file after every `review-budget.py` call, and change other keys with `Edit`, never with a whole-file `Write` from an older copy (which would drop the block and give capped gates fresh rounds).
+Every review loop (a critic checkpoint, a CISO review, spec alignment, QA or code review) is bounded by the kernel's `scripts/review-budget.py`. After each review round, write the round's findings to `.conductor-cache/round-findings.json` next to the state file (which the git ratchet ignores), one object per finding (`id`, `severity` as the reviewer gave it, `category`, `title`, and `security`, `source` and `blocking` whenever the reviewer gives them; pass every finding with its fields and let the script filter: it drops a `blocking: false` finding below the stop severities (by default anything but CRITICAL, HIGH included), so list those in the review's report as well; a reviewer that returns a plain list of mismatches gets one object per mismatch, and a finding without a severity counts as CRITICAL), list the ids a re-review confirms fixed under `resolved` (the file is then `{"findings": [...], "resolved": [...]}`; a re-review prompt names every earlier open id of the gate and asks the reviewer to confirm each fixed or not, and only the ids it confirms go under `resolved`), and record the round with `review-budget.py round --state <state file> --findings <findings file> --phase <current phase> --gate <gate id> --reviewer <the dispatched reviewer agent's name>`, with the same `--phase` and `--gate` on every round of one loop (the reviewer name decides whether a HIGH finding is security-critical); its first output line decides, and overrides every "re-dispatch until" wording for that loop. Write the findings file anew for each round and delete it once `round` ended with exit 0, 10 or 11; after 20 or any other exit it stays, because the round may not be recorded. conductor-dev's release gate refuses while the file is there. The Gemini remediation loop (§2.4) is not a review round: it keeps its own bound (at most 2 loops, then escalate). `review-budget.py` writes the state's `review_budget` block itself: never write that block, re-read the state file after every `review-budget.py` call, and change other keys with `Edit`, never with a whole-file `Write` from an older copy (which would drop the block and give capped gates fresh rounds).
 
 | Decision | Exit | Orchestrator action |
 |----------|------|---------------------|
@@ -286,7 +258,7 @@ Every review loop (a critic checkpoint, a CISO review, spec alignment, QA or cod
 
 **A budget decision is not a gate verdict.** `PASS` and `CARRY_FORWARD` end the loop; they never write a gate's verdict. When a phase exit requires the reviewer's own passing verdict (for example `spec_alignment.verdict` ALIGNED) or a blocking gate's pass, and the reviewer did not give it (a DRIFT whose findings all went to the backlog, or findings carried forward at the cap), the exit stays blocked until a review gives that verdict; an operator's answer never stands in for it. In an attended run ask the operator whether to stop (or, when the escalation offers it, to authorize one more round); in an unattended run the run ends at that exit with the open items in its report.
 
-**Escalation (P1).** A `CARRY_FORWARD` or `STOP` round, and a later review of a carried-forward gate or one with counted findings past its cap, also prints `ESCALATE:`, `OPTIONS:` and `ESCALATION-ID:` lines. In an attended run, ask the operator that question with those options and record the answer, in the operator's own words, with `review-budget.py answer --state <state file> --escalation <id> --decision <option> --operator-verbatim="$(cat <words file>)" --question="$(cat <question file>)"`. **Text never becomes shell source:** the operator's words, the question (which quotes reviewer finding ids) and any evidence are written to files under `.conductor-cache/` first (with a file-writing tool, not an echo), and each is passed as `--option="$(cat <file>)"`, which the shell does not expand again and which keeps a text starting with `-` an argument value. `authorize_extra_round` buys exactly one more round of that gate (never after a STOP; at most `max_authorized_extra_rounds` per gate); `accept_open_items` keeps the findings as open items; `stop_run` ends the run. In an unattended run, ask nobody: the decision line stands, and `answer` refuses.
+**Escalation (P1).** A `CARRY_FORWARD` or `STOP` round, and a later review of a carried-forward gate or one with counted findings past its cap, also prints `ESCALATE:`, `OPTIONS:` and `ESCALATION-ID:` lines. In an attended run, ask the operator that question with those options and record the answer, in the operator's own words, with `review-budget.py answer --state <state file> --escalation <id> --decision <option> --operator-verbatim="$(cat <words file>)" --question="$(cat <question file>)"`. **Text never becomes shell source:** the operator's words, the question (which quotes reviewer finding ids) and the evidence for `backlog close` are first written to `escalation-words.txt`, `escalation-question.txt` and `backlog-evidence.txt` in `.conductor-cache/` (with a file-writing tool, not an echo; use these names, because conductor-dev's release gate refuses a file there that it does not know), and each is passed as `--option="$(cat <file>)"`, which the shell does not expand again and which keeps a text starting with `-` an argument value. `authorize_extra_round` buys exactly one more round of that gate (never after a STOP; at most `max_authorized_extra_rounds` per gate); `accept_open_items` keeps the findings as open items; `stop_run` ends the run. In an unattended run, ask nobody: the decision line stands, and `answer` refuses.
 
 **Re-dispatch only for CRITICAL and HIGH (P2).** With the default `backlog_severities`, a round's MEDIUM, LOW and INFO findings never cause a re-dispatch: `review-budget.py round` records them in `review_budget.backlog`, and the decision line already leaves them out (an operator who sets `CONDUCTOR_REVIEW_BACKLOG_SEVERITIES=none` gets every finding counted, and the decision line still decides). A gate whose phase exit needs the reviewer's own passing verdict (for example spec alignment's ALIGNED) or a blocking gate's pass has its backlog items fixed before that exit: one re-dispatch for them, then the re-review recorded as that gate's next round. Before the Phase-4 exit, fix the rest of the backlog in one batch, ahead of the Phase-4 sign-off reviews (in the dev ladder: before the pre-release and pentest reviews, so they review the batch commit; and so before documentation, supply chain and deployment): one re-dispatch of the producing agent for every open item, its commit reviewed as one wave (§2.6). Close each item with `review-budget.py backlog close` (the fixing commit and its verification, or an acceptance where the operator decides; texts passed as files, as above), and run `review-budget.py backlog check` before writing that exit: `REVIEW-BACKLOG: OPEN` means the exit waits. There is one batch per exit: items still open after it (including what the batch's own review wave reports) are, in an attended run, accepted by the operator or fixed in a further batch the operator asks for; in an unattended run they are open items in the final report, like a CARRY_FORWARD, and the exit proceeds with the check's `REASON:` line in the handoff. A finding backlogged after that exit is batched the same way before the last phase exit, where `backlog check` runs again, and any sign-off review whose code the fix changed is run again on the fixing commit. A finding classified as new scope after the scope freeze (§2.8) is a follow-up and is left out of the round's findings file, so it never enters the backlog. A reviewer's severity is never lowered by the orchestrator.
 
@@ -304,7 +276,13 @@ Scope freezes at the Phase-1 exit, after the spike. Record `scope_freeze` {`stat
 
 ### 2.9 Interface-Level Architecture and Tests as Plan (P7)
 
-The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. It always has a "Security and failure modes" section: for each new field or input, its writer, reader, type, behaviour when absent or malformed, and the trust boundaries it crosses. The test plan is test code: the acceptance tests are written first (tests-as-plan), by the implementer or, where the domain's ladder gives that step to QA before implementation, by QA, whose tests the implementer then completes, including a negative, fail-closed test for every security rule, and the QA review reads that test code and checks each negative test fails when its rule is removed. QA removes rules only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
+The architecture stays at the interface level: contracts, data shapes, file and module boundaries, acceptance criteria. Its "Security and failure modes" section names, for each new field or input, its writer, reader, type, behaviour when absent or malformed, the trust boundaries it crosses, and whether it is personal data.
+
+**One design step.** Threats, privacy points and acceptance criteria are rules in `.conductor/design.json`, one test each (steps and format: the kernel's `docs/DESIGN-GATE.md`), instead of a threat register and a test-plan document. The tests are written first (tests-as-plan): on blocking tiers by QA in Phase 2, before the implementer is dispatched, else by the implementer, with a negative, fail-closed test for every security rule. On blocking tiers a hook refuses Phase 3 until `record-run.py design --red` recorded them failing, and `post_implementation` and `pre_release` until `design --green` and `record` passed on the code as it is.
+
+**A finding closes with a test.** A closed review finding is named in the `findings` of a rule whose test failed before the fix: the implementer adds both first. MEDIUM and lower may be dropped with a reason, a wrong HIGH one only by the operator (option `Drop <finding>`, `docs/DESIGN-GATE.md`), a CRITICAL one never.
+
+The QA review reads the test code and checks each negative test fails when its rule is removed, only in a disposable checkout of the reviewed commit outside the project tree (for example `git worktree add <temporary directory> <revision_sha>`, removed afterwards), never in the checkout the other reviewers read.
 
 ### 2.10 Waiting for Agents (No Polling)
 
@@ -391,9 +369,9 @@ TRIVIAL:  analyze-codebase
           → verify
 
 MINOR:    analyze-codebase
-          → implementer (plan)
+          → implementer (plan = READBACK)
           → SPEC-ALIGNMENT-CHECK
-          → implementer (READBACK + implement)
+          → implementer (implement)
           → conductor-kernel:ciso (advisory)
           → conductor-kernel:critic (advisory)
           → verify
@@ -403,7 +381,7 @@ STANDARD: Full multi-phase ladder.
           SPIKE before architecture; SCOPE-FREEZE at the Phase-1 exit.
           Interface-level architecture; tests-as-plan before implementation.
           SPEC-ALIGNMENT-CHECK after architect.
-          BUILDER-READBACK before implementer (the readback precedes any tests the implementer writes).
+          DESIGN RULES red, then BUILDER-READBACK before implementer (an accepted plan).
           REVIEW-WAVE on the implementer's commit: security, spec-alignment and test-code QA reviews in parallel.
           Every review loop under the REVIEW BUDGET (cap, escalation, backlog).
           critic advisory except PRE-RELEASE + POST-PENTEST blocking.

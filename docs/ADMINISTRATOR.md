@@ -60,7 +60,10 @@ Declared in [`../hooks/hooks.json`](../hooks/hooks.json):
 | `SessionStart` | `hooks/scripts/session-start.sh` | If an active workflow state file is found, writes its status summary to `conductor-last-status.txt` next to it. Prints nothing else. |
 | `PostToolUse` (matcher `Write\|Edit`) | `hooks/scripts/post-state-write.sh` | Validates state-file writes against the schema (warn-only), blocks gated phase transitions, and runs the opt-in audit emitter. |
 | `PreToolUse` and `PostToolUse` (`Write`, `Edit`, `MultiEdit`) | `hooks/scripts/code-gate-runs.sh` | Judges a code gate newly set to pass against the recorded runs of the project's declared checks. Blocks at the STANDARD, MAJOR and CRITICAL tiers in a project that declares `.conductor/checks.json`; otherwise only a message. See [`RECORDED-RUNS.md`](RECORDED-RUNS.md). |
+| `PreToolUse` (`Agent`, `Task`) and `PostToolUse` (`AskUserQuestion`) | `hooks/scripts/code-gate-runs.sh` | Design gate: judges the start of a builder agent, and keeps the operator's `Drop <finding>` answer. See [`DESIGN-GATE.md`](DESIGN-GATE.md). |
 | `PreToolUse` (matcher `Agent\|Task`) | `scripts/efficiency-guard.py` | Saves tokens, inside a conductor workflow only: runs agents in the foreground in a headless session. Never denies a call; not a security control; on an internal error the call goes through unchanged. See [`EFFICIENCY.md`](EFFICIENCY.md). |
+
+**When a hook's script is gone** (a plugin update removed the running version in the middle of a session): the hooks that only help do nothing, and a gate prints `NOT CHECKED` with its script's name. Restart Claude Code before you go on. **Known limit:** a gate whose script is gone is reported in the session, but the release gate does not know it.
 
 The `post-state-write.sh` hook checks a written state file's schema (with `jsonschema` if
 installed, else a `jq` required-field check) and only warns on problems; malformed
@@ -79,10 +82,141 @@ as well, so moving a tracked file onto an excluded name still blocks): it prints
 The write has already landed; the hook keeps its phase cache at the previous phase,
 so every later state write re-blocks until the gates pass. It checks gate values
 only, not who wrote them, and there is no `state_advance` code to go through.
-Limits: it does not run for state files written through `Bash`; deleting
-`.conductor-cache/conductor_last_phase` skips enforcement for one transition
-(reported as `COLD START`); without `jq`, gate enforcement is disabled with a
-warning.
+
+**One run per folder.** A project has one state file, `conductor-state.json` or
+`workflow-state.json`. When both name a run, nothing shows whose last phase and
+records count, so no gate passes, and every write of a state file is refused
+unless it leaves only one that names a run. It does not matter whether a run is
+finished. A file names a run when it has a value for one of `workflow_id`,
+`initiated_at`, `session_started_at`, `current_phase`, `tier`, `review_budget`; one
+that cannot be read counts too, and another tool's `workflow-state.json` without
+these is ignored. The way out: move the state file of the finished run out of the
+project and commit that. When both go on, finish one first and keep the other's
+file outside the project until then. Without Python the hook cannot tell: it says
+`NOT CHECKED` and goes on.
+
+Two commands still write with two runs: `record-run.py exec`, whose record no gate
+accepts, and `review-budget.py`, which works on the state file named in its call.
+
+**Whose phase is on record.** The hook keeps the last phase, its tier and its domain in
+`.conductor-cache/conductor_run_phase`, with the run they belong to: `initiated_at`
+(else `session_started_at`) and `workflow_id` of the state. Two runs in which all of
+these are the same count as one, so give every run its own `initiated_at`.
+
+One rule decides whether the record counts: **it has to be whole, name this run, and no
+save may have failed since.** With any doubt nothing of it is used. That is so in a new
+clone, after the file was deleted or damaged, when the record names another run or none,
+and after a failed save. The write is then judged from phase 1 on:
+
+- Every gate of the phases before has to be satisfied, and everything has to be committed.
+- The gates of STANDARD are asked at every tier, and a run outside the dev domain is
+  blocked, because nothing shows whether the tier or the domain was changed just now. A
+  run of tier MINOR or TRIVIAL, or of another domain, writes its state once in phase 1 and
+  then goes on in its phase.
+- A write that passes over phase 6 is asked for `post_deployment`, because nothing shows
+  whether the run was there. If it never was, write its state once in phase 5 and then go
+  on; the hook reports `OPTIONAL PHASE SKIPPED`.
+
+That lasts until one write has passed and is saved. A state without any of the three
+fields is judged so on every write; the block names `initiated_at` as the way out.
+
+A block names every missing gate at once. **At the STANDARD, MAJOR and CRITICAL
+tiers there is no way to pass one gate by hand**: deleting the record, which used to
+skip one check, no longer does. What stays is a lower tier for the whole run: an
+operator who decides that writes it without changing the phase, and the hook reports
+it as `RECLASSIFIED` (audit event `tier_reclassified`). It cannot see who decided.
+
+**Every write of the state ends in one of four ways:**
+
+| End | What you see |
+|---|---|
+| Saved | The phase is on record; no message about it. |
+| Not on record | The hook says so and puts the empty file `.conductor-phase-not-saved` beside the state file. |
+| Blocked | The message says why. The record stays as it was. |
+| Not checked | The hook says so: a state that nothing can read, or without a phase number. The record stays as it was. |
+
+**Phase numbers** go from 0 to 8 (8 is what follows phase 7), with sub-steps such as 3.5. Any other number is blocked at
+every tier, and so is one longer than 16 characters. The exceptions are `-0` and a number written as text with a sign or
+an exponent, such as `"-1"` or `"1e1"`: that write passes, and the hook says GATES NOT ENFORCED.
+
+**Which writes are checked:** those of `conductor-state.json` and `workflow-state.json`, also under another spelling on a
+disk that ignores case, through a symbolic link, and through a second name of the same file in the same folder. A file that
+only has a similar name is left alone. When the state file is a link to a file in another folder, a write made directly to
+that other file is not checked, and the hook says nothing.
+
+"Not on record" happens when the folder or the file cannot be written, the disk is full, a
+linked folder is away, or the state file changed to another phase, tier, domain or run while
+it was checked. An older, higher phase must not count after that, so while
+`.conductor-phase-not-saved` is there no record counts, nor does the design gate use it. The next
+successful save removes it. It is no uncommitted work for the hook, and it does not belong in
+a commit. Other changes of the file during the check, for example by the audit emitter or a
+formatter, do not matter.
+
+When `.conductor-phase-not-saved` cannot be put there, the hook deletes the record instead.
+When that is not possible either, the write is blocked, and the block says to delete the
+record as part of the repair: a record that is kept there counts again. Repair the folder
+first: until then no write of the state gets a run past a missing gate.
+
+**A state that `jq` cannot read.** The hook reads the state with `jq`. When `jq` refuses a
+file that names a run and other tools can read it, the write is blocked. Usual causes are half
+of a surrogate pair (a cut emoji, `"\ud83d"`) and a very deep nesting: write the state without
+it. A half-written or broken file, which nothing can read, is not blocked. The hook says that
+the gates were not checked, and the next readable write is judged from the phase on record.
+
+`SESSION_DIR` has no effect on the record: there is one per project.
+
+**What this does not stop:** a run in phase 6 whose record folder is deleted and whose
+state is then written once in phase 5 passes over `post_deployment`. And a run of a
+higher tier whose record is deleted, or replaced by another run's, and whose state is
+then written once in phase 1 as MINOR goes on without its phase gates. That
+is the same step as for a real MINOR run, and with no earlier tier on record it is
+not reported as `RECLASSIFIED`. You can notice it afterwards:
+
+- The hook prints `ADVISORY` with every unchecked gate when such a run changes phase.
+- When the state file is committed, `git log -p -G'"tier"' -- conductor-state.json`
+  shows each commit that changed the tier.
+
+In a project with `.conductor/checks.json` or `.conductor/design.json` the code gates
+and the design gate still hold: they keep the higher tier they saw, in
+`.conductor/runs/gate-status.json`, as long as that file is there.
+
+Update `conductor-dev` together with the kernel. An older copy of it runs the same hook
+without these rules and with a record of its own, `.conductor-cache/conductor_last_phase`.
+The kernel's hook does not judge by that file, so the older copy opens nothing in the
+kernel. What stays:
+
+- The older copy judges by its own rules and may print messages that do not fit, for
+  example a `COLD START`, or block a write that the kernel lets pass. For a write to
+  pass, both have to let it.
+- Without the kernel's hook, the older copy alone gives none of these guarantees.
+- Before the kernel's first save in a project, the older record is read for two things: a
+  phase 6 in it adds the gate `post_deployment`, and a whole record of Phase 3 or later is
+  the design gate's sign of a run that started before that gate (`docs/DESIGN-GATE.md`).
+
+Limits:
+
+- The hook does not run for state files written through `Bash`. A hard link to the state file from another folder is not
+  recognised.
+- A write whose hook input neither `jq` nor Python can read is blocked when that input names the state file itself. When
+  it names a link to the state file, the write passes and the hook says nothing.
+- Without `jq`, gate enforcement is disabled with a warning. Without Python, a state that `jq` cannot read is reported
+  and not blocked.
+- Claude Code stops the hook after 60 seconds. Then nothing is judged, saved or said. Audit events are sent after the
+  save, and a block waits at most 5 seconds for them, so a slow sink does not cause this; a very busy machine can. Write
+  the state again. With a slow sink the messages of a write that passed can get lost; its record or
+  `.conductor-phase-not-saved` is there all the same.
+- When something other than the hook puts an older record back (a backup, a volume mounted over `.conductor-cache`), it
+  counts if it names the run.
+- A `workflow_id` that is added or changed during a run makes it another run for the record. The next write is then judged
+  from phase 1: a run whose gates are in the state goes on, a MINOR or TRIVIAL one is blocked once and writes its state once
+  in phase 1. Set the field at the start.
+- Two copies of this version side by side with different gate tables: each judges the same write by its own table. Measured
+  with a gate that only the second copy has, and that is missing. Without an audit sink the second copy blocks. With one,
+  when the copies run one after the other, the second passes and **its extra gate is not asked**: the first copy's audit
+  result has changed the state file, so the second takes the phase as saved by an earlier write. Started together, it blocked
+  in 5 of 5 tries. The same can happen when `shasum` or `stat` fails. With equal tables nothing is lost.
+- The hook reads its input in one piece. 10 MB took well under a second with `cat`, and about 4 seconds when `cat` fails.
+- When `git` fails, the hook says `NOT CHECKED whether everything is committed` and goes on.
 
 ---
 

@@ -115,7 +115,7 @@ tier-appropriate patterns rather than executable code.
 
 ## Status
 
-**v0.2.17.** The agents/skills surface, the schemas and `lib/dispatcher-core.md` are
+**v0.3.0.** The agents/skills surface, the schemas and `lib/dispatcher-core.md` are
 the stable surface. The workflow and shared primitives are specified prose
 contracts with no executable implementation; the stream-mode scripts are
 experimental; the reserved names (`memory_recall_cross_domain`, `audit_verify`,

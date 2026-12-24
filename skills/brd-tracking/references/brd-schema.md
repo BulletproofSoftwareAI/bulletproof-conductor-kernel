@@ -30,6 +30,8 @@
 }
 ```
 
+Optional: `legal_refs`, a list of strings such as `["gdpr-2016-679:Art.17.1"]`. `record-run.py design --red` adds the references of each design rule that names the requirement (`docs/DESIGN-GATE.md`); nothing in the kernel checks them.
+
 ### Status Values
 
 | Status | Meaning | Who Sets It |

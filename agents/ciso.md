@@ -670,11 +670,11 @@ For architecture review and threat modeling, use the STRIDE methodology:
 
 #### Step 1: Create Data Flow Diagram (DFD)
 Identify:
-- **External entities** (users, third-party systems)
+- **External entities** (users, other systems)
 - **Processes** (application components)
 - **Data stores** (databases, caches, file systems)
 - **Data flows** (connections between elements)
-- **Trust boundaries** (where trust levels change)
+- **Trust boundaries**
 
 #### Step 2: Apply STRIDE to Each Element
 
@@ -689,14 +689,13 @@ For EACH element in the DFD, ask:
 
 #### Step 3: Document Threats
 
-For each identified threat:
+In a conductor workflow, return each threat and privacy point as one testable rule (`kind` security or privacy, `rule`: "<unsafe input> is refused with <result>"), without the template and register below. Otherwise, for each identified threat:
 
 ```markdown
 ### Threat: [Name]
 - **Category**: [STRIDE category]
-- **Element**: [DFD element affected]
-- **Description**: [What could happen]
-- **Attack Vector**: [How it could be exploited]
+- **Element**: [DFD element]
+- **Description**: [What could happen, and how]
 - **Impact**: [Critical/High/Medium/Low]
 - **Likelihood**: [High/Medium/Low]
 - **Risk Score**: [Impact × Likelihood]
@@ -706,7 +705,7 @@ For each identified threat:
 
 #### Step 4: Prioritize and Document
 
-Create a threat register sorted by risk score:
+Sort by risk score:
 
 ```markdown
 ## Threat Register
@@ -714,7 +713,6 @@ Create a threat register sorted by risk score:
 | ID | Threat | Category | Impact | Likelihood | Risk | Mitigation Status |
 |----|--------|----------|--------|------------|------|-------------------|
 | T-001 | [Name] | [STRIDE] | High | Medium | High | [ ] Not Started |
-| T-002 | [Name] | [STRIDE] | Medium | High | High | [ ] Not Started |
 ```
 
 ---

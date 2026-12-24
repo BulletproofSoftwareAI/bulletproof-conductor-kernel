@@ -84,6 +84,8 @@ jobs:
         env:
           CONDUCTOR_KERNEL_ROOT: ${{ github.workspace }}
         run: scripts/check-gate-contract.sh
+      - name: The same rule beside an older copy of the hook (the job kernel-tests has the other part)
+        run: python3 tests/test-one-run.py beside
 
   kernel-tests:
     name: Kernel unit tests (version sync, agy-print, audit emitter, skill-promote)
@@ -199,8 +201,17 @@ jobs:
       - name: A code gate is satisfied only by a recorded run of the declared checks (W4-9)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-record-run.py
+      - name: One run per folder, and the phase on record counts only for its run (the job gate-contract has the other part)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-one-run.py alone
+      - name: Design gate (failing tests before Phase 3 code, passing after it, accepted plans, closed findings)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-design-gate.py
       - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-orchestration-rules.py
       - name: Foreground dispatch when headless, no polling, and a context window for every agent (MC-1, MC-2)
         run: python3 tests/test-efficiency-guard.py
+      - name: A hook whose script is gone blocks nothing, and a gate says it was not checked
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-hook-missing-script.py

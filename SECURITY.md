@@ -71,10 +71,11 @@ Do **not** open a public GitHub issue or pull request for a vulnerability. Use t
 
 | Version    | Support status                | Until           |
 |------------|-------------------------------|-----------------|
-| 0.2.x      | Active (current: 0.2.17)      | 0.3.0 release   |
+| 0.3.x      | Active (current: 0.3.0)       | 0.4.0 release   |
+| 0.2.x      | Security fixes only           | conductor-dev accepts 0.3.0 |
 | < 0.2.0    | Not supported                 | n/a             |
 
-This table is updated on every release. The current 0.2.x line receives security fixes as patch releases. Earlier versions are unsupported.
+This table is updated on every release. The current 0.3.x line receives security fixes as patch releases. The 0.2.x line keeps getting security fixes until a conductor-dev release that accepts 0.3.0 is out. Earlier versions are unsupported.
 
 ---
 
@@ -103,7 +104,7 @@ For consumers planning to deploy `conductor-kernel` in regulated, multi-tenant, 
 4. **Stream authentication.** Use `hmac` or `shared_secret` for every `subscriptions[].authentication.kind`; they are the only kinds that verify. `kind: "none"` is permitted only with explicit `audit_warning_acknowledged: true` and is contraindicated outside dev / lab environments (RC-4 / F-10).
 5. **Network audit sinks.** The destination is set in the operator-owned config file, not the state file (§17.1). If you enable `audit_sink` with a network transport, prefer `syslog-tls` or `https` with `auth.hmac_secret_env` set; `syslog-udp` and `syslog-tcp` send audit content in cleartext.
 6. **Gemini egress.** Do not dispatch `gemini-validator`, `research` or `pentest-coordinator` on regulated content without an executed data-processing agreement covering Google's Gemini service. If regulated data must be validated, use `conductor-kernel:critic` (no external model call) or a local validator of your own.
-7. **Gate hook limits.** The phase-gate hook runs only on Claude Code `Write`/`Edit` tool calls: a state file written through `Bash` or by another process is never gated, and deleting `<state-dir>/.conductor-cache/conductor_last_phase` skips enforcement for exactly one transition (reported as `COLD START`). Where that matters, protect state files outside Claude Code (file permissions, immutability flags, or an append-only store).
+7. **Gate hook limits.** The phase-gate hook runs only on Claude Code `Write`/`Edit` tool calls: a state file written through `Bash` or by another process is never gated. Deleting `<state-dir>/.conductor-cache/conductor_run_phase` skips no gate by itself, but the next writes can then declare a lower tier or an earlier phase (`docs/ADMINISTRATOR.md`, "What this does not stop"). Where that matters, protect state files outside Claude Code (file permissions, immutability flags, or an append-only store). The hook has to be able to replace its phase record: while it cannot, every write is judged from phase 1.
 8. **OSS-readiness gate.** Before any public release tag, run the standard pre-release checks: gitleaks secret scan, SBOM regeneration, license audit, and signed-release verification.
 
 ---

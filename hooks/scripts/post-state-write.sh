@@ -18,24 +18,43 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The folder of $1 without a process: on a busy machine `dirname` can fail, and the hook would stop without judging.
+_dir_of() { case "$1" in */*) _DIR="${1%/*}"; [ -n "$_DIR" ] || _DIR="/" ;; *) _DIR="." ;; esac; }
+_dir_of "${BASH_SOURCE[0]}"
+SCRIPT_DIR="$(cd "$_DIR" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SCHEMA_FILE="$PLUGIN_ROOT/schemas/workflow-state.schema.json"
 
 # ---------------------------------------------------------------------------
 # Deferred systemMessage buffer.
 # A PostToolUse hook may emit at most ONE JSON object on stdout. Schema warnings,
-# cold-start notices and gate advisories are accumulated here and flushed once at
+# notices and gate advisories are accumulated here and flushed once at
 # exit. A block decision short-circuits and prints only the block object.
 # ---------------------------------------------------------------------------
-_MSGS=""
+_MSGS="" _EVENTS=()
 _note() { _MSGS="${_MSGS}${_MSGS:+ }$1"; }
 # _block <json>: deliver a block decision and stop. The JSON (built by jq) goes to
 # stdout, its reason to stderr, exit 2 -- see "Exit codes" above.
+# BLOCK_HINT, when set, is added to the reason.
+BLOCK_HINT=""
 _block() {
-    printf '%s\n' "$1"
-    printf '%s\n' "$1" | jq -r '.reason // "Phase transition blocked."' >&2 2>/dev/null \
-        || printf 'Phase transition blocked.\n' >&2
+    local out why
+    out="$(printf '%s' "$1" | jq -ce --arg h "$BLOCK_HINT" '.reason += $h' 2>/dev/null)" \
+        && why="$(printf '%s' "$out" | jq -re '.reason' 2>/dev/null)" || {
+        # jq fails: the block stands all the same
+        why="Phase transition blocked: jq failed while the reason was put together. Write the state again to see it."
+        out="{\"decision\":\"block\",\"reason\":\"$why\"}"
+    }
+    printf '%s\n' "$out"
+    printf '%s\n' "$why" >&2
+    # A refusal must not wait for a sink that hangs: a hook that is stopped for taking too long refuses nothing. After
+    # five seconds at most the event goes on by itself.
+    if [ "${#_EVENTS[@]}" -gt 0 ]; then
+        local sender end=$((SECONDS + 5))
+        _send_events </dev/null >/dev/null 2>&1 &
+        sender=$!
+        while [ "$SECONDS" -lt "$end" ] && kill -0 "$sender" 2>/dev/null; do sleep 0.1 || true; done
+    fi
     exit 2
 }
 _flush_notes() {
@@ -45,41 +64,107 @@ _flush_notes() {
     _MSGS=""
 }
 
-# Read tool input from stdin
-INPUT="$(cat)"
+# Audit events of the gate check. They are sent after the phase is saved: a sink may answer later than this hook may
+# run, and the emitter writes its result into the state file.
+_send_events() {
+    local i emitter="$SCRIPT_DIR/lib/audit_emitter.py" err
+    [ "${#_EVENTS[@]}" -gt 0 ] && [ -f "$emitter" ] && command -v python3 &>/dev/null || return 0
+    for (( i=0; i<${#_EVENTS[@]}; i+=3 )); do
+        err="$(python3 "$emitter" "${_EVENTS[i]}" --event "${_EVENTS[i+1]}" --payload "${_EVENTS[i+2]}" 2>&1 >/dev/null)" || true
+        _surface_audit_alerts "$err"
+    done
+    _EVENTS=()
+}
 
-# Extract file_path from the tool input JSON
-FILE_PATH=""
+# Read tool input from stdin. The builtin is slow with megabytes, but no process that can fail: it reads what cat left.
+INPUT="$(cat 2>/dev/null)" && [ -n "$INPUT" ] || { IFS= read -r -d '' _REST || true; INPUT="$INPUT$_REST"; }
+
+# Extract file_path from the tool input JSON. jq refuses half a surrogate pair, which the written text may hold: then Python.
+FILE_PATH="" _READ=""
 if command -v jq &>/dev/null; then
-    FILE_PATH="$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.filePath // empty' 2>/dev/null)" || true
-else
-    FILE_PATH="$(echo "$INPUT" | python3 -c "
+    FILE_PATH="$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.filePath // empty' 2>/dev/null)" && _READ=1
+fi
+if [ -z "$_READ" ]; then
+    FILE_PATH="$(printf '%s' "$INPUT" | python3 -c "
 import json, sys
-try:
-    data = json.load(sys.stdin)
-    ti = data.get('tool_input', {})
-    print(ti.get('file_path', ti.get('filePath', '')))
-except Exception:
-    pass
-" 2>/dev/null)" || true
+ti = json.loads(sys.stdin.buffer.read()).get('tool_input', {})
+print(ti.get('file_path', ti.get('filePath', '')))
+" 2>/dev/null)" && _READ=1
+fi
+if [ -z "$_READ" ]; then
+    shopt -s nocasematch
+    case "$INPUT" in
+        *conductor-state.json*|*workflow-state.json*)
+            _WHY="The phase gates were NOT checked: the input of this hook names a state file, but neither jq nor python3 could read it."
+            if command -v jq &>/dev/null; then
+                printf '{"decision":"block","reason":"%s"}\n' "$_WHY Write the state again."
+                printf '%s\n' "$_WHY Write the state again." >&2
+                exit 2
+            fi
+            printf '{"systemMessage":"%s"}\n' "$_WHY Install jq (REQ-E-06)."
+            exit 0 ;;
+    esac
+    shopt -u nocasematch
 fi
 
-# Only validate the workflow state files. Exact basename match on the two names
-# the schemas define — nothing else, and no suffix/prefix matching.
-case "$(basename "${FILE_PATH:-}")" in
-    conductor-state.json|workflow-state.json) ;;
-    *) exit 0 ;;
-esac
+# Only the two names that the schemas define, whatever way leads there: on a disk that ignores case another spelling is the
+# same file, and a link may lead to one. Asked is whether it IS that file, so a file that only looks like it is left alone.
+_find_state_file() {
+    local at="$1" to name i
+    for (( i=0; i<40; i++ )); do
+        case "${at##*/}" in conductor-state.json|workflow-state.json) FILE_PATH="$at"; return 0 ;; esac
+        _dir_of "$at"
+        for name in conductor-state.json workflow-state.json; do
+            if [ "$_DIR/$name" -ef "$at" ]; then FILE_PATH="$_DIR/$name"; return 0; fi
+        done
+        [ -L "$at" ] || return 1
+        to="$(readlink "$at" 2>/dev/null)" && [ -n "$to" ] || {
+            _note "The phase gates were NOT checked: $at is a link, and where it leads could not be read. If it is a state file, write it again."
+            return 1
+        }
+        case "$to" in /*) at="$to" ;; *) at="$_DIR/$to" ;; esac
+    done
+    return 1
+}
+_find_state_file "$FILE_PATH" || { _flush_notes; exit 0; }
 
 # File must exist to validate
 if [ ! -f "$FILE_PATH" ]; then
     exit 0
 fi
 
-# Validate JSON syntax first
+# Two state files that both name a run: nothing passes in this folder (lib/state_runs.py says why and what to do).
+# Python starts only when both files are there. A check that cannot run is reported, like every other one here.
+_one_run() {
+    local dir a b said rc=0
+    _dir_of "$1"; dir="$_DIR"; a="$dir/conductor-state.json"; b="$dir/workflow-state.json"
+    { [ -e "$a" ] || [ -L "$a" ]; } && { [ -e "$b" ] || [ -L "$b" ]; } || return 0
+    said="$(python3 -I "$SCRIPT_DIR/lib/state_runs.py" "$dir" 2>/dev/null)" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    [ "$rc" -eq 3 ] && _block "$(jq -cn --arg r "$said" '{decision:"block", reason:("Blocked: " + $r + ".")}')"
+    _note "NOT CHECKED whether two state files name a run in $dir (lib/state_runs.py, exit $rc): with two, the phase on record may be the other run's."
+}
+
+# Validate JSON syntax first, but ask about two runs before: a file that cannot be read may name one
 if command -v jq &>/dev/null; then
-    if ! jq empty "$FILE_PATH" 2>/dev/null; then
-        _note "WARNING: conductor-state.json has invalid JSON syntax. Fix before proceeding."
+    _one_run "$FILE_PATH"
+    if ! _JQ_SAID="$(jq empty "$FILE_PATH" 2>&1)"; then
+        # Other tools may read what jq refuses (half a surrogate pair, a deep nesting): such a state goes on being used, so
+        # it must not pass unchecked. What nothing can read (half-written, broken) opens no phase and is only reported.
+        _JQ_SAID="$(printf '%s' "${_JQ_SAID:-it failed}" | LC_ALL=C tr -cd '\040-\176' | cut -c1-200)" || _JQ_SAID="it failed"
+        if python3 -I -c '
+import json, sys
+sys.path.insert(0, sys.argv[2])
+from state_runs import RUN_KEYS
+try:
+    state = json.loads(open(sys.argv[1], "rb").read(), parse_int=str)
+except RecursionError:
+    sys.exit(0)
+sys.exit(0 if isinstance(state, dict) and any(state.get(k) not in (None, "") for k in RUN_KEYS) else 1)
+' "$FILE_PATH" "$SCRIPT_DIR/lib" 2>/dev/null; then
+            _block "$(jq -cn --arg f "$FILE_PATH" --arg e "$_JQ_SAID" '{decision:"block", reason:"The phase gates cannot be checked: jq cannot read \($f) (\($e)), but other tools can. Usual causes: half of a surrogate pair, such as a cut emoji (\\ud83d without its second half), or a very deep nesting. Write the state without it. If jq names no place in the file, write the state again."}')"
+        fi
+        _note "WARNING: ${FILE_PATH##*/} cannot be read as JSON (jq: $_JQ_SAID). The phase gates were NOT checked for this write, and its phase is not on record. Repair the file."
         _flush_notes
         exit 0
     fi
@@ -87,9 +172,9 @@ fi
 
 # Validate against schema using python3 + jsonschema (if available)
 if python3 -c "import jsonschema" 2>/dev/null && [ -f "$SCHEMA_FILE" ]; then
-    # Paths go in through argv to a quoted heredoc, never into the Python source:
-    # a quote in a directory name must not be able to run code in this hook.
-    VALIDATION_RESULT="$(python3 - "$FILE_PATH" "$SCHEMA_FILE" 2>/dev/null <<'PY'
+    # Paths go in through argv, never into the Python source: a quote in a
+    # directory name must not be able to run code in this hook.
+    VALIDATION_RESULT="$(python3 -c '
 import json, sys
 try:
     from jsonschema import validate, ValidationError
@@ -98,13 +183,12 @@ try:
     with open(sys.argv[2]) as f:
         schema = json.load(f)
     validate(instance=instance, schema=schema)
-    print('valid')
+    print("valid")
 except ValidationError as e:
-    print(f'invalid: {e.message}')
+    print(f"invalid: {e.message}")
 except Exception as e:
-    print(f'error: {e}')
-PY
-)" || true
+    print(f"error: {e}")
+' "$FILE_PATH" "$SCHEMA_FILE" 2>/dev/null)" || true
 
     case "$VALIDATION_RESULT" in
         valid)
@@ -114,8 +198,9 @@ PY
             REASON="${VALIDATION_RESULT#invalid: }"
             _note "WARNING: conductor-state.json schema validation failed: ${REASON}"
             ;;
-        error:*)
+        *)
             # Schema validation not critical — don't block
+            _note "NOT CHECKED against the schema: ${VALIDATION_RESULT:-python3 failed}."
             ;;
     esac
 elif command -v jq &>/dev/null && [ -f "$SCHEMA_FILE" ]; then
@@ -131,7 +216,7 @@ elif command -v jq &>/dev/null && [ -f "$SCHEMA_FILE" ]; then
             (if .completed_tasks then empty else "completed_tasks" end),
             (if .verification_status then empty else "verification_status" end)
         ] | join(", ")
-    ' "$FILE_PATH" 2>/dev/null)" || true
+    ' "$FILE_PATH" 2>/dev/null)" || _note "NOT CHECKED whether required fields are missing: jq failed."
 
     if [ -n "$MISSING" ]; then
         _note "WARNING: conductor-state.json missing required fields: ${MISSING}"
@@ -172,17 +257,17 @@ PHASE_GATES="
 # transition out of the optional phase itself (6 -> 7, 6.5 -> 7) is enforced as before.
 OPTIONAL_PHASES=" 6 "
 
-# Marker kept beside the phase cache: this hook observed a write at phase $1.
-_phase_marker() { printf '%s/phase_entered_%s' "$CACHE_DIR" "$1"; }
+# A list of gates is never read through a here-string or a subshell: when either fails, as with a full disk, the list is
+# empty and reads as "no gate required". The functions below set variables, and lists are split by the shell itself.
 
 # Record that phase $1 was observed. Sticky: never removed by this hook, so a later
 # rollback (6 -> 5) cannot hide that the phase ran. Never writes through a symlink.
 # Fail-open: never blocks a state write.
 _mark_phase_entered() {
     local m
-    m="$(_phase_marker "$1")"
+    m="$CACHE_DIR/phase_entered_$1"  # kept beside the phase cache
     [ -e "$m" ] || [ -L "$m" ] && return 0
-    : > "$m" 2>/dev/null || true
+    : 2>/dev/null > "$m" || true
     chmod 600 "$m" 2>/dev/null || true
     return 0
 }
@@ -199,53 +284,48 @@ _mark_phase_entered() {
 #      that was started is judged, so a failed or skipped one still blocks.
 # A state record can only ADD enforcement here, never remove it: absent records prove
 # nothing (state history and handoffs are optional, and many runs keep neither).
+# With no phase on record for this run (a new clone, a deleted cache, another run's folder) the marker may be
+# elsewhere or gone, so its absence shows nothing either: the phase counts as entered.
 _phase_entered() {
-    local n="$1" state_file="$2" row g m
-    local -a ROW
-    m="$(_phase_marker "$n")"
+    local n="$1" state_file="$2" g m said
+    [ -z "${ASK_OPTIONAL:-}" ] || return 0
+    m="$CACHE_DIR/phase_entered_$n"
     { [ -e "$m" ] || [ -L "$m" ]; } && return 0
-    jq -e --arg n "$n" '
+    said="$(jq --arg n "$n" '
         (.["verification_status_phase_" + $n]? != null)
         or (.["phase_" + $n + "_completed_at"]? != null)
         or ([(.phases_completed?, .completed_phases?) | arrays | .[]
              | select((type == "number" and . == ($n | tonumber))
                       or (type == "string" and test("^\\s*0*" + $n + "(\\.0*)?\\s*$")))]
-            | length > 0)' "$state_file" >/dev/null 2>&1 && return 0
-    row="$(_gates_for_range "$n" "$n")"
-    IFS=',' read -ra ROW <<< "$row"
-    for g in "${ROW[@]}"; do
-        g="$(echo "$g" | tr -d ' ')"
-        [ -z "$g" ] && continue
+            | length > 0)' "$state_file" 2>/dev/null)" || return 0
+    [ "$said" = "false" ] || return 0  # when jq fails, nothing shows that the phase was not entered
+    _gates_for_range "$n" "$n"
+    for g in ${RANGE_GATES//,/ }; do
         [ "$(_gate_status "$state_file" "$g")" != "null" ] && return 0
     done
     return 1
 }
 
 # $1 comma list of gates, $2 prev phase, $3 curr phase, $4 state file.
-# Prints "<kept>|<skipped>": the list without the exit gates of each optional phase the
+# Sets KEPT_GATES, the list without the exit gates of each optional phase the
 # jump passes OVER (strictly between intpart($2) and intpart($3)) that was never
-# entered, then "<phase>:<gate>,..." naming what was dropped (empty when nothing was).
+# entered, and SKIPPED_OPTIONAL, "<phase>:<gate>,..." naming what was dropped (empty when nothing was).
 _drop_unentered_optional() {
-    local gates="$1" from to n row g keep="" skipped=""
-    from="$(_phase_int "$2")"; to="$(_phase_int "$3")"
+    local from="${2%%.*}" to="${3%%.*}" n g
+    KEPT_GATES="" SKIPPED_OPTIONAL=""
     local drop=","
     for n in $OPTIONAL_PHASES; do
         [ "$from" -lt "$n" ] && [ "$to" -gt "$n" ] || continue
         _phase_entered "$n" "$4" && continue
-        row="$(_gates_for_range "$n" "$n")"
-        [ -z "$row" ] && continue
-        drop="${drop}${row},"
-        skipped="${skipped}${skipped:+,}${n}:${row}"
+        _gates_for_range "$n" "$n"
+        [ -z "$RANGE_GATES" ] && continue
+        drop="${drop}${RANGE_GATES},"
+        SKIPPED_OPTIONAL="${SKIPPED_OPTIONAL}${SKIPPED_OPTIONAL:+,}${n}:${RANGE_GATES}"
     done
-    local -a ALL
-    IFS=',' read -ra ALL <<< "$gates"
-    for g in "${ALL[@]}"; do
-        g="$(echo "$g" | tr -d ' ')"
-        [ -z "$g" ] && continue
+    for g in ${1//,/ }; do
         case "$drop" in *",${g},"*) continue ;; esac
-        keep="${keep}${keep:+,}${g}"
+        KEPT_GATES="${KEPT_GATES}${KEPT_GATES:+,}${g}"
     done
-    printf '%s|%s' "$keep" "$skipped"
 }
 
 # Domains that are explicitly known NOT to be dev. Anything else — including an
@@ -262,6 +342,16 @@ KNOWN_NON_DEV_DOMAINS=" soc clue clue-soc "
 # fire on every write of every workflow immediately.
 DEV_WORKFLOW_INITIATORS=" conductor-dev:conduct bulletproof-conductor-dev:conduct "
 
+# False for a number that no phase has: past 8 (what follows phase 7), or longer than 16 characters. Asked before anything
+# is computed with it: bash would wrap it around to another phase, or count up to it until the hook is stopped.
+_phase_in_range() {
+    case "$1" in ""|*[!0-9.[:space:]]*) return 0 ;; esac  # no number: _norm_phase has the say
+    [ "${#1}" -le 16 ] || return 1
+    local p="${1//[[:space:]]/}"
+    p="${p%%.*}"
+    [ "$((10#0$p))" -le 8 ]
+}
+
 # Normalise a phase token: trim whitespace, accept only integers or decimals,
 # then CANONICALISE so that every spelling of one phase produces one token.
 # Anything else (empty, "phase_4_verification", "3;rm -rf") normalises to "".
@@ -272,7 +362,8 @@ DEV_WORKFLOW_INITIATORS=" conductor-dev:conduct bulletproof-conductor-dev:conduc
 #   3.0 -> 3 | 03 -> 3 | 2.50 -> 2.5 | 0.5 -> 0.5 | 3.00 -> 3
 _norm_phase() {
     local p="${1:-}"
-    p="$(printf '%s' "$p" | tr -d '[:space:]')"
+    _phase_in_range "$p" || return 0
+    p="${p//[[:space:]]/}"
     [[ "$p" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
     local int="${p%%.*}" frac=""
     [[ "$p" == *.* ]] && frac="${p#*.}"
@@ -285,9 +376,6 @@ _norm_phase() {
     fi
     return 0
 }
-
-# Integer part of a canonical phase token.
-_phase_int() { printf '%s' "${1%%.*}"; }
 
 # True when $1 > $2. Both arguments must already be canonical (_norm_phase).
 # Pure bash: compare integer parts, then zero-padded fractional parts.
@@ -307,16 +395,16 @@ _phase_gt() {
     [ "$((10#0$af))" -gt "$((10#0$bf))" ]
 }
 
-# Gates required to leave every integer phase in [$1 .. $2], comma-joined.
+# Sets RANGE_GATES: the gates required to leave every integer phase in [$1 .. $2], comma-joined.
 _gates_for_range() {
-    local from="$1" to="$2" p row acc=""
-    for (( p=from; p<=to; p++ )); do
-        row="$(printf '%s\n' "$PHASE_GATES" | grep "^${p}:" | cut -d: -f2)" || row=""
-        [ -n "$row" ] && acc="${acc}${acc:+,}${row}"
+    local row
+    RANGE_GATES=""
+    for row in $PHASE_GATES; do
+        [ "${row%%:*}" -lt "$1" ] || [ "${row%%:*}" -gt "$2" ] || RANGE_GATES="${RANGE_GATES}${RANGE_GATES:+,}${row#*:}"
     done
-    printf '%s' "$acc"
 }
 
+# Returns 1 when jq fails, which is no state without a phase ("none"), and 2 for a number that no phase has.
 # N3 shape coverage. Resolves:
 #   {"current_phase": {"number": 3}}  -> 3      (canonical object form)
 #   {"current_phase": 4}              -> 4      (bare integer, kernel oneOf[2])
@@ -333,7 +421,9 @@ _gates_for_range() {
 # schema does not define.
 _read_phase() {
     local raw
-    raw="$(jq -r '(.current_phase?.number? // (.current_phase? | numbers) // empty)' "$1" 2>/dev/null)" || raw=""
+    raw="$(jq -rn '[inputs] | if . == [] then "none" else .[] | (.current_phase?.number? // (.current_phase? | numbers) // "none")
+                   | if type == "number" and (. < 0 or . >= 9) then "99" else . end end' "$1" 2>/dev/null)" && [ -n "$raw" ] || return 1
+    _phase_in_range "$raw" || return 2
     _norm_phase "$raw"
 }
 
@@ -348,13 +438,8 @@ _read_tier() {
     esac
 }
 
-# blocking | advisory
-_tier_mode() {
-    case "$1" in
-        STANDARD|MAJOR|CRITICAL) printf 'blocking' ;;
-        *)                       printf 'advisory' ;;
-    esac
-}
+# True for the two tiers whose gates only warn. Any other word, and none, is blocking.
+_is_advisory() { case "$1" in MINOR|TRIVIAL) return 0 ;; esac; return 1; }
 
 # Read a gate's status, failing closed on non-string values.
 # An object/array/boolean/number under a gate path can never satisfy a gate: it is
@@ -372,7 +457,7 @@ _gate_status() {
            | if   \$v == null        then \"null\"
              elif (\$v|type) == \"string\" then \$v
              else \"<non-string:\" + (\$v|type) + \">\" end" \
-        "$state_file" 2>/dev/null || printf 'null'
+        "$state_file" 2>/dev/null || printf '<unreadable: jq failed>'
 }
 
 # CISO C2 — fail-closed domain guard.
@@ -397,9 +482,10 @@ _effective_domain() {
 # dev roots, which writes verification_status.workflow_initiator at state init.
 # Returns the trimmed, lower-cased initiator, or the empty string when the field
 # is absent, empty, null or not a string — all of which mean "nothing to compare".
+# Returns 1 when it could not be read.
 _workflow_initiator() {
     local v
-    v="$(jq -r '(.verification_status.workflow_initiator? // "") | if type == "string" then . else "" end' "$1" 2>/dev/null)" || v=""
+    v="$(jq -r '(.verification_status.workflow_initiator? // "") | if type == "string" then . else "" end' "$1" 2>/dev/null)" || return 1
     printf '%s' "$v" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'
 }
 
@@ -409,7 +495,7 @@ _gate_applicable() {
         hardening|adversarial_review) ;;
         *) return 0 ;;
     esac
-    [ "$(_effective_domain "$state_file")" = "dev" ]   # non-dev -> shed
+    [ "$DOMAIN" = "dev" ]   # non-dev -> shed
 }
 
 # $1 = observed status, $2 = gate id, $3 = blocking|advisory
@@ -488,14 +574,23 @@ _valid_write_id() {
     [ "${#1}" -ge 16 ]
 }
 
+# Which run a state file names, as one word for the phase record: `initiated_at`, else `session_started_at` (the schema's
+# other name for it), and `workflow_id`. Empty when it has none of them as text. scripts/record-run.py (_run_token) builds the same.
+_run_token() {
+    jq -r 'def text: strings | select(test("\\S"));
+           [([.initiated_at, .session_started_at | text] | .[:1][]), (.workflow_id | text)]
+           | if . == [] then empty else . end | join("\n") | @base64' "$1" 2>/dev/null || true
+}
+
 # H3: write the cache atomically — mktemp in the cache dir, then mv -f into place,
 # so a concurrent reader sees either the whole old line or the whole new one and
 # never a half-written token. The symlink check is repeated immediately before the
 # replace: mv -f REPLACES a symlink rather than writing through it, but a symlink
 # planted after the earlier read would otherwise survive as the cache path.
 #
-# A2/NC-5: the line carries FIVE fields, not three —
-#   <phase> <tier> <domain> <prev_phase> <write_id>
+# A2/NC-5: the line carries SIX fields, not three —
+#   <phase> <tier> <domain> <prev_phase> <write_id> <run>
+# Field 6 is the run that the line belongs to (_run_token); a state without an id leaves it out, as older copies do.
 # Fields 4 and 5 are what make concurrent evaluation order-independent. Field 4 is
 # the phase this write transitioned FROM (normalised exactly as field 1, literal
 # "-" when there was none); field 5 identifies the write that advanced the cache.
@@ -504,34 +599,99 @@ _valid_write_id() {
 # "no transition". Three fields could not express this: field 1 is the phase the
 # cache moved TO, and there was nowhere to record the phase it moved FROM.
 #
-# $1 phase, $2 tier, $3 effective domain, $4 prev phase, $5 write id.
-# Fail-open: never blocks a state write.
+# $1 phase, $2 tier, $3 effective domain, $4 prev phase, $5 write id, $6 run.
+# Returns 1 when the line is not in place. The record itself is not read back: a peer copy may have replaced it by now.
 _write_cache() {
-    local tmp
-    tmp="$(mktemp "${CACHE_DIR}/.phase.XXXXXX" 2>/dev/null)" || return 0
-    if ! printf '%s %s %s %s %s\n' "$1" "$2" "$3" "${4:--}" "${5:--}" > "$tmp" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null || true
-        return 0
+    local tmp line
+    line="$(printf '%s %s %s %s %s%s' "$1" "$2" "$3" "${4:--}" "${5:--}" "${6:+ $6}")"
+    [ ! -d "$PHASE_CACHE_FILE" ] || return 1  # mv would put the line into the folder
+    tmp="$(mktemp "${CACHE_DIR}/.phase.XXXXXX" 2>/dev/null)" || return 1
+    if printf '%s\n' "$line" 2>/dev/null > "$tmp" && [ "$(cat "$tmp" 2>/dev/null)" = "$line" ]; then
+        chmod 600 "$tmp" 2>/dev/null || true
+        if { [ ! -L "$PHASE_CACHE_FILE" ] || rm -f "$PHASE_CACHE_FILE" 2>/dev/null; } \
+           && mv -f "$tmp" "$PHASE_CACHE_FILE" 2>/dev/null; then
+            return 0
+        fi
     fi
-    chmod 600 "$tmp" 2>/dev/null || true
-    if [ -L "$PHASE_CACHE_FILE" ]; then
-        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 0; }
-    fi
-    mv -f "$tmp" "$PHASE_CACHE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
-    return 0
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
 }
 
-# Emit one out-of-band audit event through the existing audit_emitter wiring.
+# What the record is about: phase, tier, domain and run of the state file as it is now, as one line.
+_state_facts() {
+    local phase
+    phase="$(_read_phase "$1")" || return 1
+    printf '%s %s %s %s' "$phase" "$(_read_tier "$1")" "$(_effective_domain "$1")" "$(_run_token "$1")"
+}
+
+# The one end of a write that passed. $1 is what was judged (as _state_facts prints it), the rest as for _write_cache.
+# It ends in exactly one of:
+#   saved     the record holds the judged phase, and the state still says the same. Compared are the four facts, not the
+#             file: the audit emitter and formatters rewrite it without changing them.
+#   marked    the hook says that the phase is not on record, and NOT_SAVED_FILE keeps an older record from counting until
+#             a save succeeds. Where that file cannot be put, the older record is deleted, or there is no folder for one.
+#   blocked   neither is possible.
+# When another write came in between whose own hook has already saved it, the record is right and nothing is left to do.
+_save_phase() {
+    local judged="$1" now _p _t _d _x _y _r why
+    shift
+    why="could not be saved in $PHASE_CACHE_FILE (folder or file not writable, or disk full)"
+    if [ "$(_state_facts "$STATE_FILE")" = "$judged" ]; then
+        if _write_cache "$@"; then
+            # Asked again: a write that landed since then may have been saved before this one took its place.
+            now="$(_state_facts "$STATE_FILE")" || now=""
+            if [ "$now" = "$judged" ]; then
+                rm -f "$NOT_SAVED_FILE" 2>/dev/null || true
+                if [ -d "$NOT_SAVED_FILE" ]; then
+                    _note "The phase is saved, but $NOT_SAVED_FILE is a folder, so every write is judged from phase 1 on: delete the folder."
+                elif [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ]; then
+                    _note "The phase is saved, but $NOT_SAVED_FILE cannot be deleted, so every write is judged from phase 1 on: delete it."
+                fi
+                return 0
+            fi
+            why="is not on record: the state file changed, or could not be read again, while its phase was saved"
+        else
+            rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
+        fi
+    else
+        why="is not on record: the state file changed, or could not be read again, while it was checked"
+    fi
+    case "$why" in "is not on record"*)
+        now="$(_state_facts "$STATE_FILE")" || now=""
+        if [ -n "$now" ] && [ ! -e "$NOT_SAVED_FILE" ] && [ ! -L "$NOT_SAVED_FILE" ] \
+           && read -r _p _t _d _x _y _r 2>/dev/null < "$PHASE_CACHE_FILE" && [ "$_p $_t $_d $_r" = "$now" ]; then
+            return 0
+        fi ;;
+    esac
+    { [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ] || : > "$NOT_SAVED_FILE"; } 2>/dev/null || true
+    if [ ! -e "$NOT_SAVED_FILE" ] && [ ! -L "$NOT_SAVED_FILE" ] && { [ -e "$CACHE_DIR" ] || [ -L "$CACHE_DIR" ]; }; then
+        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
+        if [ ! -d "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -e "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
+            BLOCK_HINT=""
+            _block "$(jq -cn --arg f "$PHASE_CACHE_FILE" --arg m "$NOT_SAVED_FILE" '{decision:"block", reason:"The phase of this write could not be saved, and the older one on record could not be marked as outdated: \($m) cannot be created. Repair the folders and delete \($f) before the next write of the state."}')"
+        fi
+    fi
+    _note "The phase of this write $why. Until a save succeeds every write is judged from phase 1 on, with the gates of STANDARD at least and that of phase 6."
+}
+
+# Note one out-of-band audit event for the existing audit_emitter wiring; _send_events sends it.
 # Fail-open: the emitter is opt-in and never blocks a state write. Its output is
 # discarded except ALERT lines (see _surface_audit_alerts).
 # $1 state file, $2 event type, $3 compact JSON payload.
 _emit_adhoc_audit() {
-    local state_file="$1" event="$2" payload="${3:-{\}}" emitter="$SCRIPT_DIR/lib/audit_emitter.py"
-    [ -f "$emitter" ] || return 0
-    command -v python3 &>/dev/null || return 0
-    local err
-    err="$(python3 "$emitter" "$state_file" --event "$event" --payload "$payload" 2>&1 >/dev/null)" || true
-    _surface_audit_alerts "$err"
+    _EVENTS+=("$1" "$2" "${3:-{\}}")
+}
+
+# True when git says so, or when a .git is in a folder above: a git that fails must not read as "no repository".
+_in_repository() {
+    [ ! -e "$1/.git" ] && ! git -C "$1" rev-parse --git-dir &>/dev/null || return 0
+    local dir
+    dir="$(cd "$1" 2>/dev/null && pwd -P)" && [ -n "$dir" ] || return 0
+    while [ -n "$dir" ]; do
+        [ ! -e "$dir/.git" ] || return 0
+        dir="${dir%/*}"
+    done
+    return 1
 }
 
 # _ratchet_dirty <state-dir>: exit 0 when the state directory holds a change that
@@ -541,6 +701,7 @@ _emit_adhoc_audit() {
 #   conductor-state.json, workflow-state.json  the state files the hook enforces
 #   .conductor/change-log.jsonl                conductor-dev's change tracker
 #   .conductor-cache/...                       the hook's and emitter's cache
+#   .conductor-phase-not-saved                 the hook's note on a failed save
 #   the audit emitter's fallback files, in the exact forms it writes them:
 #     .conductor-audit-outbox.json, .conductor-audit-outbox.lock,
 #     .conductor-audit-outbox.spill-<32 hex>.json,
@@ -549,11 +710,12 @@ _emit_adhoc_audit() {
 # source in the next NUL-separated field; both are judged, so moving a tracked
 # file onto an excluded name still counts as the change to its source.
 _ratchet_dirty() {
-    local dir="$1" prefix entry path src=0
+    local dir="$1" prefix entry path src=0 whole=""
     local re='^\.conductor-audit-outbox\.(json|lock|spill-[0-9a-f]{32}\.json)$'
     local re_tmp='^\.conductor-audit-outbox\.(json|spill-[0-9a-f]{32}\.json)\.([a-z0-9_]{8}\.tmp|corrupt-[0-9]+-[0-9]+)$'
     prefix="$(git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || prefix=""
     while IFS= read -r -d '' entry; do
+        [ "$entry" != "/" ] || { whole=1; continue; }  # after the last line of a git that did not fail
         if [ "$src" = 1 ]; then
             src=0
             path="$entry"                     # the source of the rename or copy above
@@ -564,13 +726,14 @@ _ratchet_dirty() {
         path="${path#"$prefix"}"
         case "$path" in
             conductor-state.json|workflow-state.json|.conductor/change-log.jsonl) continue ;;
-            .conductor-cache|.conductor-cache/*) continue ;;
+            .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved) continue ;;
         esac
         if [[ "$path" =~ $re ]] || [[ "$path" =~ $re_tmp ]]; then
             continue
         fi
         return 0
-    done < <(git -C "$dir" status --porcelain -z --untracked-files=all -- . 2>/dev/null)
+    done < <(git -C "$dir" status --porcelain -z --untracked-files=all -- . 2>/dev/null && printf '/\0')
+    [ -n "$whole" ] || _note "NOT CHECKED whether everything is committed: git status failed in $dir."
     return 1
 }
 
@@ -581,10 +744,9 @@ _ratchet_dirty() {
 # each; anything else is dropped).
 _surface_audit_alerts() {
     local alerts
+    case $'\n'"$1" in *$'\n'"audit_emitter: ALERT: "*) ;; *) return 0 ;; esac
     alerts="$(printf '%s\n' "$1" | sed -n 's/^audit_emitter: ALERT: //p' | head -n 3 | LC_ALL=C tr -cd '\040-\176\n' | cut -c1-300 | tr '\n' ' ')" || alerts=""
-    if [ -n "$alerts" ]; then
-        _note "AUDIT EVENTS AT RISK: ${alerts% }"
-    fi
+    _note "AUDIT EVENTS AT RISK: ${alerts:-the text of the alert could not be read}"
     return 0
 }
 
@@ -599,16 +761,23 @@ _enforce_phase_gates() {
 
     local STATE_FILE="$FILE_PATH"
 
+    # Taken before anything of the state is read. It tells a peer copy's line for this same write from an earlier one.
+    local CURR_WRITE_ID
+    CURR_WRITE_ID="$(_write_identity "$STATE_FILE")" || CURR_WRITE_ID=""
+
     local CURR_PHASE TIER MODE
-    CURR_PHASE="$(_read_phase "$STATE_FILE")"
+    CURR_PHASE="$(_read_phase "$STATE_FILE")" || {
+        [ "$?" -ne 2 ] || _block '{"decision":"block","reason":"Blocked: current_phase in the state file is a number that no phase has. The phases go from 0 to 8, with sub-steps such as 3.5. Write the state with the phase that the run is in."}'
+        _block '{"decision":"block","reason":"The phase gates cannot be checked: the phase could not be read from the state file. Write the state again."}'
+    }
 
     # ---- D39: an unparseable phase disables enforcement. Say so. --------------
     # `_read_phase` yields empty for a bare-string phase, an object with no
     # `.number`, or an absent `current_phase`. Every one of those is LEGAL:
     # workflow-state.schema.json declares current_phase as `oneOf [object,
     # string]` with `required: []` and `additionalProperties: true`. The whole
-    # enforcement block below and the cold-start alarm at the `[ -n "$CURR_PHASE" ]`
-    # guard are then skipped, so the write enforced nothing, warned nothing, and
+    # enforcement block below is
+    # then skipped, so the write enforced nothing, warned nothing, and
     # exited 0 -- a schema-valid state file silently turning the gates off.
     #
     # This is NOT fixed by string-matching phase names to invent an ordering the
@@ -620,6 +789,7 @@ _enforce_phase_gates() {
     # TIER is read BEFORE this block so the phase_unparseable event carries the
     # state's real tier, not "unread".
     TIER="$(_read_tier "$STATE_FILE")"
+    [ -n "$TIER" ] || TIER="MAJOR"
     if [ -z "$CURR_PHASE" ]; then
         local RAW_PHASE
         RAW_PHASE="$(jq -c '(.current_phase? // "<absent>")' "$STATE_FILE" 2>/dev/null || printf '<unreadable>')"
@@ -628,45 +798,46 @@ _enforce_phase_gates() {
             "$(jq -cn --arg r "$RAW_PHASE" --arg t "${TIER:-unread}" \
                 '{current_phase_raw:$r, tier:$t, enforcement:"skipped_no_usable_phase", blocked:false}' 2>/dev/null)"
     fi
-    MODE="$(_tier_mode "$TIER")"
+    MODE="blocking"
+    ! _is_advisory "$TIER" || MODE="advisory"
 
     # H4 fix: per-project cache (no /tmp symlink race vector).
-    # SESSION_DIR overrides if explicitly set by the harness.
+    # One place per project, whatever SESSION_DIR says: with two, a session would believe the older record.
     local STATE_DIR
-    STATE_DIR="$(dirname "$STATE_FILE")"
-    local CACHE_DIR="${SESSION_DIR:-${STATE_DIR}/.conductor-cache}"
+    _dir_of "$STATE_FILE"; STATE_DIR="$_DIR"
+    local CACHE_DIR="${STATE_DIR}/.conductor-cache"
     if [ ! -d "$CACHE_DIR" ]; then
-        mkdir -p "$CACHE_DIR" 2>/dev/null || return 0
-        chmod 700 "$CACHE_DIR" 2>/dev/null || true
+        # Without the folder there is no phase on record: judged below, never skipped.
+        { mkdir -p "$CACHE_DIR" && chmod 700 "$CACHE_DIR"; } 2>/dev/null || true
     fi
-    local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_last_phase"
-    # Refuse to follow symlinks for the cache file
+    # A file of this version's own: an older copy of this hook (conductor-dev) goes on with conductor_last_phase, names no
+    # run there and saves even what this one blocks, so its line proves nothing here.
+    local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_run_phase" OLDER_FILE="${CACHE_DIR}/conductor_last_phase"
+    local NOT_SAVED_FILE="${STATE_DIR}/.conductor-phase-not-saved"
+    # Refuse to follow symlinks for the cache file: one that cannot be removed is not read
     if [ -L "$PHASE_CACHE_FILE" ]; then
-        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || return 0
+        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
     fi
-    # H2: the cache line is "<phase> <tier> <domain> <prev_phase> <write_id>". The
+    # H2: the cache line is "<phase> <tier> <domain> <prev_phase> <write_id> <run>". The
     # tier and domain fields are the enforcement baseline the PREVIOUS write was
     # judged under, so a write cannot both move phase and downgrade the rules it is
-    # judged by. A legacy one-, two-, three- or four-field cache parses with the
-    # missing fields empty and simply carries no baseline for them — the affected
-    # checks are then skipped, never guessed. A shorter line is an OLDER WRITER,
-    # not an attack (A2 Step 4).
-    local CACHE_PRESENT=0 PREV_PHASE="" PREV_TIER="" PREV_DOMAIN="" CACHE_RAW=""
-    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" SAME_WRITE=0
-    if [ -f "$PHASE_CACHE_FILE" ]; then
-        CACHE_PRESENT=1
-        CACHE_RAW="$(cat "$PHASE_CACHE_FILE" 2>/dev/null || printf '')"
-        local _p _t _d _pp _w
-        # FIVE names, not three. `read` funnels every field past the LAST name into
+    # judged by. A line that lacks a field was cut or damaged: it counts as no record (DOUBT below).
+    local PREV_PHASE="" PREV_TIER="" PREV_DOMAIN=""
+    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" RECORD_PHASE=""
+    if [ -f "$PHASE_CACHE_FILE" ] && [ ! -L "$PHASE_CACHE_FILE" ]; then
+        local _p _t _d _pp _w _r
+        # SIX names, not three. `read` funnels every field past the LAST name into
         # that last name, so `read -r _p _t _d` against a five-field line set
         # _d="dev 3 <write_id>" — and the prefix glob below then ACCEPTED it as a
-        # domain, silently disabling the H2 dev -> non-dev guard. Naming all five
+        # domain, silently disabling the H2 dev -> non-dev guard. Naming all six
         # fields is what makes field 3 mean field 3.
-        read -r _p _t _d _pp _w <<< "$CACHE_RAW" || true
+        read -r _p _t _d _pp _w _r 2>/dev/null < "$PHASE_CACHE_FILE" || true
+        CACHE_RUN="${_r:-}"
         # Symmetric with _read_phase: the cache holds a phase token written by a
         # previous run, so it gets the same normalisation and the same rejection
         # of anything that is not an integer/decimal.
         PREV_PHASE="$(_norm_phase "${_p:-}")"
+        RECORD_PHASE="$PREV_PHASE"  # PREV_PHASE may become field 4 below
         case "${_t:-}" in
             TRIVIAL|MINOR|STANDARD|MAJOR|CRITICAL) PREV_TIER="$_t" ;;
         esac
@@ -702,76 +873,64 @@ _enforce_phase_gates() {
     # written by a peer copy evaluating THIS SAME WRITE, not by an earlier write.
     # In that case field 4 is the real PREV_PHASE, and this copy re-evaluates the
     # same transition the first copy evaluated — under its own table.
-    local CURR_WRITE_ID
-    CURR_WRITE_ID="$(_write_identity "$STATE_FILE")" || CURR_WRITE_ID=""
     if [ -n "$CACHE_WRITE_ID" ] && [ -n "$CURR_WRITE_ID" ] \
        && [ "$CACHE_WRITE_ID" = "$CURR_WRITE_ID" ]; then
-        SAME_WRITE=1
         PREV_PHASE="$CACHE_PREV_PHASE"
     fi
 
+    # THE RULE: a phase record counts only when it is whole, names this run, and no save has failed since it was written.
+    # With any doubt (DOUBT) nothing of it is used, tier and domain included: the write is judged from phase 1 on, with
+    # the gates of STANDARD at least, those of the dev domain and that of phase 6, until one write has passed and is saved.
+    local RUN DOUBT="" ASK_OPTIONAL="" NOT_SAVED="" PHASE_1_FIRST=""
+    RUN="$(_run_token "$STATE_FILE")"
+    if [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ] || [ -z "$RECORD_PHASE" ] || [ -z "$PREV_TIER" ] || [ -z "$PREV_DOMAIN" ] \
+       || [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ]; then
+        DOUBT=1
+    fi
+    if [ ! -d "$CACHE_DIR" ] || [ ! -w "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -d "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
+        DOUBT=1
+        NOT_SAVED=1
+    fi
+    if [ -n "$CURR_PHASE" ] && [ -n "$DOUBT" ]; then
+        PREV_PHASE=1 PREV_TIER="" PREV_DOMAIN="" CACHE_PREV_PHASE="" RECORD_PHASE="" ASK_OPTIONAL=1
+        _phase_gt 1 "$CURR_PHASE" && PREV_PHASE="$CURR_PHASE"
+        if [ -n "$NOT_SAVED" ]; then
+            BLOCK_HINT=" The phase cannot be saved, so this and every later write is judged from phase 1 on, with the gates of STANDARD at least and that of phase 6. Repair that first: $CACHE_DIR has to be a folder that the hook can write to, and ${PHASE_CACHE_FILE##*/} in it a file."
+        elif [ -z "$RUN" ]; then
+            BLOCK_HINT=" Every write is judged from phase 1 on, because the state has no \`initiated_at\` that shows whose the phase on record is: add it, as text, with the time the run started."
+        elif [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ]; then
+            BLOCK_HINT=" This write is judged from phase 1 on, because the phase of an earlier write is not on record. That lasts until one write has passed and is saved: $PHASE_CACHE_FILE has to be a file that can be replaced, and the disk not full."
+        else
+            BLOCK_HINT=" This write is judged from phase 1 on, because no phase is on record for this run (a new clone, a deleted record, another run or an older version). That lasts until one write has passed."
+        fi
+        # Nothing shows that the tier or the domain was not lowered just now.
+        if [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
+            PREV_DOMAIN="dev"
+            if [ "$MODE" = "advisory" ]; then
+                MODE="blocking"
+                PHASE_1_FIRST=1
+                [ -n "$NOT_SAVED" ] || BLOCK_HINT="${BLOCK_HINT} With no phase on record the gates of STANDARD are asked at every tier. A $TIER run does not need them: write its state once in phase 1, then in its phase."
+            fi
+        fi
+    fi
+
     # ---- Optional phases: remember every one this hook has seen ----------------
-    # Recorded before any gate is judged, on every write (a cold start or a blocked
-    # write included): the phase of this write, and both phases the cache line names
-    # (a cache written by an older hook still shows a phase-6 write in field 1 or 4,
-    # e.g. "5 ... 6 <id>" after a 6 -> 5 rollback).
-    local _op _seen
+    # Recorded before any gate is judged, on every write (a blocked one included): the phase of this write, and both
+    # phases that the record names. Before this version's first save the older versions' line is asked as well (field 1
+    # or 4, e.g. "5 ... 6 <id>" after a 6 -> 5 rollback): it can only add the gate.
+    local _op _seen _o1="" _o4="" _rest
+    if [ ! -e "$PHASE_CACHE_FILE" ] && [ -f "$OLDER_FILE" ] && [ ! -L "$OLDER_FILE" ]; then
+        read -r _o1 _rest _rest _o4 _rest 2>/dev/null < "$OLDER_FILE" || true
+    fi
     for _op in $OPTIONAL_PHASES; do
-        for _seen in "$CURR_PHASE" "$(_norm_phase "${_p:-}")" "$CACHE_PREV_PHASE"; do
-            [ -n "$_seen" ] && [ "$(_phase_int "$_seen")" = "$_op" ] && _mark_phase_entered "$_op"
+        for _seen in "$CURR_PHASE" "$RECORD_PHASE" "$CACHE_PREV_PHASE" "$(_norm_phase "$_o1")" "$(_norm_phase "$_o4")"; do
+            [ -n "$_seen" ] && [ "${_seen%%.*}" = "$_op" ] && _mark_phase_entered "$_op"
         done
     done
 
-    # ---- CISO C4: cold start escape hatch -------------------------------------
-    # No usable previous phase — either no cache file at all (fresh clone, cleared
-    # cache, first write of a resumed workflow) or a cache that is present but
-    # unreadable as a phase token (M2: truncated, corrupted or hand-edited). Either
-    # way enforcement cannot know what the previous phase was, so this one write is
-    # unenforced. Record it loudly and emit an audit event so the gap is visible in
-    # the evidence trail rather than silent. The cache is reseeded below, so the
-    # NEXT transition is enforced.
-    #
-    # M4: a workflow that keeps cold-starting is the shape of a gate-bypass loop
-    # (delete cache -> write -> repeat). The count is kept beside the cache and the
-    # message escalates from the second occurrence. It never blocks: the cold-start
-    # path is also the documented recovery route for a legacy-vocabulary workflow.
-    #
-    # NC-5 corollary: SAME_WRITE means a peer copy already processed THIS write and
-    # already recorded its cold start. Counting it again would push CS_COUNT to 2
-    # on a single ordinary write and fire the "REPEATED cold start ... possible
-    # gate-bypass pattern" alarm at every cold start, purely because two handlers
-    # are registered. The cold-start record is per-WRITE, and write_id is what
-    # identifies a write. Enforcement is unchanged either way: field 4 was "-", so
-    # the peer had no previous phase to enforce against and neither does this copy.
-    if [ -z "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$SAME_WRITE" -eq 0 ]; then
-        local CS_REASON="phase_cache_absent"
-        [ "$CACHE_PRESENT" -eq 1 ] && CS_REASON="phase_cache_unparseable"
-
-        local CS_FILE="${CACHE_DIR}/cold_start_count" CS_COUNT=1
-        if [ -f "$CS_FILE" ] && [ ! -L "$CS_FILE" ]; then
-            local _c
-            _c="$(tr -cd '0-9' < "$CS_FILE" 2>/dev/null || printf '')"
-            [ -n "$_c" ] && CS_COUNT=$((_c + 1))
-        fi
-        printf '%s\n' "$CS_COUNT" > "$CS_FILE" 2>/dev/null || true
-
-        local CS_MSG
-        if [ "$CS_COUNT" -ge 2 ]; then
-            CS_MSG="REPEATED cold start (${CS_COUNT}) — possible gate-bypass pattern: the phase cache at ${PHASE_CACHE_FILE} has now been missing or unreadable ${CS_COUNT} times in this workflow (${CS_REASON}). Gate enforcement is SKIPPED for this write (observed phase ${CURR_PHASE}, tier ${TIER}). Investigate what is removing the cache."
-        elif [ "$CURR_PHASE" = "0" ] || [ "$CURR_PHASE" = "1" ]; then
-            # L: at the very start of a workflow there is nothing to have bypassed.
-            CS_MSG="Initialized phase cache at ${PHASE_CACHE_FILE} (observed phase ${CURR_PHASE}, tier ${TIER}). No previous phase to enforce against on this write; the next phase transition is enforced."
-        else
-            CS_MSG="COLD START: no usable phase cache at ${PHASE_CACHE_FILE} (${CS_REASON}); gate enforcement is SKIPPED for this write (observed phase ${CURR_PHASE}, tier ${TIER}). The cache is now seeded — the next phase transition is enforced."
-        fi
-        _note "$CS_MSG"
-        _emit_adhoc_audit "$STATE_FILE" gate_cold_start \
-            "$(jq -cn --arg p "$CURR_PHASE" --arg r "$CS_REASON" --argjson n "$CS_COUNT" \
-                '{reason:$r, observed_phase:$p, enforcement:"skipped_this_write", cold_start_count:$n}' 2>/dev/null)"
-    fi
-
     local DOMAIN
     DOMAIN="$(_effective_domain "$STATE_FILE")"
+    [ -n "$DOMAIN" ] || DOMAIN="dev"
 
     # ---- A7 Step 3/4: cross-check the DECLARED domain against who authored it --
     # _effective_domain cannot tell a genuine SOC workflow from a dev workflow
@@ -785,7 +944,10 @@ _enforce_phase_gates() {
     # reserved for the mismatch, which is the actual hazard; a note on absence
     # would fire on every write of every workflow and train operators to ignore it.
     local INITIATOR
-    INITIATOR="$(_workflow_initiator "$STATE_FILE")"
+    INITIATOR="$(_workflow_initiator "$STATE_FILE")" || {
+        INITIATOR=""
+        [ "$DOMAIN" = "dev" ] || _note "NOT CHECKED whether a dev workflow started this run of domain '${DOMAIN}': the state could not be read again."
+    }
     if [ -n "$INITIATOR" ] && [ "$DOMAIN" != "dev" ]; then
         case "$DEV_WORKFLOW_INITIATORS" in
             *" ${INITIATOR} "*)
@@ -803,13 +965,18 @@ _enforce_phase_gates() {
     # off the dev domain, in the SAME write that advances the phase would otherwise
     # shed the gates on the way past them.
     if [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
-        if [ -n "$PREV_TIER" ] && [ "$(_tier_mode "$PREV_TIER")" = "blocking" ] && [ "$MODE" = "advisory" ]; then
+        # Judged from phase 1, a change without a phase step would not be on record: only a write in phase 1 helps.
+        local NEW_RUN=""
+        [ -z "$BLOCK_HINT" ] || NEW_RUN=" "
+        [ -z "$BLOCK_HINT" ] || [ -n "$NOT_SAVED" ] || NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
+        if [ -n "$PREV_TIER" ] && ! _is_advisory "$PREV_TIER" && [ "$MODE" = "advisory" ]; then
             _block "$(jq -cn --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
                 '{decision:"block", reason:"Phase transition blocked: tier downgraded from \($pt) to \($nt) in the same write that moves phase \($f) -> \($t). Reclassify without moving phase, then transition."}')"
         fi
         if [ "$PREV_DOMAIN" = "dev" ] && [ "$DOMAIN" != "dev" ]; then
-            _block "$(jq -cn --arg nd "$DOMAIN" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
-                '{decision:"block", reason:"Phase transition blocked: domain changed from dev to \($nd) in the same write that moves phase \($f) -> \($t), which sheds the dev-domain gates. Change domain without moving phase, then transition."}')"
+            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN}"
+            _block "$(jq -cn --arg n "$NEW_RUN" --arg nd "$DOMAIN" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
+                '{decision:"block", reason:"Phase transition blocked: domain changed from dev to \($nd) in the same write that moves phase \($f) -> \($t), which sheds the dev-domain gates.\(if $n == "" then " Change domain without moving phase, then transition." else "" end)"}')"
         fi
     elif [ -n "$PREV_PHASE" ]; then
         # Reclassification WITHOUT movement is legitimate (the tier can be revised
@@ -826,7 +993,7 @@ _enforce_phase_gates() {
 
     # Detect phase transition
     if [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
-        local REQUIRED_GATES="" FORWARD=1
+        local REQUIRED_GATES="" RANGE_GATES="" FORWARD=1
 
         if ! _phase_gt "$CURR_PHASE" "$PREV_PHASE"; then
             # H5: backward move (rollback). Exit gates describe leaving a phase
@@ -848,22 +1015,23 @@ _enforce_phase_gates() {
             # [intpart(PREV) .. intpart(CURR)-1], exactly like the integer case
             # below. A move between sub-steps of one phase (3.5 -> 3.7) leaves
             # the range empty and enforces nothing.
-            REQUIRED_GATES="$(_gates_for_range "$(_phase_int "$PREV_PHASE")" "$(( $(_phase_int "$CURR_PHASE") - 1 ))")"
+            _gates_for_range "${PREV_PHASE%%.*}" "$(( ${CURR_PHASE%%.*} - 1 ))"
+            REQUIRED_GATES="$RANGE_GATES"
         else
             # H6: a multi-phase jump leaves several phases behind at once. Every
             # integer phase in [PREV .. intpart(CURR)-1] contributes its exit
             # gates, so 1 -> 4 cannot launder past the phase-2 and phase-3 gates.
-            REQUIRED_GATES="$(_gates_for_range "$PREV_PHASE" "$(( $(_phase_int "$CURR_PHASE") - 1 ))")"
+            _gates_for_range "$PREV_PHASE" "$(( ${CURR_PHASE%%.*} - 1 ))"
+            REQUIRED_GATES="$RANGE_GATES"
         fi
 
         # Optional phase passed over (5 -> 7 with Phase 6 never entered): its exit
         # gates do not apply, because the phase was never left. See OPTIONAL_PHASES
         # and _phase_entered for what counts as "entered"; any doubt keeps the gate.
         if [ "$FORWARD" -eq 1 ] && [ -n "$REQUIRED_GATES" ]; then
-            local SKIPPED_OPTIONAL=""
-            REQUIRED_GATES="$(_drop_unentered_optional "$REQUIRED_GATES" "$PREV_PHASE" "$CURR_PHASE" "$STATE_FILE")"
-            SKIPPED_OPTIONAL="${REQUIRED_GATES##*|}"
-            REQUIRED_GATES="${REQUIRED_GATES%|*}"
+            local SKIPPED_OPTIONAL KEPT_GATES
+            _drop_unentered_optional "$REQUIRED_GATES" "$PREV_PHASE" "$CURR_PHASE" "$STATE_FILE"
+            REQUIRED_GATES="$KEPT_GATES"
             if [ -n "$SKIPPED_OPTIONAL" ]; then
                 _note "OPTIONAL PHASE SKIPPED: the transition ${PREV_PHASE} -> ${CURR_PHASE} passes over optional phase(s) never entered [${SKIPPED_OPTIONAL}], so their exit gates are not enforced (gate-contract.json: if never entered, no exit transition occurs). Every other gate in the range is enforced (tier ${TIER})."
                 _emit_adhoc_audit "$STATE_FILE" optional_phase_skipped \
@@ -874,8 +1042,8 @@ _enforce_phase_gates() {
 
         # ---- A7 Step 2: shedding is no longer silent (CISO C9 / C10) ----------
         # _gate_applicable is consulted per gate inside BOTH enforcement loops
-        # below as `... || continue`, and it said nothing. Cold start emits
-        # gate_cold_start, rollback emits phase_rollback, re-tier emits
+        # below as `... || continue`, and it said nothing. Rollback
+        # emits phase_rollback, re-tier emits
         # tier_reclassified.
         #
         # The shed is one of two enforcement-reducing paths. The other is an
@@ -896,11 +1064,7 @@ _enforce_phase_gates() {
         # Blocking is not required here; silence was the defect.
         if [ "$FORWARD" -eq 1 ] && [ -n "$REQUIRED_GATES" ]; then
             local SHED_LIST="" _sg
-            local -a SHED_SCAN
-            IFS=',' read -ra SHED_SCAN <<< "$REQUIRED_GATES"
-            for _sg in "${SHED_SCAN[@]}"; do
-                _sg="$(echo "$_sg" | tr -d ' ')"
-                [ -z "$_sg" ] && continue
+            for _sg in ${REQUIRED_GATES//,/ }; do
                 _gate_applicable "$_sg" "$STATE_FILE" \
                     || SHED_LIST="${SHED_LIST}${SHED_LIST:+,}${_sg}"
             done
@@ -917,24 +1081,31 @@ _enforce_phase_gates() {
             : # rollback: nothing to enforce
         elif [ "$MODE" = "blocking" ]; then
             if [ -n "$REQUIRED_GATES" ]; then
-                local -a GATES
-                IFS=',' read -ra GATES <<< "$REQUIRED_GATES"
 
-                for gate in "${GATES[@]}"; do
-                    gate="$(echo "$gate" | tr -d ' ')"
-                    [ -z "$gate" ] && continue
-
+                local MISSING_GATES="" HINT=""
+                for gate in ${REQUIRED_GATES//,/ }; do
                     _gate_applicable "$gate" "$STATE_FILE" || continue
 
                     local STATUS
                     STATUS="$(_gate_status "$STATE_FILE" "$gate")"
 
                     if ! _gate_satisfied "$STATUS" "$gate" "$MODE"; then
-                        # Do NOT update the phase cache — keep it at PREV_PHASE so the block persists
-                        _block "$(jq -cn --arg g "$gate" --arg s "$STATUS" --arg p "$PREV_PHASE" --arg t "$TIER" \
-                            '{decision:"block", reason:"Phase transition blocked: gate \($g) is \($s), which does not satisfy the gate contract before leaving phase \($p) (tier \($t))."}')"
+                        MISSING_GATES="${MISSING_GATES}${MISSING_GATES:+, }gate $gate is $STATUS"
+                        # A gate of an optional phase that only the marker shows as entered: say how to go on.
+                        local _op
+                        for _op in $OPTIONAL_PHASES; do
+                            _gates_for_range "$_op" "$_op"
+                            case ",$RANGE_GATES," in *",$gate,"*)
+                                # One way out at a time: a folder to repair or phase 1 to write comes first.
+                                [ -z "$ASK_OPTIONAL" ] || [ -n "$NOT_SAVED$PHASE_1_FIRST" ] || HINT=" With no phase of this run on record nothing shows whether this run was in phase $_op, so its gate is asked for. If the run was never in phase $_op, write its state once in phase $((_op - 1)), then go on."
+                                [ -e "$CACHE_DIR/phase_entered_$_op" ] && HINT=" Phase $_op counts as entered because $CACHE_DIR/phase_entered_$_op is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it." ;;
+                            esac
+                        done
                     fi
                 done
+                # Every missing gate at once. Do NOT update the phase cache: at PREV_PHASE the block persists
+                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT" \
+                    '{decision:"block", reason:"Phase transition blocked: \($g). The gate contract needs each of them satisfied on the way from phase \($p) to \($c) (tier \($t)).\($h)"}')"
             fi
 
             # --- Git ratcheting: uncommitted changes block phase transitions ---
@@ -967,7 +1138,7 @@ _enforce_phase_gates() {
             # excluded (see _ratchet_dirty). Each excluded path is compared whole,
             # as a file, so a directory named like an excluded file, or a name
             # built to fit a pattern, still ratchets.
-            if [ -d "${STATE_DIR}/.git" ] || git -C "$STATE_DIR" rev-parse --git-dir &>/dev/null 2>&1; then
+            if _in_repository "$STATE_DIR"; then
                 if _ratchet_dirty "$STATE_DIR"; then
                     # Do NOT update the phase cache
                     _block "$(jq -cn --arg c "$CURR_PHASE" \
@@ -978,14 +1149,9 @@ _enforce_phase_gates() {
         else
             # Advisory only for MINOR/TRIVIAL — check gates but only warn
             if [ -n "$REQUIRED_GATES" ]; then
-                local -a GATES
-                IFS=',' read -ra GATES <<< "$REQUIRED_GATES"
                 local WARNINGS=""
 
-                for gate in "${GATES[@]}"; do
-                    gate="$(echo "$gate" | tr -d ' ')"
-                    [ -z "$gate" ] && continue
-
+                for gate in ${REQUIRED_GATES//,/ }; do
                     _gate_applicable "$gate" "$STATE_FILE" || continue
 
                     local STATUS
@@ -1008,12 +1174,14 @@ _enforce_phase_gates() {
     # transitioned FROM and the identity of this write — written atomically.
     #
     # PREV_PHASE is recorded as it stood AT EVALUATION TIME, which is exactly the
-    # value this copy judged the transition against. When SAME_WRITE is set that is
-    # already field 4 of the line being replaced, so a peer copy writing after this
-    # one reproduces the identical line and a third copy still re-evaluates the
+    # value this copy judged the transition against. For a peer's line on this same
+    # write that is already field 4, so a peer copy writing after this one
+    # reproduces the identical line and a third copy still re-evaluates the
     # same transition. The write is idempotent across any number of copies.
+    #
+    # A write that did not pass has left through _block: the record stays, and the block persists.
     if [ -n "$CURR_PHASE" ]; then
-        _write_cache "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID"
+        _save_phase "$CURR_PHASE $TIER $DOMAIN $RUN" "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID" "$RUN"
     fi
 
     return 0
@@ -1021,6 +1189,7 @@ _enforce_phase_gates() {
 
 # Run gate enforcement — any error in this block fails open (exit 0)
 _enforce_phase_gates || true
+_send_events
 
 # ============================================================================
 # AUDIT EMITTER — send opted-in events to external SIEM (Wazuh, etc.)

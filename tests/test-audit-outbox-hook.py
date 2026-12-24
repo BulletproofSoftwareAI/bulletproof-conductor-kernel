@@ -146,7 +146,7 @@ def ratchet_cases(workroot):
         ("a torn fallback outbox moved aside", {f"{fb}.corrupt-1700000000-42": "{"}),
         ("a torn fallback spill moved aside", {f"{SPILL}.corrupt-1700000000-42": "{"}),
         ("all of the emitter's files at once", {fb: "{}", lock: "", SPILL: "{}"}),
-        ("a modified tracked workflow-state.json", {"workflow-state.json": "v2\n"}),
+        ("a modified tracked workflow-state.json", {"workflow-state.json": "{\"v\": 2}\n"}),
         ("a modified tracked .conductor/change-log.jsonl", {".conductor/change-log.jsonl": "v2\n"}),
     ]
     tracked_own = {"a modified tracked workflow-state.json", "a modified tracked .conductor/change-log.jsonl"}

@@ -24,3 +24,7 @@ code_gates:
   pre_release:
     required: [test]
     if_declared: [lint, type]
+# The agents that write code: hooks/scripts/code-gate-runs.sh --dispatch starts one only on recorded failing design
+# tests and an accepted plan (docs/DESIGN-GATE.md).
+design_gate:
+  implementers: [conductor-dev:conductor-builder]

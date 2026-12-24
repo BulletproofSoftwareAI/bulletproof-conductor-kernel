@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-start.sh\"",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-start.sh\"; if [ -r \"$f\" ]; then exec bash \"$f\"; fi; exit 0",
             "timeout": 5
           }
         ]
@@ -18,12 +18,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/post-state-write.sh\"",
-            "timeout": 10
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/post-state-write.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\"; fi; echo '{\"systemMessage\": \"PHASE GATES NOT CHECKED: post-state-write.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
+            "timeout": 60
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\"; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
             "timeout": 30
           }
         ]
@@ -33,7 +33,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\"; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\" --answer; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
             "timeout": 30
           }
         ]
@@ -45,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\" --pre",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\" --pre; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
             "timeout": 30
           }
         ]
@@ -55,8 +65,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/efficiency-guard.py\"",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/efficiency-guard.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\"; fi; exit 0",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/code-gate-runs.sh\"; if [ -f \"$f\" ]; then exec bash \"$f\" --dispatch; fi; echo '{\"systemMessage\": \"CODE GATES NOT CHECKED: code-gate-runs.sh of conductor-kernel is gone (the plugin was updated or removed during this session). Restart Claude Code before you go on with a conductor run.\"}'",
+            "timeout": 30
           }
         ]
       }
