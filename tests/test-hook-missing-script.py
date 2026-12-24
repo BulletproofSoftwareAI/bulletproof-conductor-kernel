@@ -36,5 +36,9 @@ for event, groups in hooks.items():
         ok = ok and os.path.isfile(os.path.join(ROOT, path)) and runs.returncode == 2 and runs.stdout.strip() == f"[{ARGS.get((event, matcher, name), '')}] in"
         failed += not ok
         print(("ok   " if ok else "FAIL ") + f"{event} {name}: exit {gone.returncode}, {'says: ' + said if said else 'silent'}")
+# a stopped gate judges nothing: on a busy machine 10 seconds were not always enough
+limits = [h["timeout"] for g in hooks["PostToolUse"] for h in g["hooks"] if "post-state-write.sh" in h["command"]]
+failed += limits != [60]
+print(("ok   " if limits == [60] else "FAIL ") + f"post-state-write.sh: time limit {limits}")
 print(f"{failed} failed")
 sys.exit(1 if failed else 0)

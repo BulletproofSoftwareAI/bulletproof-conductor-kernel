@@ -201,7 +201,7 @@ Limits:
   it names a link to the state file, the write passes and the hook says nothing.
 - Without `jq`, gate enforcement is disabled with a warning. Without Python, a state that `jq` cannot read is reported
   and not blocked.
-- Claude Code stops the hook after 10 seconds. Then nothing is judged, saved or said. Audit events are sent after the
+- Claude Code stops the hook after 60 seconds. Then nothing is judged, saved or said. Audit events are sent after the
   save, and a block waits at most 5 seconds for them, so a slow sink does not cause this; a very busy machine can. Write
   the state again. With a slow sink the messages of a write that passed can get lost; its record or
   `.conductor-phase-not-saved` is there all the same.

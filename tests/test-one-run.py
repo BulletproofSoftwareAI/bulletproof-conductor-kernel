@@ -1039,7 +1039,7 @@ def test_every_exit():
     case("a slow audit sink", slow_sink)
 
     def hung_sink(f, says):
-        """Claude Code stops the hook after 10 seconds, and a stopped hook refuses nothing."""
+        """Claude Code stops a hook at its time limit, and a stopped hook refuses nothing."""
         in_phase(f, 3)
         put(f.dir, ".conductor-cache/conductor_run_phase", f"3 STANDARD soc 2 - {token(A[0])}\n")
         put(f.dir, A, run(A[0], 4, domain="soc", audit_sink=sink))
