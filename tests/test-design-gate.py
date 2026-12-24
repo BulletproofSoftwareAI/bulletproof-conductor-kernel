@@ -803,7 +803,7 @@ def test_older_run_beside():
         p = project(t, st=state(3), design=False, checks=False)
         shutil.rmtree(p / ".git")
         (p.parent / ".git").mkdir()
-        put(p, ".conductor-cache/conductor_last_phase", "3")
+        put(p, ".conductor-cache/conductor_last_phase", "3 STANDARD dev 2 -\n")
         check("older run: control, alone it starts", dispatch(p, "Build.")[0] is None)
         put(p.parent, "conductor-state.json", state(5, workflow_status="completed", initiated_at="old"))
         dec, why, _, _ = dispatch(p, "Build.")
