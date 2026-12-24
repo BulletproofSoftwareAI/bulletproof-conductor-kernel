@@ -1239,6 +1239,208 @@ def test_every_exit():
         says("with git it blocks", hook(f).returncode == 2 and "uncommitted" in f.said)
     case("git status fails", no_git)
 
+    def git_gone(f, says):
+        in_phase(f, 1)
+        sub = f.dir / "project"
+        put(f.dir, A, run(A[0], 2, (1,)))
+        for d in (f.dir, sub):
+            d.mkdir(exist_ok=True)
+            put(d, A, run(A[0], 2, (1,)))
+            put(d, "work.txt", "not committed")
+            done = subprocess.run(["bash", str(HOOK)], input=event(d / A), env=shim(f, "git", "exit 1"), capture_output=True, text=True, cwd=d)
+            f.said = f"exit {done.returncode}: {done.stdout}{done.stderr}"
+            says(f"in {d.name} the hook says that it is not checked", done.returncode == 0 and "whether everything is committed" in f.said)
+    case("git fails altogether", git_gone)
+
+    # bash 3.2 puts a here-string into a temporary file. It takes another folder when TMPDIR cannot be written, so the failure is
+    # made with a limit: no process of the hook can write a byte into a file. Its answers go through pipes.
+    def no_temp_file(record, state, want, *words):
+        def steps(f, says):
+            for shell in ("/bin/bash", shutil.which("bash")):
+                (f.dir / marker).unlink(missing_ok=True)
+                put(f.dir, ".conductor-cache/conductor_run_phase", f"{record} {token(A[0])}\n")
+                put(f.dir, A, state)
+                f.commit()
+                done = subprocess.run(["/bin/bash", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$0" "$1"', shell, str(HOOK)], input=event(f.dir / A),
+                                      env=f.vars, capture_output=True, text=True, cwd=f.dir)
+                f.said = f"exit {done.returncode}: {done.stdout}{done.stderr}"
+                says(f"{shell}: exit {want} and names {words}", done.returncode == want and all(w in f.said for w in words))
+        return steps
+    case("no temporary file, 1 to 7 without gates", no_temp_file("1 STANDARD dev - -", run(A[0], 7), 2, "post_ciso", "adversarial_review"))
+    case("no temporary file, a MINOR run", no_temp_file("1 MINOR dev - -", run(A[0], 3, tier="MINOR"), 0, "ADVISORY", "post_ciso", "spec_alignment"))
+    case("no temporary file, a soc run", no_temp_file("3 STANDARD soc 2 -", run(A[0], 4, (1, 2, 3), domain="soc"), 0, "GATES SHED", "hardening"))
+    case("no temporary file, past phase 6", no_temp_file("5 STANDARD dev 4 -", run(A[0], 7, (1, 2, 3, 4, 5)), 0, "OPTIONAL PHASE SKIPPED"))
+
+    # other ways to the state file
+    def named(name, make, want, *words):
+        def steps(f, says):
+            in_phase(f, 1)
+            put(f.dir, A, run(A[0], 7))
+            path = make(f)
+            f.commit()
+            if path is None:
+                return
+            done = hook(f, given=event(path))
+            says(f"exit {want} {words}", done.returncode == want and all(w in f.said for w in words) and (want or not f.said[8:].strip()))
+        case(name, steps)
+
+    def other_case(f):
+        path = f.dir / "Conductor-State.json"
+        return path if path.exists() else None  # a disk that tells the two apart
+
+    def link(to, at="link.json"):
+        def make(f):
+            (f.dir / at).parent.mkdir(exist_ok=True)
+            (f.dir / at).symlink_to(to(f) if callable(to) else to)
+            return f.dir / at
+        return make
+
+    def chain(f):
+        link(A, "b.json")(f)
+        return link("b.json")(f)
+
+    def hard(f):
+        os.link(f.dir / A, f.dir / "other.json")
+        return f.dir / "other.json"
+
+    def behind(f):
+        (f.dir / A).rename(f.dir / "real.json")
+        (f.dir / A).symlink_to("real.json")
+        return f.dir / "real.json"
+
+    def unrelated(name):
+        def make(f):
+            put(f.dir, name, run(A[0], 7))
+            return f.dir / name
+        return make
+    named("the name in capitals", other_case, 2, "post_ciso")
+    named("a link to the state", link(A), 2, "post_ciso")
+    named("a full link to the state", link(lambda f: f.dir / A), 2, "post_ciso")
+    named("a link in another folder", link("../" + A, "sub/link.json"), 2, "post_ciso")
+    named("a link to a link", chain, 2, "post_ciso")
+    named("a second name of the same file", hard, 2, "post_ciso")
+    named("the file behind the link", behind, 2, "post_ciso")
+    named("a file with a similar name", unrelated("my-" + A), 0)
+    named("the name in capitals in a folder without a state", lambda f: ((f.dir / "sub").mkdir(), put(f.dir / "sub", "Other-State.json", run(A[0], 7)),
+                                                                        f.dir / "sub/Other-State.json")[2], 0)
+    named("a link to another file", lambda f: (unrelated("data.json")(f), link("data.json")(f))[1], 0)
+    named("a link to itself", link("link.json"), 0)
+
+    def readlink_fails(f, says):
+        in_phase(f, 1)
+        put(f.dir, A, run(A[0], 7))
+        path = link("../" + A, "sub/link.json")(f)
+        says("the hook says so", hook(f, shim(f, "readlink", "exit 1"), event(path)).returncode == 0 and "NOT checked" in f.said and "link" in f.said)
+    case("a link that cannot be read", readlink_fails)
+
+    # numbers that no phase has: the answer comes at once, and nothing goes on counting
+    def out_of_range(number, **more):
+        def steps(f, says):
+            in_phase(f, 1)
+            put(f.dir, A, json.dumps({**run(A[0], 1, **more), "current_phase": {"number": "@@"}}).replace('"@@"', number))
+            f.commit()
+            start = time.monotonic()
+            child = subprocess.Popen(["bash", str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=f.vars, text=True,
+                                     cwd=f.dir, start_new_session=True)
+            try:
+                out, err = child.communicate(event(f.dir / A), timeout=8)
+                f.said = f"exit {child.returncode}: {out}{err}"
+            except subprocess.TimeoutExpired:
+                child.kill()  # as Claude Code does
+                f.said = "stopped after 8 seconds"
+            left = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,command="], capture_output=True, text=True).stdout.splitlines()
+            left = [line for line in left if line.split()[0] == str(child.pid) and "<defunct>" not in line and "(bash)" not in line]
+            if left:
+                os.killpg(child.pid, 9)
+            took = time.monotonic() - start
+            said = f.said
+            says("is refused with the range", child.returncode == 2 and "from 0 to 8" in said)
+            f.said = f"{said}; {took:.1f} s; {left}"
+            says("nothing goes on by itself", not left)
+            says("the record stays", on_record(f)[:1] == ["1"])
+        return steps
+    for number in ("1000000000000", '"1000000000000"', "18446744073709551617", '"18446744073709551617"', "9", "99", "1e30", "-1", '"' + "9" * 5000 + '"',
+                   '"3.' + "0" * 5000 + '1"'):
+        case(f"phase number {number[:24]} ({len(number)})", out_of_range(number))
+    case("phase number 1000000000000 of a MINOR run", out_of_range("1000000000000", tier="MINOR"))
+
+    def damaged_number(f, says):
+        put(f.dir, ".conductor-cache/conductor_run_phase", f"18446744073709551623 STANDARD dev 6 - {token(A[0])}\n")
+        says("counts as no record", not f.write(A, 7) and "judged from phase 1" in f.said)
+    case("a record with a number that no phase has", damaged_number)
+    for number in ("0", '"03"', "3.0", '" 3 "', "8", "7.5"):
+        def allowed(f, says, number=number):
+            in_phase(f, 8 if number in ("8", "7.5") else 3)
+            put(f.dir, A, json.dumps({**run(A[0], 1), "current_phase": {"number": "@@"}}).replace('"@@"', number))
+            f.commit()
+            says("passes", hook(f).returncode == 0 and "NOT ENFORCED" not in f.said)
+        case(f"phase number {number}", allowed)
+
+    def no_schema(f, says):
+        in_phase(f, 1)
+        put(f.dir, A, run(A[0], 1))
+        f.commit()
+        says("the hook says so", hook(f, shim(f, "python3", 'case "$*" in *"import json, sys"*validate*) exit 1 ;; "-c import jsonschema") exit 0 ;; '
+                                              '"- "*) exit 1 ;; esac')).returncode == 0 and "NOT CHECKED against the schema" in f.said)
+    case("the schema check fails", no_schema)
+
+    def no_field_check(f, says):
+        in_phase(f, 1)
+        put(f.dir, A, run(A[0], 1))
+        f.commit()
+        env = shim(f, "python3", 'case "$*" in *"import jsonschema"*) exit 1 ;; esac')
+        shim(f, "jq", 'case "$*" in *completed_tasks*) exit 1 ;; esac')
+        says("the hook says so", hook(f, env).returncode == 0 and "NOT CHECKED whether required fields" in f.said)
+    case("the check of the fields fails", no_field_check)
+
+    def no_initiator(f, says):
+        put(f.dir, ".conductor-cache/conductor_run_phase", f"3 STANDARD soc 2 - {token(A[0])}\n")
+        put(f.dir, A, run(A[0], 3, domain="soc"))
+        f.commit()
+        says("the hook says so", hook(f, shim(f, "jq", 'case "$*" in *workflow_initiator*) exit 1 ;; esac')).returncode == 0
+             and "NOT CHECKED whether a dev workflow" in f.said)
+    case("the initiator cannot be read", no_initiator)
+
+    def long_number(f, says):
+        unread(json.dumps(run(A[0], 7, notes="@@", n="##")).replace('"@@"', '"\\ud83d"').replace('"##"', "1" * 5000), 2, "surrogate")(f, says)
+    case("half an emoji beside a very long number", long_number)
+
+    def alert_lost(f, says):
+        in_phase(f, 5)
+        put(f.dir, A, run(A[0], 1, audit_sink=sink))
+        f.commit()
+        env = shim(f, "python3", 'case "$*" in *audit_emitter*) echo "audit_emitter: ALERT: lost" >&2; exit 0 ;; esac')
+        says("it is shown", hook(f, env).returncode == 0 and "AUDIT EVENTS AT RISK: lost" in f.said)
+        in_phase(f, 5)
+        shim(f, "sed", "exit 1")
+        says("or that there was one", hook(f, env).returncode == 0 and "AUDIT EVENTS AT RISK" in f.said)
+    case("an alert whose text cannot be read", alert_lost)
+
+    def block_waits(f, says):
+        """A slow sleep makes 50 rounds longer than 5 seconds."""
+        put(f.dir, ".conductor-cache/conductor_run_phase", f"3 STANDARD soc 2 - {token(A[0])}\n")
+        put(f.dir, A, run(A[0], 4, domain="soc", audit_sink=sink))
+        f.commit()
+        env = shim(f, "python3", 'case "$*" in *gate_shed*) sleep 14 ;; esac')
+        shim(f, "sleep", 'if [ "$1" = 0.1 ]; then sleep 0.4; exit 0; fi')
+        start = time.monotonic()
+        done, took = hook(f, env), 0
+        took = time.monotonic() - start
+        f.said += f" {took:.1f} s"
+        says("at most five seconds, and the time of the check", done.returncode == 2 and took < 9.5)
+    case("a block on a slow machine", block_waits)
+
+    def large(f, says):
+        in_phase(f, 1)
+        put(f.dir, A, run(A[0], 7))
+        f.commit()
+        given = json.dumps({"tool_input": {"file_path": str(f.dir / A), "content": "x" * 10_000_000}})
+        start = time.monotonic()
+        says("is judged", hook(f, given=given).returncode == 2 and "post_ciso" in f.said)
+        f.said = f"{time.monotonic() - start:.1f} s"
+        says("without cat, too", hook(f, shim(f, "cat", "exit 1"), event(f.dir / A)).returncode == 2 and "post_ciso" in f.said)
+    case("10 MB of input", large)
+
 
 def test_token():
     """The recorder names a run as the phase hook does, and takes no cut record for a phase."""
@@ -1343,7 +1545,7 @@ if __name__ == "__main__":
             PEER = older / HOOK.name
             text = HOOK.read_text()
             for new, old in (('_one_run "$FILE_PATH"', ":"), ('if [ -n "$CURR_PHASE" ] && [ -n "$DOUBT" ]; then', "if false; then"),
-                             ("${CACHE_DIR}/conductor_run_phase", "${CACHE_DIR}/conductor_last_phase"), ("_pp _w _r <<<", "_pp _w <<<"),
+                             ("${CACHE_DIR}/conductor_run_phase", "${CACHE_DIR}/conductor_last_phase"), ("_pp _w _r 2>", "_pp _w 2>"),
                              ('RUN="$(_run_token "$STATE_FILE")"', 'RUN=""'), ('"$(_run_token "$1")"', '""')):
                 if text.count(new) != 1:
                     sys.exit(f"the stand-in for an older copy cannot be made: {new!r}")

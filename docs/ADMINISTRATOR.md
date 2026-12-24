@@ -133,6 +133,13 @@ it as `RECLASSIFIED` (audit event `tier_reclassified`). It cannot see who decide
 | Blocked | The message says why. The record stays as it was. |
 | Not checked | The hook says so: a state that nothing can read, or without a phase number. The record stays as it was. |
 
+**Phase numbers** go from 0 to 8 (8 is what follows phase 7), with sub-steps such as 3.5. Any other number is blocked at
+every tier, and so is one longer than 16 characters.
+
+**Which writes are checked:** those of `conductor-state.json` and `workflow-state.json`, also under another spelling on a
+disk that ignores case, through a symbolic link, and through a second name of the same file in the same folder. A file that
+only has a similar name is left alone.
+
 "Not on record" happens when the folder or the file cannot be written, the disk is full, a
 linked folder is away, or the state file changed to another phase, tier, domain or run while
 it was checked. An older, higher phase must not count after that, so while
@@ -184,7 +191,8 @@ kernel. What stays:
 
 Limits:
 
-- The hook does not run for state files written through `Bash`.
+- The hook does not run for state files written through `Bash`. A hard link to the state file from another folder is not
+  recognised.
 - Without `jq`, gate enforcement is disabled with a warning. Without Python, a state that `jq` cannot read is reported
   and not blocked.
 - Claude Code stops the hook after 10 seconds. Then nothing is judged, saved or said. Audit events are sent after the
@@ -193,7 +201,16 @@ Limits:
   `.conductor-phase-not-saved` is there all the same.
 - When something other than the hook puts an older record back (a backup, a volume mounted over `.conductor-cache`), it
   counts if it names the run.
-- When `git status` fails, the hook says `NOT CHECKED whether everything is committed` and goes on.
+- A `workflow_id` that is added or changed during a run makes it another run for the record. The next write is then judged
+  from phase 1: a run whose gates are in the state goes on, a MINOR or TRIVIAL one is blocked once and writes its state once
+  in phase 1. Set the field at the start.
+- Two copies of this version side by side with different gate tables: each judges the same write by its own table. Measured
+  with a gate that only the second copy has, and that is missing. Without an audit sink the second copy blocks. With one,
+  when the copies run one after the other, the second passes and **its extra gate is not asked**: the first copy's audit
+  result has changed the state file, so the second takes the phase as saved by an earlier write. Started together, it blocked
+  in 5 of 5 tries. The same can happen when `shasum` or `stat` fails. With equal tables nothing is lost.
+- The hook reads its input in one piece. 10 MB took well under a second with `cat`, and about 4 seconds when `cat` fails.
+- When `git` fails, the hook says `NOT CHECKED whether everything is committed` and goes on.
 
 ---
 
