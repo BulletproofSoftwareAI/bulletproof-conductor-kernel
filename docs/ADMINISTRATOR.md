@@ -134,11 +134,13 @@ it as `RECLASSIFIED` (audit event `tier_reclassified`). It cannot see who decide
 | Not checked | The hook says so: a state that nothing can read, or without a phase number. The record stays as it was. |
 
 **Phase numbers** go from 0 to 8 (8 is what follows phase 7), with sub-steps such as 3.5. Any other number is blocked at
-every tier, and so is one longer than 16 characters.
+every tier, and so is one longer than 16 characters. The exceptions are `-0` and a number written as text with a sign or
+an exponent, such as `"-1"` or `"1e1"`: that write passes, and the hook says GATES NOT ENFORCED.
 
 **Which writes are checked:** those of `conductor-state.json` and `workflow-state.json`, also under another spelling on a
 disk that ignores case, through a symbolic link, and through a second name of the same file in the same folder. A file that
-only has a similar name is left alone.
+only has a similar name is left alone. When the state file is a link to a file in another folder, a write made directly to
+that other file is not checked, and the hook says nothing.
 
 "Not on record" happens when the folder or the file cannot be written, the disk is full, a
 linked folder is away, or the state file changed to another phase, tier, domain or run while
