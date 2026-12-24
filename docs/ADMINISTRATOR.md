@@ -195,6 +195,8 @@ Limits:
 
 - The hook does not run for state files written through `Bash`. A hard link to the state file from another folder is not
   recognised.
+- A write whose hook input neither `jq` nor Python can read is blocked when that input names the state file itself. When
+  it names a link to the state file, the write passes and the hook says nothing.
 - Without `jq`, gate enforcement is disabled with a warning. Without Python, a state that `jq` cannot read is reported
   and not blocked.
 - Claude Code stops the hook after 10 seconds. Then nothing is judged, saved or said. Audit events are sent after the
