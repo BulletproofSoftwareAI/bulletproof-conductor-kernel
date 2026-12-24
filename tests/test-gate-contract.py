@@ -274,9 +274,17 @@ def _set_path(state, dotted, value):
     node[parts[-1]] = value
 
 
-def own_record(line):
-    """A phase record of base_state()'s run: the fields given, "-" for the others, and the run's id in the sixth."""
-    fields = (str(line).split() + ["-"] * 5)[:5]
+def own_record(line, state=None):
+    """A phase record of base_state()'s run: the fields given, then the tier and domain of `state` (STANDARD and dev
+    when it names no valid one: a record without them counts as none), "-" for the others, and the run's id in the sixth."""
+    tier, domain = (state or {}).get("tier"), (state or {}).get("domain")
+    if tier not in ("TRIVIAL", "MINOR", "STANDARD", "MAJOR", "CRITICAL"):
+        tier = "STANDARD"
+    domain = re.sub(r"\s", "", domain).lower() if isinstance(domain, str) else ""
+    if not re.fullmatch(r"[a-z0-9-]+", domain):
+        domain = "dev"
+    given = str(line).split()
+    fields = (given + ["-", tier, domain, "-", "-"][len(given):])[:5]
     return " ".join([*fields, base64.b64encode(b"2026-08-12T00:00:00Z").decode()]) + "\n"
 
 
@@ -348,7 +356,7 @@ def run_hook(state, prev_phase, extra_files=None, workdir=None, keep=False, path
     if prev_phase is not None:
         os.makedirs(cache, exist_ok=True)
         with open(os.path.join(cache, "conductor_last_phase"), "w") as f:
-            f.write(own_record(prev_phase))
+            f.write(own_record(prev_phase, state))
     for rel, content in (extra_files or {}).items():
         dst = os.path.join(tmp, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -886,7 +894,7 @@ def specials():
     rc1, out1, _ = run_hook(st, 3, workdir=work)
     check("S8/first-write-blocks", rc1, out1, "block")
     cachef = os.path.join(work, ".conductor-cache", "conductor_last_phase")
-    held = Path(cachef).read_text() == own_record(3)
+    held = Path(cachef).read_text() == own_record(3, st)
     RESULTS.append(("S8/cache-NOT-advanced-on-block", held, rc1, "", "held-at-3"))
     if not held:
         print(f"FAIL S8/cache-NOT-advanced-on-block: cache={Path(cachef).read_text()!r}")

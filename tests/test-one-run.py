@@ -570,12 +570,19 @@ def orders(peer):
         def cut_short(f, says):
             f.write(one, 1)
             f.write(one, 2, (1,))
-            for record in ("2", "2 STAND", "2 STANDARD", "2 STANDARD ?", f"2 STAND dev 1 - {token(one[0])}", f"2 STANDARD ? 1 - {token(one[0])}"):
+            for record in ("2", "2 STAND", "2 STANDARD", "2 STANDARD ?", "2 STANDARD d", "2 STANDARD de", "2 STANDARD dev", "2 STANDARD dev 1", f"2 STAND dev 1 - {token(one[0])}", f"2 STANDARD ? 1 - {token(one[0])}"):
                 for what, more in (("a lower tier", {"tier": "MINOR"}), ("another domain", {"domain": "soc"})):
                     if peer == "first" and what == "a lower tier" and record.split()[1:2] != ["STANDARD"]:
                         continue  # the older copy passes it and records the lower tier first (docs/ADMINISTRATOR.md)
                     put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
                     says(f"record {record[:14]!r}: {what} in the same write sheds no gate", not f.write(one, 3, (1,), **more))
+            done = {k: v for k, v in run("x", 3, (1, 2, 3)).items() if k not in ("hardening", "adversarial_review")}
+            for record in ("3 STANDARD d", "3 STANDARD de", "3 STANDARD dev"):
+                f.found(record, **{"a" if one == A else "b": run(one[0], 3, (1, 2))})
+                put(f.dir, one, {**done, "workflow_id": one[0], "current_phase": {"number": 4}, "domain": "soc"})
+                f.commit()
+                says(f"record {record!r}: leaving the dev domain in the same write sheds no gate",
+                     subprocess.run(["bash", str(HOOK)], input=event(f.dir / one), env=f.vars, capture_output=True, text=True, cwd=f.dir).returncode == 2)
         case(f"{one} with its record cut short", cut_short)
 
         def two_starts(f, says):
@@ -597,6 +604,50 @@ def orders(peer):
                  and "Change domain without" not in f.said and "write its state once in phase 1" in f.said)
         if not peer:
             case(f"{one}: the way out after a lower tier", advice)
+
+        def beside_another(f, says):
+            every = (1, 2, 3, 4, 5)
+            f.found(f"3 STANDARD dev 2 - {token('another')}")
+            says("the jump past phase 6 is asked for its gate", not f.write(one, 7, every) and "post_deployment" in f.said
+                 and "OPTIONAL PHASE SKIPPED" not in f.said)
+            says("phase 5 as told, then 7", "write its state once in phase 5" in f.said and f.write(one, 5, every[:4])
+                 and f.write(one, 7, every) and "OPTIONAL PHASE SKIPPED" in f.said)
+            f.found(f"3 STANDARD dev 2 - {token('another')}")
+            says("a state without an id is asked, too", not f.write(one, 7, every, workflow_id=None) and "post_deployment" in f.said)
+        if not peer:
+            case(f"{one} in phase 6 comes into the folder of another run", beside_another)
+
+        def not_saved(f, says):
+            f.write(one, 1)
+            for n in (2, 3, 4, 5):
+                says(f"phase {n} is reached", f.write(one, n, tuple(range(1, n))))
+            cache = f.dir / ".conductor-cache"
+            cache.chmod(0o555)
+            try:
+                f.write(one, 1)
+                says("a step below the old record is no rollback", not f.write(one, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+                says("the block says why", "cannot be saved" in f.said and "no phase is on record" not in f.said)
+                says("and names no step that fails", "write its state once" not in f.said)
+                says("a lower tier sheds nothing", not f.write(one, 3, tier="MINOR"))
+                says("and is told of the folder only", "cannot be saved" in f.said and "Reclassify without" not in f.said
+                     and "write its state once" not in f.said)
+                says("nor does another domain", not f.write(one, 3, domain="soc") and "cannot be saved" in f.said
+                     and "Change domain without" not in f.said and "write its state once" not in f.said)
+                says("nor is phase 6 passed over", not f.write(one, 7, (1, 2, 3, 4, 5)) and "post_deployment" in f.said
+                     and "write its state once" not in f.said)
+                says("a run with its gates goes on", f.write(one, 5, (1, 2, 3, 4)))
+            finally:
+                cache.chmod(0o755)
+            says("and once the folder is right the run goes on", f.write(one, 5, (1, 2, 3, 4)) and f.write(one, 7, (1, 2, 3, 4, 5)))
+        if not peer and os.geteuid():
+            case(f"{one}: its own record in a folder that became read-only", not_saved)
+
+        def one_way_out(f, says):
+            says("a MINOR clone in phase 7 is told one step", not f.write(one, 7, tier="MINOR")
+                 and "write its state once in phase 1" in f.said and "write its state once in phase 5" not in f.said)
+            says("which works", f.write(one, 1, tier="MINOR") and f.write(one, 7, tier="MINOR"))
+        if not peer:
+            case(f"{one}: one block, one way out", one_way_out)
 
         # with one state file at a time nothing is new: these were blocked before and stay so
         def rename_alone(f, says):
@@ -667,6 +718,37 @@ def test_left_behind():
                   (base.OLDER in base.gate(p, "post_implementation")[1]) == (name == "one"))
 
 
+def test_token():
+    """The recorder names a run as the phase hook does, and takes no cut record for a phase."""
+    spec = importlib.util.spec_from_file_location("record_run", ROOT / "scripts" / "record-run.py")
+    recorder = importlib.util.module_from_spec(spec)
+    sys.modules["record_run"] = recorder
+    spec.loader.exec_module(recorder)
+    day, other = "2026-12-23T00:00:00Z", "2026-12-24T00:00:00Z"
+    states = [{"workflow_id": "w"}, {"initiated_at": day}, {"session_started_at": day}, {"workflow_id": "w", "initiated_at": day},
+              {"workflow_id": "w", "session_started_at": day}, {"workflow_id": "w", "session_started_at": other},
+              {"workflow_id": "w", "initiated_at": day, "session_started_at": other},
+              {"workflow_id": "w", "initiated_at": " ", "session_started_at": other},
+              {"workflow_id": "w", "initiated_at": 5}, {"workflow_id": "", "initiated_at": day},
+              {"workflow_id": "\u00e9 \n", "initiated_at": day}, {"workflow_id": "\x1c"}, {"workflow_id": "\u00a0"}, {"workflow_id": "\x0b"}, {}]
+    with tempfile.TemporaryDirectory() as tmp:
+        f, seen = Folder(tmp), []
+        for st in states:
+            put(f.dir, A, {**run("x", 1), "workflow_id": None, **st})
+            f.commit()
+            after(f.dir, A)
+            line = (f.dir / ".conductor-cache/conductor_last_phase").read_text().split()
+            hook, own = (line[5] if len(line) > 5 else ""), recorder._run_token(st)
+            check(f"token: {st}: both write the same", hook == own, (hook, own))
+            seen.append(own)
+        check("token: another session_started_at is another run", seen[4] != seen[5], seen)
+        for record, status in ((f"3 STANDARD dev 2 - {seen[3]}", "older"), ("3 STANDARD dev 2 -", "older"),
+                               ("3 STANDARD de", "judge"), ("3", "judge"), (f"3 STANDARD dev 2 - {token('another')}", "judge")):
+            put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+            got = recorder.design_scope(f.dir, A, {**run("w", 3), **states[3]})[0]
+            check(f"token: record {record[:20]!r}: the design gate says {status}", got == status, got)
+
+
 def test_not_checked():
     """When the check itself cannot run it says so and the rest goes on as before."""
     with tempfile.TemporaryDirectory() as t:
@@ -710,7 +792,7 @@ if __name__ == "__main__":
     for key in ("CONDUCTOR_UNATTENDED", "SESSION_DIR", "CLAUDE_PROJECT_DIR"):
         os.environ.pop(key, None)
     groups = {"test_table": test_table}  # each puts its cases into JOBS
-    for test in (test_early_exits, test_words, test_before_the_write, test_left_behind, test_not_checked):
+    for test in (test_early_exits, test_words, test_before_the_write, test_left_behind, test_token, test_not_checked):
         groups[test.__name__] = lambda test=test: later(test)
     for side in (None, "first", "second"):
         groups[f"orders-{side}"] = lambda side=side: orders(side)

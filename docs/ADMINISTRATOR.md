@@ -120,9 +120,13 @@ is blocked outside the dev domain. A run of tier MINOR or TRIVIAL, or of another
 domain, writes its state once in phase 1 and then goes on in its phase. A clone of
 such a run needs this one step, too.
 
-Nor does anything show then whether the run was in phase 6. A write that passes over
-it is asked for `post_deployment`. If the run was never in phase 6, write its state
+Nor does anything show then, or when the record is another run's, whether the run was
+in phase 6. A write that passes over it is asked for `post_deployment`. If the run was never in phase 6, write its state
 once in phase 5 and then go on; the hook reports `OPTIONAL PHASE SKIPPED`.
+
+When the hook cannot write to `.conductor-cache`, what is on record may be old, so it
+does not count, not even for its own run. Repair the folder first: until then no
+write of the state gets a run past a missing gate.
 
 **What this does not stop:** a run in phase 6 whose record is deleted and whose state
 is then written once in phase 5 passes over `post_deployment`. And a run of a higher tier whose record is deleted and whose
@@ -139,8 +143,11 @@ and the design gate still hold: they keep the higher tier they saw, in
 `.conductor/runs/gate-status.json`, as long as that file is there.
 
 Update `conductor-dev` together with the kernel. An older copy of it runs the same
-hook without these rules. When it runs first, it passes a write that lowers the tier
-over a damaged record, and saves the lower tier before the kernel's hook reads it.
+hook without these rules. It saves its record even when the kernel's hook blocks
+the same write. So beside it, two things that the kernel blocks can still pass, some
+on the first try and the others on the second: a write that lowers the tier over a
+damaged record, and a jump over phase 6 without `post_deployment` in a clone of a run
+that was in phase 6.
 
 Limits: the hook does not run for state files written through `Bash`; without `jq`, gate enforcement is disabled with a
 warning.

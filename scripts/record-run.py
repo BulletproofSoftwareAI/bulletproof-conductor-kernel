@@ -1095,7 +1095,7 @@ def _opted_in(project: Path) -> bool:
 def _run_token(state: dict[str, Any]) -> str:
     """Which run a state names, as hooks/scripts/post-state-write.sh (_run_token) writes it into its phase record."""
     def texts(*keys: str) -> list[str]:
-        return [v for v in map(state.get, keys) if isinstance(v, str) and v.strip()]
+        return [v for v in map(state.get, keys) if isinstance(v, str) and re.search(r"\S|[\x1c-\x1f]", v)]
     ids = texts("initiated_at", "session_started_at")[:1] + texts("workflow_id")
     return base64.b64encode("\n".join(ids).encode("utf-8", "replace")).decode()
 
@@ -1128,8 +1128,8 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: di
             cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
             line = cache.read_text(encoding="utf-8").split()
             last = _phase({"current_phase": {"number": line[0]}})
-            if len(line) > 5 and line[5] != _run_token(disk):
-                last = None  # another run's
+            if len(line) < 5 or (len(line) > 5 and line[5] != _run_token(disk)):
+                last = None  # cut short, or another run's
         except (OSError, ValueError, IndexError):
             last = None
         # where nothing is remembered, the half after the write asks it too: the half before refused a new entry

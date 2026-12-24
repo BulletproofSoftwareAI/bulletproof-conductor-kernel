@@ -215,11 +215,11 @@ _mark_phase_entered() {
 #      that was started is judged, so a failed or skipped one still blocks.
 # A state record can only ADD enforcement here, never remove it: absent records prove
 # nothing (state history and handoffs are optional, and many runs keep neither).
-# With no phase on record (a new clone, a deleted cache) the marker may be gone with the record, so its
-# absence shows nothing either: the phase counts as entered.
+# With no phase on record for this run (a new clone, a deleted cache, another run's folder) the marker may be
+# elsewhere or gone, so its absence shows nothing either: the phase counts as entered.
 _phase_entered() {
     local n="$1" state_file="$2" row g m
-    [ -z "${NO_RECORD:-}" ] || return 0
+    [ -z "${ASK_OPTIONAL:-}" ] || return 0
     local -a ROW
     m="$(_phase_marker "$n")"
     { [ -e "$m" ] || [ -L "$m" ]; } && return 0
@@ -679,9 +679,10 @@ _enforce_phase_gates() {
     # judged by. A legacy one-, two-, three- or four-field cache parses with the
     # missing fields empty and simply carries no baseline for them — the affected
     # checks are then skipped, never guessed. A shorter line is an OLDER WRITER,
-    # not an attack (A2 Step 4).
+    # not an attack (A2 Step 4). Every released writer since has written five fields,
+    # so a shorter line may as well be a cut one: it counts as no record (NO_RECORD).
     local CACHE_PRESENT=0 PREV_PHASE="" PREV_TIER="" PREV_DOMAIN="" CACHE_RAW=""
-    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" SAME_WRITE=0
+    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" SAME_WRITE=0 CACHE_WHOLE=""
     if [ -f "$PHASE_CACHE_FILE" ] && [ ! -L "$PHASE_CACHE_FILE" ]; then
         CACHE_PRESENT=1
         CACHE_RAW="$(cat "$PHASE_CACHE_FILE" 2>/dev/null || printf '')"
@@ -693,6 +694,7 @@ _enforce_phase_gates() {
         # fields is what makes field 3 mean field 3.
         read -r _p _t _d _pp _w _r <<< "$CACHE_RAW" || true
         CACHE_RUN="${_r:-}"
+        CACHE_WHOLE="${_w:-}"
         # Symmetric with _read_phase: the cache holds a phase token written by a
         # previous run, so it gets the same normalisation and the same rejection
         # of anything that is not an integer/decimal.
@@ -741,31 +743,37 @@ _enforce_phase_gates() {
     fi
 
     # The phase on record counts only for the run it names. For another run, for a state without an id, for a record of
-    # an older version, which names none, and with no phase on record (a line without a valid tier or domain is none), this write is judged from phase 1 on. The tier and domain on record still
+    # an older version, which names none, and with no phase on record (a line without a valid tier or domain, or with fewer than five fields, is none; so is one that cannot be replaced, for it may be old), this write is judged from phase 1 on. The tier and domain on record still
     # hold: else a write with a new id could shed the gates.
     local RUN
     RUN="$(_run_token "$STATE_FILE")"
-    local NO_RECORD=""
-    [ -n "$PREV_PHASE" ] && [ -n "$PREV_TIER" ] && [ -n "$PREV_DOMAIN" ] || NO_RECORD=1
+    local NO_RECORD="" ASK_OPTIONAL="" NOT_SAVED="" PHASE_1_FIRST=""
+    [ -n "$PREV_PHASE" ] && [ -n "$PREV_TIER" ] && [ -n "$PREV_DOMAIN" ] && [ -n "$CACHE_WHOLE" ] || NO_RECORD=1
+    if [ ! -d "$CACHE_DIR" ] || [ ! -w "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -d "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
+        NO_RECORD=1
+        NOT_SAVED=1
+    fi
     _others_record() { [ -n "$CURR_PHASE" ] && { [ -n "$NO_RECORD" ] || [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ]; }; }
     if _others_record; then
         PREV_PHASE=1
         _phase_gt 1 "$CURR_PHASE" && PREV_PHASE="$CURR_PHASE"
-        if [ -z "$RUN" ]; then
+        # A line that names no run may be this one's, saved by an older copy of this hook.
+        [ -z "$NO_RECORD" ] && [ -z "$CACHE_RUN" ] || ASK_OPTIONAL=1
+        if [ -n "$NOT_SAVED" ]; then
+            BLOCK_HINT=" The phase cannot be saved, so this and every later write is judged from phase 1 on, with the gates of STANDARD at least and that of phase 6. Repair that first: $CACHE_DIR has to be a folder that the hook can write to, and conductor_last_phase in it a file."
+        elif [ -z "$RUN" ]; then
             BLOCK_HINT=" Every write is judged from phase 1 on, because the state has no \`initiated_at\` that shows whose the phase on record is: add it, as text, with the time the run started."
         else
             BLOCK_HINT=" This write is judged from phase 1 on, because no phase is on record for this run (a new clone, a deleted record, another run or an older version). That lasts until one write has passed."
             [ -z "$CACHE_RUN" ] || { _p=""; CACHE_PREV_PHASE=""; }  # another run's phase 6 is not this one's
-        fi
-        if [ ! -d "$CACHE_DIR" ] || [ ! -w "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -d "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
-            BLOCK_HINT="${BLOCK_HINT} The phase cannot be saved, so this stays until it can: $CACHE_DIR has to be a folder that the hook can write to, and conductor_last_phase in it a file."
         fi
         # With no record nothing shows that the tier or the domain was not lowered just now: STANDARD and dev at least.
         if [ -n "$NO_RECORD" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
             PREV_DOMAIN="dev"
             if [ "$MODE" = "advisory" ]; then
                 MODE="blocking"
-                BLOCK_HINT="${BLOCK_HINT} With no phase on record the gates of STANDARD are asked at every tier. A $TIER run does not need them: write its state once in phase 1, then in its phase."
+                PHASE_1_FIRST=1
+                [ -n "$NOT_SAVED" ] || BLOCK_HINT="${BLOCK_HINT} With no phase on record the gates of STANDARD are asked at every tier. A $TIER run does not need them: write its state once in phase 1, then in its phase."
             fi
         fi
     fi
@@ -817,7 +825,8 @@ _enforce_phase_gates() {
     if [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
         # Judged from phase 1, a change without a phase step would not be on record: only a write in phase 1 helps.
         local NEW_RUN=""
-        [ -z "$BLOCK_HINT" ] || NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
+        [ -z "$BLOCK_HINT" ] || NEW_RUN=" "
+        [ -z "$BLOCK_HINT" ] || [ -n "$NOT_SAVED" ] || NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
         if [ -n "$PREV_TIER" ] && [ "$(_tier_mode "$PREV_TIER")" = "blocking" ] && [ "$MODE" = "advisory" ]; then
             BLOCK_HINT="${BLOCK_HINT}${NEW_RUN}"
             _block "$(jq -cn --arg n "$NEW_RUN" --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
@@ -953,7 +962,8 @@ _enforce_phase_gates() {
                         local _op
                         for _op in $OPTIONAL_PHASES; do
                             case ",$(_gates_for_range "$_op" "$_op")," in *",$gate,"*)
-                                [ -z "$NO_RECORD" ] || HINT=" With no phase on record nothing shows whether this run was in phase $_op, so its gate is asked for. If the run was never in phase $_op, write its state once in phase $((_op - 1)), then go on."
+                                # One way out at a time: a folder to repair or phase 1 to write comes first.
+                                [ -z "$ASK_OPTIONAL" ] || [ -n "$NOT_SAVED$PHASE_1_FIRST" ] || HINT=" With no phase of this run on record nothing shows whether this run was in phase $_op, so its gate is asked for. If the run was never in phase $_op, write its state once in phase $((_op - 1)), then go on."
                                 [ -e "$(_phase_marker "$_op")" ] && HINT=" Phase $_op counts as entered because $(_phase_marker "$_op") is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it." ;;
                             esac
                         done
