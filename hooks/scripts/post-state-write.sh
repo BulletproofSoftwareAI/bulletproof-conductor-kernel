@@ -533,21 +533,39 @@ _run_token() {
 # cache moved TO, and there was nowhere to record the phase it moved FROM.
 #
 # $1 phase, $2 tier, $3 effective domain, $4 prev phase, $5 write id, $6 run.
-# Fail-open: never blocks a state write.
+# Returns 1 when the line is not in place. The record itself is not read back: a peer copy may have replaced it by now.
 _write_cache() {
-    local tmp
-    [ ! -d "$PHASE_CACHE_FILE" ] || return 0  # mv would put the line into the folder
-    tmp="$(mktemp "${CACHE_DIR}/.phase.XXXXXX" 2>/dev/null)" || return 0
-    if ! printf '%s %s %s %s %s%s\n' "$1" "$2" "$3" "${4:--}" "${5:--}" "${6:+ $6}" > "$tmp" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null || true
+    local tmp line
+    line="$(printf '%s %s %s %s %s%s' "$1" "$2" "$3" "${4:--}" "${5:--}" "${6:+ $6}")"
+    [ ! -d "$PHASE_CACHE_FILE" ] || return 1  # mv would put the line into the folder
+    tmp="$(mktemp "${CACHE_DIR}/.phase.XXXXXX" 2>/dev/null)" || return 1
+    if printf '%s\n' "$line" 2>/dev/null > "$tmp" && [ "$(cat "$tmp" 2>/dev/null)" = "$line" ]; then
+        chmod 600 "$tmp" 2>/dev/null || true
+        if { [ ! -L "$PHASE_CACHE_FILE" ] || rm -f "$PHASE_CACHE_FILE" 2>/dev/null; } \
+           && mv -f "$tmp" "$PHASE_CACHE_FILE" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+}
+
+# Save the phase, or make sure that what is on record does not count later: a record that a save could not replace would
+# be believed again once the folder is repaired. It is deleted (that works on a full disk); where it cannot be, the file
+# NOT_SAVED_FILE beside the state says so until a save succeeds. Same arguments as _write_cache.
+_save_phase() {
+    if _write_cache "$@"; then
+        rm -f "$NOT_SAVED_FILE" 2>/dev/null || true
+        [ ! -e "$NOT_SAVED_FILE" ] || _note "The phase is saved, but $NOT_SAVED_FILE cannot be deleted, so every write is judged from phase 1 on: delete it."
         return 0
     fi
-    chmod 600 "$tmp" 2>/dev/null || true
-    if [ -L "$PHASE_CACHE_FILE" ]; then
-        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 0; }
+    rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
+    if [ -d "$CACHE_DIR" ] && { [ ! -x "$CACHE_DIR" ] || [ -e "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; } \
+       && ! { [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ] || : > "$NOT_SAVED_FILE"; } 2>/dev/null; then
+        BLOCK_HINT=""
+        _block "$(jq -cn --arg f "$PHASE_CACHE_FILE" '{decision:"block", reason:"The phase of this write could not be saved, and the older one on record could not be marked as outdated. Repair the folder and delete \($f) before the next write of the state."}')"
     fi
-    mv -f "$tmp" "$PHASE_CACHE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
-    return 0
+    _note "The phase of this write could not be saved in $PHASE_CACHE_FILE (folder or file not writable, or disk full). Until a save succeeds every write is judged from phase 1 on, with the gates of STANDARD at least and that of phase 6."
 }
 
 # Emit one out-of-band audit event through the existing audit_emitter wiring.
@@ -570,6 +588,7 @@ _emit_adhoc_audit() {
 #   conductor-state.json, workflow-state.json  the state files the hook enforces
 #   .conductor/change-log.jsonl                conductor-dev's change tracker
 #   .conductor-cache/...                       the hook's and emitter's cache
+#   .conductor-phase-not-saved                 the hook's note on a failed save
 #   the audit emitter's fallback files, in the exact forms it writes them:
 #     .conductor-audit-outbox.json, .conductor-audit-outbox.lock,
 #     .conductor-audit-outbox.spill-<32 hex>.json,
@@ -593,7 +612,7 @@ _ratchet_dirty() {
         path="${path#"$prefix"}"
         case "$path" in
             conductor-state.json|workflow-state.json|.conductor/change-log.jsonl) continue ;;
-            .conductor-cache|.conductor-cache/*) continue ;;
+            .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved) continue ;;
         esac
         if [[ "$path" =~ $re ]] || [[ "$path" =~ $re_tmp ]]; then
             continue
@@ -628,6 +647,10 @@ _enforce_phase_gates() {
 
     local STATE_FILE="$FILE_PATH"
 
+    # Taken before anything of the state is read: at the save it shows whether a later write came in between.
+    local CURR_WRITE_ID
+    CURR_WRITE_ID="$(_write_identity "$STATE_FILE")" || CURR_WRITE_ID=""
+
     local CURR_PHASE TIER MODE
     CURR_PHASE="$(_read_phase "$STATE_FILE")"
 
@@ -660,15 +683,18 @@ _enforce_phase_gates() {
     MODE="$(_tier_mode "$TIER")"
 
     # H4 fix: per-project cache (no /tmp symlink race vector).
-    # SESSION_DIR overrides if explicitly set by the harness.
+    # One place per project, whatever SESSION_DIR says: with two, a session would believe the older record.
     local STATE_DIR
     STATE_DIR="$(dirname "$STATE_FILE")"
-    local CACHE_DIR="${SESSION_DIR:-${STATE_DIR}/.conductor-cache}"
+    local CACHE_DIR="${STATE_DIR}/.conductor-cache"
     if [ ! -d "$CACHE_DIR" ]; then
         # Without the folder there is no phase on record: judged below, never skipped.
         { mkdir -p "$CACHE_DIR" && chmod 700 "$CACHE_DIR"; } 2>/dev/null || true
     fi
-    local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_last_phase"
+    # A file of this version's own: an older copy of this hook (conductor-dev) goes on with conductor_last_phase, names no
+    # run there and saves even what this one blocks, so its line proves nothing here.
+    local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_run_phase" OLDER_FILE="${CACHE_DIR}/conductor_last_phase"
+    local NOT_SAVED_FILE="${STATE_DIR}/.conductor-phase-not-saved"
     # Refuse to follow symlinks for the cache file: one that cannot be removed is not read
     if [ -L "$PHASE_CACHE_FILE" ]; then
         rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
@@ -676,15 +702,10 @@ _enforce_phase_gates() {
     # H2: the cache line is "<phase> <tier> <domain> <prev_phase> <write_id> <run>". The
     # tier and domain fields are the enforcement baseline the PREVIOUS write was
     # judged under, so a write cannot both move phase and downgrade the rules it is
-    # judged by. A legacy one-, two-, three- or four-field cache parses with the
-    # missing fields empty and simply carries no baseline for them — the affected
-    # checks are then skipped, never guessed. A shorter line is an OLDER WRITER,
-    # not an attack (A2 Step 4). Every released writer since has written five fields,
-    # so a shorter line may as well be a cut one: it counts as no record (NO_RECORD).
-    local CACHE_PRESENT=0 PREV_PHASE="" PREV_TIER="" PREV_DOMAIN="" CACHE_RAW=""
-    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" SAME_WRITE=0 CACHE_WHOLE=""
+    # judged by. A line that lacks a field was cut or damaged: it counts as no record (DOUBT below).
+    local PREV_PHASE="" PREV_TIER="" PREV_DOMAIN="" CACHE_RAW=""
+    local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" RECORD_PHASE=""
     if [ -f "$PHASE_CACHE_FILE" ] && [ ! -L "$PHASE_CACHE_FILE" ]; then
-        CACHE_PRESENT=1
         CACHE_RAW="$(cat "$PHASE_CACHE_FILE" 2>/dev/null || printf '')"
         local _p _t _d _pp _w _r
         # SIX names, not three. `read` funnels every field past the LAST name into
@@ -694,11 +715,11 @@ _enforce_phase_gates() {
         # fields is what makes field 3 mean field 3.
         read -r _p _t _d _pp _w _r <<< "$CACHE_RAW" || true
         CACHE_RUN="${_r:-}"
-        CACHE_WHOLE="${_w:-}"
         # Symmetric with _read_phase: the cache holds a phase token written by a
         # previous run, so it gets the same normalisation and the same rejection
         # of anything that is not an integer/decimal.
         PREV_PHASE="$(_norm_phase "${_p:-}")"
+        RECORD_PHASE="$PREV_PHASE"  # PREV_PHASE may become field 4 below
         case "${_t:-}" in
             TRIVIAL|MINOR|STANDARD|MAJOR|CRITICAL) PREV_TIER="$_t" ;;
         esac
@@ -734,41 +755,38 @@ _enforce_phase_gates() {
     # written by a peer copy evaluating THIS SAME WRITE, not by an earlier write.
     # In that case field 4 is the real PREV_PHASE, and this copy re-evaluates the
     # same transition the first copy evaluated — under its own table.
-    local CURR_WRITE_ID
-    CURR_WRITE_ID="$(_write_identity "$STATE_FILE")" || CURR_WRITE_ID=""
     if [ -n "$CACHE_WRITE_ID" ] && [ -n "$CURR_WRITE_ID" ] \
        && [ "$CACHE_WRITE_ID" = "$CURR_WRITE_ID" ]; then
-        SAME_WRITE=1
         PREV_PHASE="$CACHE_PREV_PHASE"
     fi
 
-    # The phase on record counts only for the run it names. For another run, for a state without an id, for a record of
-    # an older version, which names none, and with no phase on record (a line without a valid tier or domain, or with fewer than five fields, is none; so is one that cannot be replaced, for it may be old), this write is judged from phase 1 on. The tier and domain on record still
-    # hold: else a write with a new id could shed the gates.
-    local RUN
+    # THE RULE: a phase record counts only when it is whole, names this run, and no save has failed since it was written.
+    # With any doubt (DOUBT) nothing of it is used, tier and domain included: the write is judged from phase 1 on, with
+    # the gates of STANDARD at least, those of the dev domain and that of phase 6, until one write has passed and is saved.
+    local RUN DOUBT="" ASK_OPTIONAL="" NOT_SAVED="" PHASE_1_FIRST=""
     RUN="$(_run_token "$STATE_FILE")"
-    local NO_RECORD="" ASK_OPTIONAL="" NOT_SAVED="" PHASE_1_FIRST=""
-    [ -n "$PREV_PHASE" ] && [ -n "$PREV_TIER" ] && [ -n "$PREV_DOMAIN" ] && [ -n "$CACHE_WHOLE" ] || NO_RECORD=1
+    if [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ] || [ -z "$RECORD_PHASE" ] || [ -z "$PREV_TIER" ] || [ -z "$PREV_DOMAIN" ] \
+       || [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ]; then
+        DOUBT=1
+    fi
     if [ ! -d "$CACHE_DIR" ] || [ ! -w "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -d "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
-        NO_RECORD=1
+        DOUBT=1
         NOT_SAVED=1
     fi
-    _others_record() { [ -n "$CURR_PHASE" ] && { [ -n "$NO_RECORD" ] || [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ]; }; }
-    if _others_record; then
-        PREV_PHASE=1
+    if [ -n "$CURR_PHASE" ] && [ -n "$DOUBT" ]; then
+        PREV_PHASE=1 PREV_TIER="" PREV_DOMAIN="" CACHE_PREV_PHASE="" RECORD_PHASE="" ASK_OPTIONAL=1
         _phase_gt 1 "$CURR_PHASE" && PREV_PHASE="$CURR_PHASE"
-        # A line that names no run may be this one's, saved by an older copy of this hook.
-        [ -z "$NO_RECORD" ] && [ -z "$CACHE_RUN" ] || ASK_OPTIONAL=1
         if [ -n "$NOT_SAVED" ]; then
-            BLOCK_HINT=" The phase cannot be saved, so this and every later write is judged from phase 1 on, with the gates of STANDARD at least and that of phase 6. Repair that first: $CACHE_DIR has to be a folder that the hook can write to, and conductor_last_phase in it a file."
+            BLOCK_HINT=" The phase cannot be saved, so this and every later write is judged from phase 1 on, with the gates of STANDARD at least and that of phase 6. Repair that first: $CACHE_DIR has to be a folder that the hook can write to, and ${PHASE_CACHE_FILE##*/} in it a file."
         elif [ -z "$RUN" ]; then
             BLOCK_HINT=" Every write is judged from phase 1 on, because the state has no \`initiated_at\` that shows whose the phase on record is: add it, as text, with the time the run started."
+        elif [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ]; then
+            BLOCK_HINT=" This write is judged from phase 1 on, because the phase of an earlier write could not be saved. That lasts until one write has passed and is saved: $PHASE_CACHE_FILE has to be a file that can be replaced, and the disk not full."
         else
             BLOCK_HINT=" This write is judged from phase 1 on, because no phase is on record for this run (a new clone, a deleted record, another run or an older version). That lasts until one write has passed."
-            [ -z "$CACHE_RUN" ] || { _p=""; CACHE_PREV_PHASE=""; }  # another run's phase 6 is not this one's
         fi
-        # With no record nothing shows that the tier or the domain was not lowered just now: STANDARD and dev at least.
-        if [ -n "$NO_RECORD" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
+        # Nothing shows that the tier or the domain was not lowered just now.
+        if [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
             PREV_DOMAIN="dev"
             if [ "$MODE" = "advisory" ]; then
                 MODE="blocking"
@@ -779,13 +797,15 @@ _enforce_phase_gates() {
     fi
 
     # ---- Optional phases: remember every one this hook has seen ----------------
-    # Recorded before any gate is judged, on every write (a blocked
-    # one included): the phase of this write, and both phases the cache line names
-    # (a cache written by an older hook still shows a phase-6 write in field 1 or 4,
-    # e.g. "5 ... 6 <id>" after a 6 -> 5 rollback).
-    local _op _seen
+    # Recorded before any gate is judged, on every write (a blocked one included): the phase of this write, and both
+    # phases that the record names. Before this version's first save the older versions' line is asked as well (field 1
+    # or 4, e.g. "5 ... 6 <id>" after a 6 -> 5 rollback): it can only add the gate.
+    local _op _seen _o1="" _o4="" _rest
+    if [ ! -e "$PHASE_CACHE_FILE" ] && [ -f "$OLDER_FILE" ] && [ ! -L "$OLDER_FILE" ]; then
+        read -r _o1 _rest _rest _o4 _rest 2>/dev/null < "$OLDER_FILE" || true
+    fi
     for _op in $OPTIONAL_PHASES; do
-        for _seen in "$CURR_PHASE" "$(_norm_phase "${_p:-}")" "$CACHE_PREV_PHASE"; do
+        for _seen in "$CURR_PHASE" "$RECORD_PHASE" "$CACHE_PREV_PHASE" "$(_norm_phase "$_o1")" "$(_norm_phase "$_o4")"; do
             [ -n "$_seen" ] && [ "$(_phase_int "$_seen")" = "$_op" ] && _mark_phase_entered "$_op"
         done
     done
@@ -828,9 +848,8 @@ _enforce_phase_gates() {
         [ -z "$BLOCK_HINT" ] || NEW_RUN=" "
         [ -z "$BLOCK_HINT" ] || [ -n "$NOT_SAVED" ] || NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
         if [ -n "$PREV_TIER" ] && [ "$(_tier_mode "$PREV_TIER")" = "blocking" ] && [ "$MODE" = "advisory" ]; then
-            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN}"
-            _block "$(jq -cn --arg n "$NEW_RUN" --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
-                '{decision:"block", reason:"Phase transition blocked: tier downgraded from \($pt) to \($nt) in the same write that moves phase \($f) -> \($t).\(if $n == "" then " Reclassify without moving phase, then transition." else "" end)"}')"
+            _block "$(jq -cn --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
+                '{decision:"block", reason:"Phase transition blocked: tier downgraded from \($pt) to \($nt) in the same write that moves phase \($f) -> \($t). Reclassify without moving phase, then transition."}')"
         fi
         if [ "$PREV_DOMAIN" = "dev" ] && [ "$DOMAIN" != "dev" ]; then
             BLOCK_HINT="${BLOCK_HINT}${NEW_RUN}"
@@ -1045,12 +1064,15 @@ _enforce_phase_gates() {
     # transitioned FROM and the identity of this write — written atomically.
     #
     # PREV_PHASE is recorded as it stood AT EVALUATION TIME, which is exactly the
-    # value this copy judged the transition against. When SAME_WRITE is set that is
-    # already field 4 of the line being replaced, so a peer copy writing after this
-    # one reproduces the identical line and a third copy still re-evaluates the
+    # value this copy judged the transition against. For a peer's line on this same
+    # write that is already field 4, so a peer copy writing after this one
+    # reproduces the identical line and a third copy still re-evaluates the
     # same transition. The write is idempotent across any number of copies.
-    if [ -n "$CURR_PHASE" ]; then
-        _write_cache "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID" "$RUN"
+    #
+    # A state that changed while this copy judged it is a later write's: that one's own hook saves its phase, and this
+    # one must not put an older phase over it.
+    if [ -n "$CURR_PHASE" ] && [ "$(_write_identity "$STATE_FILE")" = "$CURR_WRITE_ID" ]; then
+        _save_phase "$CURR_PHASE" "$TIER" "$DOMAIN" "$PREV_PHASE" "$CURR_WRITE_ID" "$RUN"
     fi
 
     return 0

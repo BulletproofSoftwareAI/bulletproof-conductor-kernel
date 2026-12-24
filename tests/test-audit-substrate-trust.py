@@ -177,7 +177,7 @@ def run_hook(project, state, config_path):
     Path(sp).write_text(json.dumps(state, indent=2))
     os.makedirs(os.path.join(project, ".conductor-cache"), exist_ok=True)
     own = base64.b64encode(state["initiated_at"].encode()).decode()
-    Path(project, ".conductor-cache", "conductor_last_phase").write_text(f"3 MINOR dev - - {own}\n")
+    Path(project, ".conductor-cache", "conductor_run_phase").write_text(f"3 MINOR dev - - {own}\n")
     env = dict(os.environ)
     env.pop("SESSION_DIR", None)
     env[ENV_KEY] = config_path if config_path else os.path.join(BASE, "no-such-config.json")

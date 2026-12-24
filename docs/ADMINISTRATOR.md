@@ -96,17 +96,27 @@ file outside the project until then. Without Python the hook cannot tell: it say
 Two commands still write with two runs: `record-run.py exec`, whose record no gate
 accepts, and `review-budget.py`, which works on the state file named in its call.
 
-**Whose phase is on record.** The hook keeps the last phase in
-`.conductor-cache/conductor_last_phase`, with the run it belongs to: `initiated_at`
+**Whose phase is on record.** The hook keeps the last phase, its tier and its domain in
+`.conductor-cache/conductor_run_phase`, with the run they belong to: `initiated_at`
 (else `session_started_at`) and `workflow_id` of the state. Two runs in which all of
-these are the same count as one, so give every run its own `initiated_at`. When the record names
-another run or none, or when there is no record (a new clone, a deleted or damaged
-file, a folder the hook cannot write to), the write is judged from phase 1 on: every
-gate of the phases before has to be satisfied, and everything has to be committed. That lasts until one
-write has passed. A state without any of the three is judged so on every write; the
-block names `initiated_at` as the way out. A write that also lowers the tier, or
-leaves the dev domain, is blocked while the record holds the higher one: when it is
-another run, write its state once in phase 1, then in its phase.
+these are the same count as one, so give every run its own `initiated_at`.
+
+One rule decides whether the record counts: **it has to be whole, name this run, and no
+save may have failed since.** With any doubt nothing of it is used. That is so in a new
+clone, after the file was deleted or damaged, when the record names another run or none,
+and after a failed save. The write is then judged from phase 1 on:
+
+- Every gate of the phases before has to be satisfied, and everything has to be committed.
+- The gates of STANDARD are asked at every tier, and a run outside the dev domain is
+  blocked, because nothing shows whether the tier or the domain was changed just now. A
+  run of tier MINOR or TRIVIAL, or of another domain, writes its state once in phase 1 and
+  then goes on in its phase.
+- A write that passes over phase 6 is asked for `post_deployment`, because nothing shows
+  whether the run was there. If it never was, write its state once in phase 5 and then go
+  on; the hook reports `OPTIONAL PHASE SKIPPED`.
+
+That lasts until one write has passed and is saved. A state without any of the three
+fields is judged so on every write; the block names `initiated_at` as the way out.
 
 A block names every missing gate at once. **At the STANDARD, MAJOR and CRITICAL
 tiers there is no way to pass one gate by hand**: deleting the record, which used to
@@ -114,23 +124,22 @@ skip one check, no longer does. What stays is a lower tier for the whole run: an
 operator who decides that writes it without changing the phase, and the hook reports
 it as `RECLASSIFIED` (audit event `tier_reclassified`). It cannot see who decided.
 
-Without a record nothing shows whether the tier or the domain was changed just now.
-So a write after phase 1 is then asked for the gates of STANDARD at every tier, and
-is blocked outside the dev domain. A run of tier MINOR or TRIVIAL, or of another
-domain, writes its state once in phase 1 and then goes on in its phase. A clone of
-such a run needs this one step, too.
+**When a phase cannot be saved** (folder or file not writable, disk full), the hook says
+so. The older phase on record must not count after the repair, so the hook deletes the
+record. When that is not possible either, it puts the empty file
+`.conductor-phase-not-saved` beside the state file. While that file is there no record
+counts; the next successful save removes it. It is no uncommitted work for the hook, and
+it does not belong in a commit. When even this file cannot be written, the write is
+blocked, and the block says to delete the record as part of the repair: a record that is
+kept there counts again. Repair the folder first: until then no write of the state gets a
+run past a missing gate.
 
-Nor does anything show then, or when the record is another run's, whether the run was
-in phase 6. A write that passes over it is asked for `post_deployment`. If the run was never in phase 6, write its state
-once in phase 5 and then go on; the hook reports `OPTIONAL PHASE SKIPPED`.
+`SESSION_DIR` has no effect on the record: there is one per project.
 
-When the hook cannot write to `.conductor-cache`, what is on record may be old, so it
-does not count, not even for its own run. Repair the folder first: until then no
-write of the state gets a run past a missing gate.
-
-**What this does not stop:** a run in phase 6 whose record is deleted and whose state
-is then written once in phase 5 passes over `post_deployment`. And a run of a higher tier whose record is deleted and whose
-state is then written once in phase 1 as MINOR goes on without its phase gates. That
+**What this does not stop:** a run in phase 6 whose record folder is deleted and whose
+state is then written once in phase 5 passes over `post_deployment`. And a run of a
+higher tier whose record is deleted, or replaced by another run's, and whose state is
+then written once in phase 1 as MINOR goes on without its phase gates. That
 is the same step as for a real MINOR run, and with no earlier tier on record it is
 not reported as `RECLASSIFIED`. You can notice it afterwards:
 
@@ -142,12 +151,18 @@ In a project with `.conductor/checks.json` or `.conductor/design.json` the code 
 and the design gate still hold: they keep the higher tier they saw, in
 `.conductor/runs/gate-status.json`, as long as that file is there.
 
-Update `conductor-dev` together with the kernel. An older copy of it runs the same
-hook without these rules. It saves its record even when the kernel's hook blocks
-the same write. So beside it, two things that the kernel blocks can still pass, some
-on the first try and the others on the second: a write that lowers the tier over a
-damaged record, and a jump over phase 6 without `post_deployment` in a clone of a run
-that was in phase 6.
+Update `conductor-dev` together with the kernel. An older copy of it runs the same hook
+without these rules and with a record of its own, `.conductor-cache/conductor_last_phase`.
+The kernel's hook does not judge by that file, so the older copy opens nothing in the
+kernel. What stays:
+
+- The older copy judges by its own rules and may print messages that do not fit, for
+  example a `COLD START`, or block a write that the kernel lets pass. For a write to
+  pass, both have to let it.
+- Without the kernel's hook, the older copy alone gives none of these guarantees.
+- Before the kernel's first save in a project, the older record is read for two things: a
+  phase 6 in it adds the gate `post_deployment`, and a whole record of Phase 3 or later is
+  the design gate's sign of a run that started before that gate (`docs/DESIGN-GATE.md`).
 
 Limits: the hook does not run for state files written through `Bash`; without `jq`, gate enforcement is disabled with a
 warning.

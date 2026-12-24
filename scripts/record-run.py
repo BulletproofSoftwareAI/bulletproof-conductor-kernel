@@ -1097,7 +1097,26 @@ def _run_token(state: dict[str, Any]) -> str:
     def texts(*keys: str) -> list[str]:
         return [v for v in map(state.get, keys) if isinstance(v, str) and re.search(r"\S|[\x1c-\x1f]", v)]
     ids = texts("initiated_at", "session_started_at")[:1] + texts("workflow_id")
-    return base64.b64encode("\n".join(ids).encode("utf-8", "replace")).decode()
+    # half of a surrogate pair is U+FFFD, as jq reads it
+    return base64.b64encode(re.sub("[\ud800-\udfff]", "\ufffd", "\n".join(ids)).encode()).decode()
+
+
+def _phase_on_record(project: Path, state: dict[str, Any]) -> float | None:
+    """The phase that the kernel's phase record holds for this run, None without a whole one. The record of this version
+    decides alone where there is one. Else that of an older version, which names no run, is the sign of an older run."""
+    folder = project / ".conductor-cache"
+    own = folder / "conductor_run_phase"
+    older = Path(os.environ.get("SESSION_DIR") or folder) / "conductor_last_phase"
+    named = os.path.lexists(own)
+    try:
+        line = (own if named else older).read_text(encoding="utf-8").split()
+    except (OSError, ValueError):
+        return None
+    if len(line) < 5 or line[1] not in ADVISORY_TIERS | BLOCKING_TIERS or not re.fullmatch(r"[a-z0-9-]+", line[2]):
+        return None  # cut short or damaged
+    if (named or len(line) > 5) and line[5:] != [_run_token(state)]:
+        return None  # another run's, or of a state without an id
+    return _phase({"current_phase": {"number": line[0]}})
 
 
 def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: dict[str, Any] | None = None,
@@ -1124,14 +1143,7 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: di
     mine = next((m for k, m in seen.items() if k.split("#")[0] == state_name and _same_run(m, disk)), {})
     was = status = mine.get("status")
     if was is None:
-        try:
-            cache = Path(os.environ.get("SESSION_DIR") or project / ".conductor-cache") / "conductor_last_phase"
-            line = cache.read_text(encoding="utf-8").split()
-            last = _phase({"current_phase": {"number": line[0]}})
-            if len(line) < 5 or (len(line) > 5 and line[5] != _run_token(disk)):
-                last = None  # cut short, or another run's
-        except (OSError, ValueError, IndexError):
-            last = None
+        last = _phase_on_record(project, disk)
         # where nothing is remembered, the half after the write asks it too: the half before refused a new entry
         ask = _judged(disk) and not (landed and _opted_in(project))
         status = "older" if ask and min(_phase(disk) or 0, last or 0) >= 3 else "seen"

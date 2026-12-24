@@ -60,7 +60,7 @@ def run(name, phase, passed=(), **more):
     if 3 in passed:
         st |= {"builder_readback": {"verdict": "PROCEED"}, "hardening": {"status": "completed"},
                "adversarial_review": {"status": "completed"}}
-    return st
+    return {**st, **more}
 
 
 def event(path, new=None):
@@ -113,9 +113,9 @@ class Folder:
         ok, self.said = pre(self.dir, name, run(name[0], *state, **more))
         return ok and self.write(name, *state, **more)
 
-    def found(self, record, **states):
-        """The folder as an update finds it: nothing of it was written through this version's hooks."""
-        put(self.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+    def found(self, record, older=False, **states):
+        """The folder with this record in it, in the file of this version's hook or in the older versions' one."""
+        put(self.dir, f".conductor-cache/conductor_{'last' if older else 'run'}_phase", record + "\n")
         for name, st in states.items():
             put(self.dir, {"a": A, "b": B}[name], st)
         self.commit()
@@ -299,8 +299,7 @@ def orders(peer):
             says("which stays blocked", not f.write(one, 3, (1,)))
             says("a jump is judged by every phase it passes", not f.write(one, 4, (1, 3)) and "spec_alignment" in f.said)
             says("with its gates it goes on", f.write(one, 3, (1, 2)))
-            passed = (1, 2) if peer else ()  # beside an older copy every write is judged from phase 1: its record names no run
-            says("and is judged as always from then on", f.write(one, 3, passed) and not f.write(one, 4, (1, 2))
+            says("and is judged as always from then on", f.write(one, 3) and not f.write(one, 4, (1, 2))
                  and "builder_readback" in f.said)
             f.back(other)
             says("the other back again: refused", not f.write(one, 3, (1, 2)) and TWO in f.said)
@@ -339,9 +338,8 @@ def orders(peer):
             f.write(one, 2, (1,))
             f.write(other, 2, tier="MINOR")
             f.away(one)
-            if not peer:  # an older copy has put the refused write's tier on record
-                says("a tier below the one on record moves no phase, and the block says how to go on",
-                     not f.write(other, 3, tier="MINOR") and "tier downgraded" in f.said and "write its state once in phase 1" in f.said)
+            says("without a record of its own it is asked for every gate, and the block says how to go on",
+                 not f.write(other, 3, tier="MINOR") and "post_ciso" in f.said and "write its state once in phase 1" in f.said)
             says("written once in phase 1, the MINOR run is not held to the other's tier",
                  f.write(other, 1, tier="MINOR") and f.write(other, 3, tier="MINOR"))
         case(f"{other} is MINOR beside {one}", small)
@@ -415,15 +413,12 @@ def orders(peer):
 
         def alone(f, says):
             says("starts", f.full(one, 1))
-            says("is blocked without its gates", not f.write(one, 2) and "post_ciso" in f.said and (peer or "on record" not in f.said))
+            says("is blocked without its gates", not f.write(one, 2) and "post_ciso" in f.said and "on record" not in f.said)
             says("goes on with them", f.write(one, 2, (1,)) and f.write(one, 3, (1, 2)))
-            if peer:
-                says("is judged from phase 1 beside an older copy", not f.write(one, 3, (2,)) and "from phase 1 on" in f.said)
-            else:
-                put(f.dir, "src.py", "x = 1\n")
-                put(f.dir, one, run(one[0], 3, (1, 2), note="n"))
-                says("works in its phase without a commit", after(f.dir, one)[0] == 0)
-                says("steps back", f.write(one, 2, (1,)) and "ROLLBACK" in f.said)
+            put(f.dir, "src.py", "x = 1\n")
+            put(f.dir, one, run(one[0], 3, (1, 2), note="n"))
+            says("works in its phase without a commit", after(f.dir, one)[0] == 0)
+            says("steps back", f.write(one, 2, (1,)) and "ROLLBACK" in f.said)
             says("a new run in the same file starts", f.write(one, 1, workflow_id="next", tier="MINOR"))
         case(f"only {one}", alone)
 
@@ -441,8 +436,7 @@ def orders(peer):
             says("and then works without a commit as always", after(f.dir, one)[0] == 0)
             says("and its next step is judged as always", not f.write(one, 4, (1, 2)) and "builder_readback" in f.said
                  and "on record" not in f.said)
-        if not peer:
-            case(f"update in the middle of {one}", in_the_middle)
+        case(f"update in the middle of {one}", in_the_middle)
 
         def gates_missing(f, says):
             f.found("4 STANDARD dev 3 -", **{a: run(one[0], 4, (2, 3))})
@@ -452,7 +446,7 @@ def orders(peer):
         case(f"update of {one} that skipped a gate at a cold start or a lower tier", gates_missing)
 
         def phase_6(f, says):
-            f.found("6 STANDARD dev 5 -", **{a: run(one[0], 6, (1, 2, 3, 4, 5))})
+            f.found("6 STANDARD dev 5 -", True, **{a: run(one[0], 6, (1, 2, 3, 4, 5))})
             says("phase 6 is not forgotten", not f.write(one, 7, (1, 2, 3, 4, 5)) and "post_deployment" in f.said)
         case(f"update of {one} in phase 6", phase_6)
 
@@ -474,14 +468,14 @@ def orders(peer):
             f.write(one, 1)
             f.write(one, 2, (1,))
             for what, more in (("another id", {"workflow_id": "new"}), ("no id", {"workflow_id": None})):
-                says(f"{what} and a lower tier in one write shed no gate", not f.write(one, 3, tier="MINOR", **more) and "tier downgraded" in f.said)
+                says(f"{what} and a lower tier in one write shed no gate", not f.write(one, 3, tier="MINOR", **more) and "post_ciso" in f.said)
                 says(f"{what} and another domain neither", not f.write(one, 3, (1,), domain="soc", **more) and "domain changed" in f.said)
         case(f"{one} changes its id", shed)
 
         def new_folder(f, says):
             says("no phase on record: judged from phase 1", not f.full(one, 2) and "post_ciso" in f.said and "from phase 1 on" in f.said)
             says("a run with its gates goes on at once", f.write(one, 3, (1, 2)))
-            (f.dir / ".conductor-cache/conductor_last_phase").unlink()
+            (f.dir / ".conductor-cache/conductor_run_phase").unlink()
             says("a deleted record skips nothing, and every missing gate is named", not f.write(one, 4, (2,)) and all(
                 g in f.said for g in ("post_ciso", "post_extraction", "builder_readback", "post_implementation", "hardening", "adversarial_review")))
             says("and nothing on a second try", not f.write(one, 4, (2,)))
@@ -491,7 +485,7 @@ def orders(peer):
             for tier in ("MINOR", "TRIVIAL"):
                 says(f"{tier}: a first write in phase 3 is asked for the gates of STANDARD and the block says the way out",
                      not f.write(one, 3, tier=tier) and "spec_alignment" in f.said and "write its state once in phase 1" in f.said)
-                says(f"{tier}: again on a second try" , peer or not f.write(one, 3, tier=tier))
+                says(f"{tier}: again on a second try", not f.write(one, 3, tier=tier))
                 says(f"{tier}: written once in phase 1 it goes on", f.write(one, 1, tier=tier) and "phase 1 on" not in f.said
                      and "RECLASSIFIED" not in f.said and f.write(one, 3, tier=tier))
                 shutil.rmtree(f.dir / ".conductor-cache")
@@ -502,11 +496,11 @@ def orders(peer):
             f.write(one, 2, (1,))
             for what, more in (("the tier", {"tier": "MINOR"}), ("the tier and the id", {"tier": "TRIVIAL", "workflow_id": "new"}),
                                ("the domain", {"domain": "soc"})):
-                record = f.dir / ".conductor-cache/conductor_last_phase"
+                record = f.dir / ".conductor-cache/conductor_run_phase"
                 record.unlink()
                 says(f"deleting the record and lowering {what} skips no gate", not f.write(one, 3, (1,), **more)
                      and "write its state once in phase 1" in f.said)
-                put(f.dir, ".conductor-cache/conductor_last_phase", f"x MINOR soc 2 - {token(one[0])}\n")
+                put(f.dir, ".conductor-cache/conductor_run_phase", f"x MINOR soc 2 - {token(one[0])}\n")
                 says(f"nor does a record that cannot be read ({what})", not f.write(one, 3, (1,), **more))
         case(f"{one} with its record deleted and its tier lowered", lowered)
 
@@ -525,9 +519,8 @@ def orders(peer):
                     says("with the gate it goes on", f.write(one, 7, every, verification_status={
                         g: "pass" for g in ("post_deployment", *sum((GATES[n] for n in every), ()))}))
             return steps
-        if not peer:
-            case(f"{one} cloned in phase 6", cloned(6))
-            case(f"{one} cloned in phase 5", cloned(5))
+        case(f"{one} cloned in phase 6", cloned(6))
+        case(f"{one} cloned in phase 5", cloned(5))
 
         def no_place(make, undo):
             def steps(f, says):
@@ -545,36 +538,33 @@ def orders(peer):
             return steps
 
         def record_is_folder(d):
-            (d / "conductor_last_phase").mkdir(parents=True)
+            (d / "conductor_run_phase").mkdir(parents=True)
 
         def read_only(link):
             def make(d):
                 d.mkdir()
                 if link:  # it names a record that would open phase 3
                     (d.parent.parent / "planted").write_text(f"3 STANDARD dev 2 - {token(one[0])}\n")
-                    (d / "conductor_last_phase").symlink_to(d.parent.parent / "planted")
+                    (d / "conductor_run_phase").symlink_to(d.parent.parent / "planted")
                 d.chmod(0o555)
             return make
 
         def writable(d):
             d.chmod(0o755)
             shutil.rmtree(d)
-        if not peer:
-            for what, make, undo in (("a file", lambda d: d.write_text("x"), Path.unlink),
-                                     ("a dangling link", lambda d: d.symlink_to(d.parent / "gone" / "x"), Path.unlink),
-                                     ("a folder with a folder as record", record_is_folder, shutil.rmtree),
-                                     *([("read-only", read_only(False), writable), ("read-only with a link as record", read_only(True), writable)]
-                                       if os.geteuid() else [])):
-                case(f"{one}: .conductor-cache is {what}", no_place(make, undo))
+        for what, make, undo in (("a file", lambda d: d.write_text("x"), Path.unlink),
+                                 ("a dangling link", lambda d: d.symlink_to(d.parent / "gone" / "x"), Path.unlink),
+                                 ("a folder with a folder as record", record_is_folder, shutil.rmtree),
+                                 *([("read-only", read_only(False), writable), ("read-only with a link as record", read_only(True), writable)]
+                                   if os.geteuid() else [])):
+            case(f"{one}: .conductor-cache is {what}", no_place(make, undo))
 
         def cut_short(f, says):
             f.write(one, 1)
             f.write(one, 2, (1,))
             for record in ("2", "2 STAND", "2 STANDARD", "2 STANDARD ?", "2 STANDARD d", "2 STANDARD de", "2 STANDARD dev", "2 STANDARD dev 1", f"2 STAND dev 1 - {token(one[0])}", f"2 STANDARD ? 1 - {token(one[0])}"):
                 for what, more in (("a lower tier", {"tier": "MINOR"}), ("another domain", {"domain": "soc"})):
-                    if peer == "first" and what == "a lower tier" and record.split()[1:2] != ["STANDARD"]:
-                        continue  # the older copy passes it and records the lower tier first (docs/ADMINISTRATOR.md)
-                    put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+                    put(f.dir, ".conductor-cache/conductor_run_phase", record + "\n")
                     says(f"record {record[:14]!r}: {what} in the same write sheds no gate", not f.write(one, 3, (1,), **more))
             done = {k: v for k, v in run("x", 3, (1, 2, 3)).items() if k not in ("hardening", "adversarial_review")}
             for record in ("3 STANDARD d", "3 STANDARD de", "3 STANDARD dev"):
@@ -602,8 +592,7 @@ def orders(peer):
                  and "Reclassify without" not in f.said and "write its state once in phase 1" in f.said)
             says("the same for the domain", not f.write(one, 3, domain="soc", workflow_id="new")
                  and "Change domain without" not in f.said and "write its state once in phase 1" in f.said)
-        if not peer:
-            case(f"{one}: the way out after a lower tier", advice)
+        case(f"{one}: the way out after a lower tier", advice)
 
         def beside_another(f, says):
             every = (1, 2, 3, 4, 5)
@@ -614,8 +603,7 @@ def orders(peer):
                  and f.write(one, 7, every) and "OPTIONAL PHASE SKIPPED" in f.said)
             f.found(f"3 STANDARD dev 2 - {token('another')}")
             says("a state without an id is asked, too", not f.write(one, 7, every, workflow_id=None) and "post_deployment" in f.said)
-        if not peer:
-            case(f"{one} in phase 6 comes into the folder of another run", beside_another)
+        case(f"{one} in phase 6 comes into the folder of another run", beside_another)
 
         def not_saved(f, says):
             f.write(one, 1)
@@ -639,15 +627,14 @@ def orders(peer):
             finally:
                 cache.chmod(0o755)
             says("and once the folder is right the run goes on", f.write(one, 5, (1, 2, 3, 4)) and f.write(one, 7, (1, 2, 3, 4, 5)))
-        if not peer and os.geteuid():
+        if os.geteuid():
             case(f"{one}: its own record in a folder that became read-only", not_saved)
 
         def one_way_out(f, says):
             says("a MINOR clone in phase 7 is told one step", not f.write(one, 7, tier="MINOR")
                  and "write its state once in phase 1" in f.said and "write its state once in phase 5" not in f.said)
             says("which works", f.write(one, 1, tier="MINOR") and f.write(one, 7, tier="MINOR"))
-        if not peer:
-            case(f"{one}: one block, one way out", one_way_out)
+        case(f"{one}: one block, one way out", one_way_out)
 
         # with one state file at a time nothing is new: these were blocked before and stay so
         def rename_alone(f, says):
@@ -713,9 +700,279 @@ def test_left_behind():
         check("left behind: a record without a run is a sign of a run older than the design gate", base.OLDER in base.gate(p, "post_implementation")[1])
         for whose, name in (("another run's", "two"), ("its own", "one")):
             (p / ".conductor/runs/design-status.json").unlink(missing_ok=True)
-            put(p, ".conductor-cache/conductor_last_phase", f"3 STANDARD dev 2 - {token(name)}\n")
+            put(p, ".conductor-cache/conductor_run_phase", f"3 STANDARD dev 2 - {token(name)}\n")
             check(f"left behind: {whose} record is {'no' if name == 'two' else 'a'} sign",
                   (base.OLDER in base.gate(p, "post_implementation")[1]) == (name == "one"))
+
+
+def test_doubt():
+    """A phase record counts only when it is whole, names this run, and no save failed since. Any doubt is judged from
+    phase 1 with the gates of STANDARD and that of phase 6."""
+    every, no_review = (1, 2, 3, 4, 5), {"hardening": None, "adversarial_review": None}
+
+    def case(name, steps, peers=(None,)):
+        for peer in peers:
+            def one_case(steps=steps, peer=peer, label=f"doubt: {name}" + (f" ({peer})" if peer else "")):
+                with tempfile.TemporaryDirectory() as t:
+                    f = Folder(t, peer)
+                    steps(f, lambda what, ok: check(f"{label}: {what}", ok, f.said))
+            later(one_case)
+
+    def reach(f, phase, **more):
+        return all([f.write(A, n, every[:n - 1], **more) for n in range(1, phase + 1)])
+
+    def on_record(f, line):
+        for name in ("conductor_last_phase", "conductor_run_phase"):  # the older versions' file and this one's
+            put(f.dir, f".conductor-cache/{name}", line + "\n")
+
+    def records(f):
+        return [p for p in (f.dir / ".conductor-cache").glob("conductor_*_phase")]
+
+    # another run's tier and domain
+    def lower_tier(f, says):
+        says("phase 3 is reached", reach(f, 3))
+        says("another run writes its state once", f.write(A, 1, workflow_id="b", tier="MINOR"))
+        says("the first as MINOR passes no gate", not f.write(A, 4, every[:3], tier="MINOR", **no_review)
+             and "hardening" in f.said and "adversarial_review" in f.said)
+        says("nor on a second try", not f.write(A, 4, every[:3], tier="MINOR", **no_review))
+        says("nor as STANDARD", not f.write(A, 4, every[:3], **no_review))
+        says("with its gates it goes on", f.write(A, 4, every[:3]))
+    case("another run's lower tier", lower_tier)
+
+    def not_its_tier(f, says):
+        says("phase 2 is reached", reach(f, 2))
+        says("a new MINOR run is not called reclassified", f.write(A, 1, workflow_id="b", tier="MINOR") and "RECLASSIFIED" not in f.said)
+    case("another run's higher tier", not_its_tier)
+
+    def planted(line, **more):
+        def steps(f, says):
+            says("phase 3 is reached", reach(f, 3))
+            on_record(f, line)
+            says("no gate is shed", not f.write(A, 4, every[:3], **no_review, **more) and "GATES SHED" not in f.said
+                 and "from phase 1 on" in f.said)
+            says("the way out works", f.write(A, 1, **more) and f.write(A, 4, every[:3], **more))
+        return steps
+    case("another run's MINOR record", planted(f"3 MINOR dev 2 - {token('b')}", tier="MINOR"))
+    case("another run's soc record", planted(f"3 STANDARD soc 2 - {token('b')}", domain="soc"))
+
+    def nameless(f, says):
+        f.write(A, 1, workflow_id=None, tier="MINOR")
+        says("a lower tier sheds nothing", not f.write(A, 4, every[:3], workflow_id=None, tier="MINOR", **no_review)
+             and "initiated_at" in f.said)
+        more = {"workflow_id": None, "initiated_at": "2026-12-24T00:00:00Z", "tier": "MINOR"}
+        says("the way out works", "in phase 1" in f.said and f.write(A, 1, **more) and f.write(A, 4, every[:3], **more, **no_review))
+    case("a state without an id", nameless)
+
+    # a save that fails
+    def failed_save(make, undo, noticed=True):
+        def steps(f, says):
+            (f.dir / ".gitignore").write_text(".conductor-cache\n")
+            says("phase 5 is reached", reach(f, 5))
+            cache = f.dir / ".conductor-cache"
+            make(cache)
+            try:
+                says("the step back passes and says that it is not saved", f.write(A, 1) and (not noticed or "could not be saved" in f.said))
+                says("the next is no rollback", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+            finally:
+                undo(cache)
+            says("nor after the repair", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+            says("nor does the old phase open a later one", not f.write(A, 7, (5,)) and "post_ciso" in f.said)
+            says("with its gates it goes on", f.write(A, 3, every[:2]))
+            says("and is judged as always from then on", f.write(A, 4, (3,)) and "from phase 1 on" not in f.said)
+        return steps
+
+    def mode(n):
+        return lambda d: d.chmod(n)
+
+    def flag(word):
+        return lambda d: [subprocess.run(["chflags", word, str(p)], check=True) for p in d.glob("conductor_*_phase")]
+
+    def broken_mv(f, says):
+        """A save that fails at the last moment, as on a full disk: `mv` cannot write."""
+        says("phase 5 is reached", reach(f, 5))
+        tools, path = f.dir.parent / "bin", f.vars["PATH"]
+        tools.mkdir()
+        (tools / "mv").write_text("#!/bin/sh\nexit 1\n")
+        (tools / "mv").chmod(0o755)
+        f.vars["PATH"] = f"{tools}:{path}"
+        says("the step back passes and says that it is not saved", f.write(A, 1) and "could not be saved" in f.said)
+        f.vars["PATH"] = path
+        says("the old phase does not count", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+        says("with its gates it goes on", f.write(A, 3, every[:2]) and f.write(A, 4, (3,)))
+    case("the record cannot be put in place", broken_mv)
+
+    def folder_as_record(f, says):
+        """`mv` into a folder succeeds: that is no save."""
+        record = f.dir / ".conductor-cache/conductor_run_phase"
+        reach(f, 2)
+        record.unlink()
+        record.mkdir()
+        says("a write that passes says that it is not saved", f.write(A, 2, (1,)) and "could not be saved" in f.said)
+        says("and leaves nothing in the folder", not list(record.iterdir()))
+        says("a block says what to repair", not f.write(A, 3) and "in it a file" in f.said)
+    case("a folder in the place of the record", folder_as_record)
+
+    def no_entry(f, says):
+        cache = f.dir / ".conductor-cache"
+        reach(f, 2)
+        cache.chmod(0o600)
+        try:
+            says("a block says what to repair", not f.write(A, 3) and "has to be a folder that the hook can write to" in f.said)
+        finally:
+            cache.chmod(0o755)
+    if os.geteuid():
+        case("a folder that cannot be entered", no_entry)
+    if os.geteuid():
+        case("a read-only folder that is repaired", failed_save(mode(0o555), mode(0o755)))
+        case("a folder without execute permission", failed_save(mode(0o600), mode(0o755)))
+    if shutil.which("chflags"):
+        case("an immutable record", failed_save(flag("uchg"), flag("nouchg")))
+
+    def full_disk(f, says):
+        """The real thing, where a small disk image can be mounted: the folder lies on it."""
+        image, there = f.dir.parent / "small.dmg", f.dir.parent / "small"
+        sh("hdiutil", "create", "-size", "2m", "-fs", "HFS+", "-volname", "small", image)
+        there.mkdir()
+        if sh("hdiutil", "attach", "-nobrowse", "-mountpoint", there, image)[0]:
+            print("NOT RUN: doubt: a full disk (no image could be mounted)")
+            return
+        try:
+            (f.dir / ".conductor-cache").symlink_to(there)
+            says("phase 5 is reached", reach(f, 5))
+            for size in (65536, 512, 1):
+                try:
+                    with open(there / f"fill{size}", "wb", buffering=0) as fill:
+                        while fill.write(b"x" * size):
+                            pass
+                except OSError:
+                    pass
+            says("the step back passes and says that it is not saved", f.write(A, 1) and "could not be saved" in f.said)
+            for fill in there.glob("fill*"):
+                fill.unlink()
+            says("with space again the old phase does not count", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+        finally:
+            sh("hdiutil", "detach", "-force", there)
+    if shutil.which("hdiutil"):
+        case("a full disk", full_disk)
+
+    def tracked(f, says):
+        reach(f, 5)
+        (f.dir / ".conductor-cache").chmod(0o555)
+        try:
+            f.write(A, 1)
+            put(f.dir, A, run("c", 3, every[:2]))
+            sh("git", "-C", f.dir, "add", A)
+            f.write(A, 3, every[:2])
+            subprocess.run(["git", "-C", str(f.dir), "rm", "-q", "--cached", ".conductor-phase-not-saved"], capture_output=True)
+            says("the note on a failed save is no uncommitted work", (f.dir / ".conductor-phase-not-saved").is_file()
+                 and after(f.dir, A)[0] == 0)
+        finally:
+            (f.dir / ".conductor-cache").chmod(0o755)
+        says("and goes with the next save", f.write(A, 3, every[:2]) and not (f.dir / ".conductor-phase-not-saved").exists())
+    if os.geteuid():
+        case("the note on a failed save", tracked)
+
+    def nowhere(f, says):
+        reach(f, 5)
+        put(f.dir, A, run(A[0], 1))
+        f.commit()
+        (f.dir / ".conductor-cache").chmod(0o555)
+        f.dir.chmod(0o555)
+        try:
+            code, f.said = after(f.dir, A)
+            says("a save that can be neither made nor noted is a block that says what to delete", code == 2 and "delete" in f.said)
+        finally:
+            f.dir.chmod(0o755)
+            (f.dir / ".conductor-cache").chmod(0o755)
+    if os.geteuid():
+        case("no place for the note either", nowhere)
+
+    def session_dir(f, says):
+        says("phase 5 is reached", reach(f, 5))
+        elsewhere = f.dir.parent / "session"
+        elsewhere.mkdir()
+        f.vars["SESSION_DIR"] = str(elsewhere)
+        says("phase 1 in a session with SESSION_DIR", f.write(A, 1))
+        del f.vars["SESSION_DIR"]
+        says("counts in one without it", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+    case("SESSION_DIR in one session", session_dir)
+
+    # phase 6
+    for line in ("3 STANDARD dev 2 -", "3 STANDARD dev 2 0123456789abcdef0123"):
+        def phase_6(f, says, line=line):
+            on_record(f, line)
+            says("phase 6 is asked for", not f.write(A, 7, every) and "post_deployment" in f.said and "OPTIONAL PHASE SKIPPED" not in f.said)
+            says("the way out works", "write its state once in phase 5" in f.said and f.write(A, 5, every[:4]) and f.write(A, 7, every)
+                 and "OPTIONAL PHASE SKIPPED" in f.said)
+        case(f"phase 6 over the record {line!r}", phase_6)
+
+    def updated_in_6(f, says):
+        put(f.dir, ".conductor-cache/conductor_last_phase", "6 STANDARD dev 5 -\n")
+        says("a step back to 5 first", f.write(A, 5, every[:4]))
+        says("does not hide it", not f.write(A, 7, every) and "post_deployment" in f.said)
+    case("an older version's record of phase 6", updated_in_6)
+
+    # an older conductor-dev beside the kernel
+    def honest(f, says):
+        says("a STANDARD run goes on", reach(f, 5))
+        says("and passes over phase 6", f.write(A, 7, every))
+        says("a MINOR run, too", all([f.write(A, n, tier="MINOR", workflow_id="m") for n in (1, 2, 3, 4, 5, 7)]))
+    case("an honest run beside an older copy", honest, ("first", "second"))
+
+    def beside_older(f, says):
+        done = run("x", 4, every[:3], **no_review)
+        gone = {k: v for k, v in done.items() if k not in ("workflow_id", "current_phase", "tier", "domain")}
+        for what, more in (("a lower tier", {"tier": "MINOR"}), ("another domain", {"domain": "soc"})):
+            for record in ("deleted", "3 STANDARD de", "3 STAND"):
+                says("phase 3 is reached", f.write(A, 1) and f.write(A, 3, every[:2]))
+                for path in records(f):
+                    path.unlink() if record == "deleted" else path.write_text(record + "\n")
+                for n in ("first", "second"):
+                    says(f"{what} over a record {record}: {n} try", not f.write(A, 4, **{**gone, **more}))
+        says("phase 6 is reached", f.write(A, 6, every))
+        shutil.rmtree(f.dir / ".conductor-cache")
+        for n in ("first", "second"):
+            says(f"phase 6 in a clone: {n} try", not f.write(A, 7, every) and "post_deployment" in f.said)
+    case("nothing passes beside an older copy", beside_older, ("first", "second"))
+
+    # writes at the same time
+    def overtaken(f, says):
+        """While phase 5 is judged, a later write puts the run back to phase 1 and is judged first."""
+        reach(f, 4)
+        tools = f.dir.parent / "bin"
+        tools.mkdir()
+        late = f.dir.parent / "late.json"
+        late.write_text(json.dumps(run(A[0], 1)))
+        shim = tools / "git"
+        shim.write_text(f"""#!/bin/sh
+PATH={f.vars["PATH"]!r}; export PATH
+if mkdir "{tools}/once" 2>/dev/null; then
+  cp "{late}" "{f.dir / A}"
+  printf '%s' '{event(f.dir / A)}' | bash "{HOOK}" > /dev/null 2>&1
+fi
+exec git "$@"
+""")
+        shim.chmod(0o755)
+        put(f.dir, A, run(A[0], 5, every[:4]))
+        f.commit()
+        done = subprocess.run(["bash", str(HOOK)], input=event(f.dir / A), env={**f.vars, "PATH": f"{tools}:{f.vars['PATH']}"},
+                              capture_output=True, text=True, cwd=f.dir)
+        f.said = done.stdout + done.stderr
+        says("the later write came in between", (tools / "once").is_dir())
+        says("the earlier one does not take its place on record", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+    case("a later write overtakes", overtaken)
+
+    def at_once(f, says):
+        reach(f, 2)
+        for passed, want in ((every[:1], 2), (every[:2], 0)):
+            put(f.dir, A, run(A[0], 3, passed))
+            f.commit()
+            with ThreadPoolExecutor(6) as pool:
+                codes = [c for c, _ in pool.map(lambda _: after(f.dir, A), range(6))]
+            says(f"six hooks on one write agree on {want}", codes == [want] * 6)
+        says("and leave one whole record and nothing else", [len(p.read_text().split()) for p in records(f)] == [6]
+             and not list((f.dir / ".conductor-cache").glob(".phase.*")))
+    case("one write judged by several hooks", at_once)
 
 
 def test_token():
@@ -730,23 +987,31 @@ def test_token():
               {"workflow_id": "w", "initiated_at": day, "session_started_at": other},
               {"workflow_id": "w", "initiated_at": " ", "session_started_at": other},
               {"workflow_id": "w", "initiated_at": 5}, {"workflow_id": "", "initiated_at": day},
-              {"workflow_id": "\u00e9 \n", "initiated_at": day}, {"workflow_id": "\x1c"}, {"workflow_id": "\u00a0"}, {"workflow_id": "\x0b"}, {}]
+              {"workflow_id": "\u00e9 \n", "initiated_at": day}, {"workflow_id": "\x1c"}, {"workflow_id": "\u00a0"}, {"workflow_id": "\x0b"},
+              {"workflow_id": "\udc00"}, {"workflow_id": "a\udfffb", "initiated_at": day}, {}]
     with tempfile.TemporaryDirectory() as tmp:
         f, seen = Folder(tmp), []
         for st in states:
             put(f.dir, A, {**run("x", 1), "workflow_id": None, **st})
             f.commit()
             after(f.dir, A)
-            line = (f.dir / ".conductor-cache/conductor_last_phase").read_text().split()
+            line = (f.dir / ".conductor-cache/conductor_run_phase").read_text().split()
             hook, own = (line[5] if len(line) > 5 else ""), recorder._run_token(st)
             check(f"token: {st}: both write the same", hook == own, (hook, own))
             seen.append(own)
         check("token: another session_started_at is another run", seen[4] != seen[5], seen)
-        for record, status in ((f"3 STANDARD dev 2 - {seen[3]}", "older"), ("3 STANDARD dev 2 -", "older"),
-                               ("3 STANDARD de", "judge"), ("3", "judge"), (f"3 STANDARD dev 2 - {token('another')}", "judge")):
-            put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+        for record, status in ((f"3 STANDARD dev 2 - {seen[3]}", "older"), ("3 STANDARD dev 2 -", "judge"),
+                               ("3 STANDARD de", "judge"), ("3", "judge"),
+                               (f"3 JUNK dev 2 - {seen[3]}", "judge"), (f"3 STANDARD ? 2 - {seen[3]}", "judge"), ("3 JUNK ? 2 -", "judge"), (f"3 STANDARD dev 2 - {token('another')}", "judge")):
+            put(f.dir, ".conductor-cache/conductor_run_phase", record + "\n")
             got = recorder.design_scope(f.dir, A, {**run("w", 3), **states[3]})[0]
             check(f"token: record {record[:20]!r}: the design gate says {status}", got == status, got)
+            if len(record.split()) < 6:  # an older version's record names no run
+                (f.dir / ".conductor-cache/conductor_run_phase").unlink()
+                put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+                status = "older" if record == "3 STANDARD dev 2 -" else status
+                got = recorder.design_scope(f.dir, A, {**run("w", 3), **states[3]})[0]
+                check(f"token: an older version's record {record!r}: the design gate says {status}", got == status, got)
 
 
 def test_not_checked():
@@ -794,6 +1059,7 @@ if __name__ == "__main__":
     groups = {"test_table": test_table}  # each puts its cases into JOBS
     for test in (test_early_exits, test_words, test_before_the_write, test_left_behind, test_token, test_not_checked):
         groups[test.__name__] = lambda test=test: later(test)
+    groups["test_doubt"] = test_doubt
     for side in (None, "first", "second"):
         groups[f"orders-{side}"] = lambda side=side: orders(side)
     beside = ["orders-first", "orders-second"]
@@ -810,7 +1076,8 @@ if __name__ == "__main__":
             shutil.copytree(ROOT / "schemas", Path(tmp) / "schemas")
             PEER = older / HOOK.name
             text = HOOK.read_text()
-            for new, old in (('_one_run "$FILE_PATH"', ":"), ("if _others_record; then", "if false; then"), ("_pp _w _r <<<", "_pp _w <<<"),
+            for new, old in (('_one_run "$FILE_PATH"', ":"), ('if [ -n "$CURR_PHASE" ] && [ -n "$DOUBT" ]; then', "if false; then"),
+                             ("${CACHE_DIR}/conductor_run_phase", "${CACHE_DIR}/conductor_last_phase"), ("_pp _w _r <<<", "_pp _w <<<"),
                              ('RUN="$(_run_token "$STATE_FILE")"', 'RUN=""')):
                 if text.count(new) != 1:
                     sys.exit(f"the stand-in for an older copy cannot be made: {new!r}")
