@@ -1096,7 +1096,7 @@ def _run_token(state: dict[str, Any]) -> str:
     """Which run a state names, as hooks/scripts/post-state-write.sh (_run_token) writes it into its phase record."""
     def texts(*keys: str) -> list[str]:
         return [v for v in map(state.get, keys) if isinstance(v, str) and v.strip()]
-    ids = texts("initiated_at", "workflow_id") or texts("session_started_at")
+    ids = texts("initiated_at", "session_started_at")[:1] + texts("workflow_id")
     return base64.b64encode("\n".join(ids).encode("utf-8", "replace")).decode()
 
 

@@ -98,10 +98,11 @@ accepts, and `review-budget.py`, which works on the state file named in its call
 
 **Whose phase is on record.** The hook keeps the last phase in
 `.conductor-cache/conductor_last_phase`, with the run it belongs to: `initiated_at`
-and `workflow_id` of the state, else `session_started_at`. When the record names
-another run or none, or when there is no record (a new clone, a deleted file), the
-write is judged from phase 1 on: every gate of the phases
-before has to be satisfied, and everything has to be committed. That lasts until one
+(else `session_started_at`) and `workflow_id` of the state. Two runs in which all of
+these are the same count as one, so give every run its own `initiated_at`. When the record names
+another run or none, or when there is no record (a new clone, a deleted or damaged
+file, a folder the hook cannot write to), the write is judged from phase 1 on: every
+gate of the phases before has to be satisfied, and everything has to be committed. That lasts until one
 write has passed. A state without any of the three is judged so on every write; the
 block names `initiated_at` as the way out. A write that also lowers the tier, or
 leaves the dev domain, is blocked while the record holds the higher one: when it is
@@ -119,7 +120,12 @@ is blocked outside the dev domain. A run of tier MINOR or TRIVIAL, or of another
 domain, writes its state once in phase 1 and then goes on in its phase. A clone of
 such a run needs this one step, too.
 
-**What this does not stop:** a run of a higher tier whose record is deleted and whose
+Nor does anything show then whether the run was in phase 6. A write that passes over
+it is asked for `post_deployment`. If the run was never in phase 6, write its state
+once in phase 5 and then go on; the hook reports `OPTIONAL PHASE SKIPPED`.
+
+**What this does not stop:** a run in phase 6 whose record is deleted and whose state
+is then written once in phase 5 passes over `post_deployment`. And a run of a higher tier whose record is deleted and whose
 state is then written once in phase 1 as MINOR goes on without its phase gates. That
 is the same step as for a real MINOR run, and with no earlier tier on record it is
 not reported as `RECLASSIFIED`. You can notice it afterwards:

@@ -510,6 +510,92 @@ def orders(peer):
                 says(f"nor does a record that cannot be read ({what})", not f.write(one, 3, (1,), **more))
         case(f"{one} with its record deleted and its tier lowered", lowered)
 
+        def cloned(phase):
+            def steps(f, says):
+                every = (1, 2, 3, 4, 5)
+                f.write(one, phase, every[:phase - 1])
+                shutil.rmtree(f.dir / ".conductor-cache")  # a clone does not have it
+                says("the jump past phase 6 is asked for its gate", not f.write(one, 7, every) and "post_deployment" in f.said
+                     and "OPTIONAL PHASE SKIPPED" not in f.said)
+                says("the block names the way out", "never in phase 6" in f.said and "write its state once in phase 5" in f.said)
+                if phase == 5:
+                    says("which works, and phase 6 is passed over openly", f.write(one, 5, every[:4]) and f.write(one, 7, every)
+                         and "OPTIONAL PHASE SKIPPED" in f.said)
+                else:
+                    says("with the gate it goes on", f.write(one, 7, every, verification_status={
+                        g: "pass" for g in ("post_deployment", *sum((GATES[n] for n in every), ()))}))
+            return steps
+        if not peer:
+            case(f"{one} cloned in phase 6", cloned(6))
+            case(f"{one} cloned in phase 5", cloned(5))
+
+        def no_place(make, undo):
+            def steps(f, says):
+                (f.dir / ".gitignore").write_text(".conductor-cache\n")
+                make(f.dir / ".conductor-cache")
+                try:
+                    says("no gate is skipped", not f.write(one, 3) and "post_ciso" in f.said and "spec_alignment" in f.said)
+                    says("the block says that the record cannot be saved", "cannot be saved" in f.said and ".conductor-cache" in f.said)
+                    says("a run with its gates goes on", f.write(one, 3, (1, 2)))
+                    f.write(one, 1, tier="MINOR")
+                    says("a MINOR run is told so, too", not f.write(one, 3, tier="MINOR") and "cannot be saved" in f.said)
+                finally:
+                    undo(f.dir / ".conductor-cache")
+                says("and once the folder is right the way out works", f.write(one, 1, tier="MINOR") and f.write(one, 3, tier="MINOR"))
+            return steps
+
+        def record_is_folder(d):
+            (d / "conductor_last_phase").mkdir(parents=True)
+
+        def read_only(link):
+            def make(d):
+                d.mkdir()
+                if link:  # it names a record that would open phase 3
+                    (d.parent.parent / "planted").write_text(f"3 STANDARD dev 2 - {token(one[0])}\n")
+                    (d / "conductor_last_phase").symlink_to(d.parent.parent / "planted")
+                d.chmod(0o555)
+            return make
+
+        def writable(d):
+            d.chmod(0o755)
+            shutil.rmtree(d)
+        if not peer:
+            for what, make, undo in (("a file", lambda d: d.write_text("x"), Path.unlink),
+                                     ("a dangling link", lambda d: d.symlink_to(d.parent / "gone" / "x"), Path.unlink),
+                                     ("a folder with a folder as record", record_is_folder, shutil.rmtree),
+                                     *([("read-only", read_only(False), writable), ("read-only with a link as record", read_only(True), writable)]
+                                       if os.geteuid() else [])):
+                case(f"{one}: .conductor-cache is {what}", no_place(make, undo))
+
+        def cut_short(f, says):
+            f.write(one, 1)
+            f.write(one, 2, (1,))
+            for record in ("2", "2 STAND", "2 STANDARD", "2 STANDARD ?", f"2 STAND dev 1 - {token(one[0])}", f"2 STANDARD ? 1 - {token(one[0])}"):
+                for what, more in (("a lower tier", {"tier": "MINOR"}), ("another domain", {"domain": "soc"})):
+                    put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
+                    says(f"record {record[:14]!r}: {what} in the same write sheds no gate", not f.write(one, 3, (1,), **more))
+        case(f"{one} with its record cut short", cut_short)
+
+        def two_starts(f, says):
+            for field in ("initiated_at", "session_started_at"):
+                first, second = ({"workflow_id": "release", field: f"2026-12-2{n}T00:00:00Z"} for n in (3, 4))
+                says(f"{field}: the first run starts", f.write(one, 1, **first))
+                f.write(one, 2, (1,), **first)
+                says(f"{field}: and reaches phase 3", f.write(one, 3, (1, 2), **first))
+                says(f"{field}: the second takes nothing over", not f.write(one, 3, **second) and "post_ciso" in f.said)
+        case(f"{one}: two runs with one workflow_id", two_starts)
+
+        def advice(f, says):
+            f.write(one, 1)
+            f.write(one, 2, (1,))
+            says("the run on record may reclassify first", not f.write(one, 3, tier="MINOR") and "Reclassify without moving phase" in f.said)
+            says("another run is told only what works", not f.write(one, 3, tier="MINOR", workflow_id="new")
+                 and "Reclassify without" not in f.said and "write its state once in phase 1" in f.said)
+            says("the same for the domain", not f.write(one, 3, domain="soc", workflow_id="new")
+                 and "Change domain without" not in f.said and "write its state once in phase 1" in f.said)
+        if not peer:
+            case(f"{one}: the way out after a lower tier", advice)
+
         # with one state file at a time nothing is new: these were blocked before and stay so
         def rename_alone(f, says):
             f.write(one, 1)

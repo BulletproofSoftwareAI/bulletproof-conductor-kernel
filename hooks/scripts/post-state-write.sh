@@ -198,7 +198,7 @@ _mark_phase_entered() {
     local m
     m="$(_phase_marker "$1")"
     [ -e "$m" ] || [ -L "$m" ] && return 0
-    : > "$m" 2>/dev/null || true
+    : 2>/dev/null > "$m" || true
     chmod 600 "$m" 2>/dev/null || true
     return 0
 }
@@ -215,8 +215,11 @@ _mark_phase_entered() {
 #      that was started is judged, so a failed or skipped one still blocks.
 # A state record can only ADD enforcement here, never remove it: absent records prove
 # nothing (state history and handoffs are optional, and many runs keep neither).
+# With no phase on record (a new clone, a deleted cache) the marker may be gone with the record, so its
+# absence shows nothing either: the phase counts as entered.
 _phase_entered() {
     local n="$1" state_file="$2" row g m
+    [ -z "${NO_RECORD:-}" ] || return 0
     local -a ROW
     m="$(_phase_marker "$n")"
     { [ -e "$m" ] || [ -L "$m" ]; } && return 0
@@ -504,12 +507,12 @@ _valid_write_id() {
     [ "${#1}" -ge 16 ]
 }
 
-# Which run a state file names, as one word for the phase record: `initiated_at` and `workflow_id`, else
-# `session_started_at`. Empty when it has none of them as text. scripts/record-run.py (_run_token) builds the same.
+# Which run a state file names, as one word for the phase record: `initiated_at`, else `session_started_at` (the schema's
+# other name for it), and `workflow_id`. Empty when it has none of them as text. scripts/record-run.py (_run_token) builds the same.
 _run_token() {
     jq -r 'def text: strings | select(test("\\S"));
-           [.initiated_at, .workflow_id | text] | if . == [] then empty else . end | join("\n") | @base64' "$1" 2>/dev/null \
-        | grep . || jq -r '.session_started_at | strings | select(test("\\S")) | @base64' "$1" 2>/dev/null || true
+           [([.initiated_at, .session_started_at | text] | .[:1][]), (.workflow_id | text)]
+           | if . == [] then empty else . end | join("\n") | @base64' "$1" 2>/dev/null || true
 }
 
 # H3: write the cache atomically — mktemp in the cache dir, then mv -f into place,
@@ -533,6 +536,7 @@ _run_token() {
 # Fail-open: never blocks a state write.
 _write_cache() {
     local tmp
+    [ ! -d "$PHASE_CACHE_FILE" ] || return 0  # mv would put the line into the folder
     tmp="$(mktemp "${CACHE_DIR}/.phase.XXXXXX" 2>/dev/null)" || return 0
     if ! printf '%s %s %s %s %s%s\n' "$1" "$2" "$3" "${4:--}" "${5:--}" "${6:+ $6}" > "$tmp" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null || true
@@ -661,13 +665,13 @@ _enforce_phase_gates() {
     STATE_DIR="$(dirname "$STATE_FILE")"
     local CACHE_DIR="${SESSION_DIR:-${STATE_DIR}/.conductor-cache}"
     if [ ! -d "$CACHE_DIR" ]; then
-        mkdir -p "$CACHE_DIR" 2>/dev/null || return 0
-        chmod 700 "$CACHE_DIR" 2>/dev/null || true
+        # Without the folder there is no phase on record: judged below, never skipped.
+        { mkdir -p "$CACHE_DIR" && chmod 700 "$CACHE_DIR"; } 2>/dev/null || true
     fi
     local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_last_phase"
-    # Refuse to follow symlinks for the cache file
+    # Refuse to follow symlinks for the cache file: one that cannot be removed is not read
     if [ -L "$PHASE_CACHE_FILE" ]; then
-        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || return 0
+        rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
     fi
     # H2: the cache line is "<phase> <tier> <domain> <prev_phase> <write_id> <run>". The
     # tier and domain fields are the enforcement baseline the PREVIOUS write was
@@ -678,7 +682,7 @@ _enforce_phase_gates() {
     # not an attack (A2 Step 4).
     local CACHE_PRESENT=0 PREV_PHASE="" PREV_TIER="" PREV_DOMAIN="" CACHE_RAW=""
     local CACHE_PREV_PHASE="" CACHE_WRITE_ID="" CACHE_RUN="" SAME_WRITE=0
-    if [ -f "$PHASE_CACHE_FILE" ]; then
+    if [ -f "$PHASE_CACHE_FILE" ] && [ ! -L "$PHASE_CACHE_FILE" ]; then
         CACHE_PRESENT=1
         CACHE_RAW="$(cat "$PHASE_CACHE_FILE" 2>/dev/null || printf '')"
         local _p _t _d _pp _w _r
@@ -737,12 +741,12 @@ _enforce_phase_gates() {
     fi
 
     # The phase on record counts only for the run it names. For another run, for a state without an id, for a record of
-    # an older version, which names none, and with no phase on record, this write is judged from phase 1 on. The tier and domain on record still
+    # an older version, which names none, and with no phase on record (a line without a valid tier or domain is none), this write is judged from phase 1 on. The tier and domain on record still
     # hold: else a write with a new id could shed the gates.
     local RUN
     RUN="$(_run_token "$STATE_FILE")"
     local NO_RECORD=""
-    [ -n "$PREV_PHASE" ] || NO_RECORD=1
+    [ -n "$PREV_PHASE" ] && [ -n "$PREV_TIER" ] && [ -n "$PREV_DOMAIN" ] || NO_RECORD=1
     _others_record() { [ -n "$CURR_PHASE" ] && { [ -n "$NO_RECORD" ] || [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ]; }; }
     if _others_record; then
         PREV_PHASE=1
@@ -752,6 +756,9 @@ _enforce_phase_gates() {
         else
             BLOCK_HINT=" This write is judged from phase 1 on, because no phase is on record for this run (a new clone, a deleted record, another run or an older version). That lasts until one write has passed."
             [ -z "$CACHE_RUN" ] || { _p=""; CACHE_PREV_PHASE=""; }  # another run's phase 6 is not this one's
+        fi
+        if [ ! -d "$CACHE_DIR" ] || [ ! -w "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -d "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
+            BLOCK_HINT="${BLOCK_HINT} The phase cannot be saved, so this stays until it can: $CACHE_DIR has to be a folder that the hook can write to, and conductor_last_phase in it a file."
         fi
         # With no record nothing shows that the tier or the domain was not lowered just now: STANDARD and dev at least.
         if [ -n "$NO_RECORD" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
@@ -808,16 +815,18 @@ _enforce_phase_gates() {
     # off the dev domain, in the SAME write that advances the phase would otherwise
     # shed the gates on the way past them.
     if [ -n "$PREV_PHASE" ] && [ -n "$CURR_PHASE" ] && [ "$PREV_PHASE" != "$CURR_PHASE" ]; then
-        [ -z "$BLOCK_HINT" ] || local NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
+        # Judged from phase 1, a change without a phase step would not be on record: only a write in phase 1 helps.
+        local NEW_RUN=""
+        [ -z "$BLOCK_HINT" ] || NEW_RUN=" If the tier and the domain are this run's own, write its state once in phase 1, then in its phase."
         if [ -n "$PREV_TIER" ] && [ "$(_tier_mode "$PREV_TIER")" = "blocking" ] && [ "$MODE" = "advisory" ]; then
-            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN:-}"
-            _block "$(jq -cn --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
-                '{decision:"block", reason:"Phase transition blocked: tier downgraded from \($pt) to \($nt) in the same write that moves phase \($f) -> \($t). Reclassify without moving phase, then transition."}')"
+            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN}"
+            _block "$(jq -cn --arg n "$NEW_RUN" --arg pt "$PREV_TIER" --arg nt "$TIER" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
+                '{decision:"block", reason:"Phase transition blocked: tier downgraded from \($pt) to \($nt) in the same write that moves phase \($f) -> \($t).\(if $n == "" then " Reclassify without moving phase, then transition." else "" end)"}')"
         fi
         if [ "$PREV_DOMAIN" = "dev" ] && [ "$DOMAIN" != "dev" ]; then
-            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN:-}"
-            _block "$(jq -cn --arg nd "$DOMAIN" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
-                '{decision:"block", reason:"Phase transition blocked: domain changed from dev to \($nd) in the same write that moves phase \($f) -> \($t), which sheds the dev-domain gates. Change domain without moving phase, then transition."}')"
+            BLOCK_HINT="${BLOCK_HINT}${NEW_RUN}"
+            _block "$(jq -cn --arg n "$NEW_RUN" --arg nd "$DOMAIN" --arg f "$PREV_PHASE" --arg t "$CURR_PHASE" \
+                '{decision:"block", reason:"Phase transition blocked: domain changed from dev to \($nd) in the same write that moves phase \($f) -> \($t), which sheds the dev-domain gates.\(if $n == "" then " Change domain without moving phase, then transition." else "" end)"}')"
         fi
     elif [ -n "$PREV_PHASE" ]; then
         # Reclassification WITHOUT movement is legitimate (the tier can be revised
@@ -944,6 +953,7 @@ _enforce_phase_gates() {
                         local _op
                         for _op in $OPTIONAL_PHASES; do
                             case ",$(_gates_for_range "$_op" "$_op")," in *",$gate,"*)
+                                [ -z "$NO_RECORD" ] || HINT=" With no phase on record nothing shows whether this run was in phase $_op, so its gate is asked for. If the run was never in phase $_op, write its state once in phase $((_op - 1)), then go on."
                                 [ -e "$(_phase_marker "$_op")" ] && HINT=" Phase $_op counts as entered because $(_phase_marker "$_op") is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it." ;;
                             esac
                         done
