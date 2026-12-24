@@ -2,8 +2,8 @@
 """tests/test-hook-missing-script.py: a hook whose script is gone (a plugin update in mid-session) blocks nothing,
 and a gate says that it was not checked.
 
-python3 exits 2 when it cannot open its script. In a real session (Claude Code 2.1.355, headless) exit 2 from a
-PreToolUse hook blocked the call; from a UserPromptSubmit hook the prompt went on, and nothing said so.
+python3 exits 2 when it cannot open its script. In a real session (headless) exit 2 from a PreToolUse hook
+blocks the call, and exit 2 from a UserPromptSubmit hook blocks the prompt (Claude Code 2.1.358).
 """
 
 import json
