@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -975,6 +976,270 @@ exec git "$@"
     case("one write judged by several hooks", at_once)
 
 
+def test_every_exit():
+    """A write that passes ends in exactly one of: its phase is on record; or the hook says that it is not, and the marker
+    keeps the older record from counting. Else it is refused with a message."""
+    every, marker = (1, 2, 3, 4, 5), ".conductor-phase-not-saved"
+    sink = {"enabled": True, "transport": "substrate", "events_to_emit": ["phase_transition"]}
+
+    def case(name, steps):
+        def one_case(label=f"exits: {name}"):
+            with tempfile.TemporaryDirectory() as t:
+                f = Folder(t, CONDUCTOR_AUDIT_SUBSTRATE_CONFIG=str(Path(t) / "none.json"))  # never the operator's own
+                (f.dir / ".gitignore").write_text(".conductor-cache\n")
+                steps(f, lambda what, ok: check(f"{label}: {what}", ok, f.said))
+        later(one_case)
+
+    def on_record(f):
+        try:
+            return (f.dir / ".conductor-cache/conductor_run_phase").read_text().split()
+        except OSError:
+            return []
+
+    def in_phase(f, phase):
+        f.found(f"{phase} STANDARD dev {phase - 1} - {token(A[0])}")
+
+    def shim(f, tool, text):
+        """`tool` in front of the real one; the text runs first, with the real tools."""
+        tools = f.dir.parent / "bin"
+        tools.mkdir(exist_ok=True)
+        (tools / tool).write_text(f"#!/bin/sh\nPATH={f.vars['PATH']!r}; export PATH\n{text}\nexec {tool} \"$@\"\n")
+        (tools / tool).chmod(0o755)
+        return {**f.vars, "PATH": f"{tools}:{f.vars['PATH']}"}
+
+    def hook(f, env=None, given=None):
+        done = subprocess.run(["bash", str(HOOK)], input=given or event(f.dir / A), env=env or f.vars, capture_output=True, text=True, cwd=f.dir)
+        f.said = f"exit {done.returncode}: {done.stdout}{done.stderr}"
+        return done
+
+    # the hook's own audit events rewrite the state
+    def audited(f, says):
+        in_phase(f, 5)
+        says("the step back is saved", f.write(A, 1, audit_sink=sink) and on_record(f)[:1] == ["1"])
+        says("the sink wrote into the state", "last_error" in (f.dir / A).read_text())
+        says("the next is no rollback", not f.write(A, 3, audit_sink=sink) and "post_ciso" in f.said)
+    case("an audit sink that writes into the state", audited)
+
+    def soc(f, says):
+        more = {"domain": "soc", "audit_sink": sink}
+        for n in (1, 2, 3, 4):
+            gates = {"workflow_initiator": "conductor-dev:conduct", **{g: "pass" for p in every[:n - 1] for g in GATES[p]}}
+            says(f"phase {n} passes and is saved", f.write(A, n, every[:n - 1], verification_status=gates, **more)
+                 and "MISMATCH" in f.said and on_record(f)[:3] == [str(n), "STANDARD", "soc"])
+    case("a soc run started by conduct", soc)
+
+    def slow_sink(f, says):
+        """The sink answers after the time that Claude Code gives the hook: the phase is saved before."""
+        in_phase(f, 5)
+        put(f.dir, A, run(A[0], 1, audit_sink=sink))
+        f.commit()
+        env = shim(f, "python3", f'case "$*" in *phase_rollback*) cp "{f.dir}/.conductor-cache/conductor_run_phase" "{f.dir.parent}/then" ;; esac')
+        hook(f, env)
+        says("before the event is sent", (f.dir.parent / "then").read_text().startswith("1 "))
+    case("a slow audit sink", slow_sink)
+
+    def hung_sink(f, says):
+        """Claude Code stops the hook after 10 seconds, and a stopped hook refuses nothing."""
+        in_phase(f, 3)
+        put(f.dir, ".conductor-cache/conductor_run_phase", f"3 STANDARD soc 2 - {token(A[0])}\n")
+        put(f.dir, A, run(A[0], 4, domain="soc", audit_sink=sink))
+        f.commit()
+        env, start = shim(f, "python3", 'case "$*" in *gate_shed*) sleep 14 ;; esac'), time.monotonic()
+        says("the refusal comes in time", hook(f, env).returncode == 2 and "post_implementation" in f.said and time.monotonic() - start < 9)
+    case("a hung audit sink", hung_sink)
+
+    # something else changes the state meanwhile
+    def meanwhile(to, before):
+        def steps(f, says):
+            in_phase(f, before)
+            put(f.dir, A, run(A[0], 1))
+            put(f.dir.parent, "late.json", to)
+            f.commit()
+            says("it passes", hook(f, shim(f, "mv", f'mv "$@"; cp "{f.dir.parent}/late.json" "{f.dir / A}"; exit 0')).returncode == 0)
+        return steps
+
+    def after_the_save(f, says):
+        meanwhile(run(A[0], 3), 5)(f, says)
+        says("and says that the state changed", "changed" in f.said and (f.dir / marker).is_file())
+        says("no gate is passed over", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+        says("with its gates it goes on", f.write(A, 3, every[:2]) and not (f.dir / marker).exists())
+    case("another phase written during the save", after_the_save)
+
+    def before_the_save(f, says):
+        in_phase(f, 5)
+        put(f.dir, A, run(A[0], 1))
+        put(f.dir.parent, "late.json", run(A[0], 3))
+        f.commit()
+        env = shim(f, "jq", f"""case "$*" in *workflow_initiator*) cp "{f.dir.parent}/late.json" "{f.dir / A}" ;; esac""")
+        says("it passes and says that the state changed", hook(f, env).returncode == 0 and "changed" in f.said and (f.dir / marker).is_file())
+        says("nothing of the other write is on record", on_record(f)[:1] == ["5"])
+        says("no gate is passed over", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+        says("nor does the design gate read it", recorded_phase(f) is None)
+    case("another phase written before the save", before_the_save)
+
+    def recorded_phase(f):
+        put(f.dir, ".conductor-phase-not-saved", "")
+        (f.dir / ".conductor-cache").mkdir(exist_ok=True)
+        in_phase(f, 5)
+        code = ("import importlib.util, sys, json, pathlib\n"
+                f"s = importlib.util.spec_from_file_location('record_run', {str(ROOT / 'scripts/record-run.py')!r})\n"
+                "m = importlib.util.module_from_spec(s); sys.modules['record_run'] = m; s.loader.exec_module(m)\n"
+                f"p = pathlib.Path({str(f.dir)!r}); print(m._phase_on_record(p, json.loads((p / 'conductor-state.json').read_text())))")
+        out = subprocess.run([sys.executable, "-c", code], env=f.vars, capture_output=True, text=True).stdout.strip()
+        return None if out == "None" else out
+
+    def formatted(f, says):
+        in_phase(f, 5)
+        put(f.dir, A, run(A[0], 1))
+        f.commit()
+        env = shim(f, "jq", f"""case "$*" in *workflow_initiator*) printf '\n\n' >> "{f.dir / A}" ;; esac""")
+        says("the phase is saved", hook(f, env).returncode == 0 and on_record(f)[:1] == ["1"] and "changed" not in f.said
+             and not (f.dir / marker).exists())
+    case("a formatter during the check", formatted)
+
+    # the folder of the record is away
+    def link_away(f, says):
+        there = f.dir.parent / "volume"
+        there.mkdir()
+        (f.dir / ".conductor-cache").symlink_to(there)
+        in_phase(f, 5)
+        there.rename(f.dir.parent / "gone")
+        says("the step back passes, is reported and marked", f.write(A, 1) and "could not be saved" in f.said and (f.dir / marker).is_file())
+        (f.dir.parent / "gone").rename(there)
+        says("back again the old phase does not count", not f.write(A, 3) and "post_ciso" in f.said and "ROLLBACK" not in f.said)
+        says("with its gates it goes on", f.write(A, 3, every[:2]) and not (f.dir / marker).exists())
+    case("a linked folder that goes away", link_away)
+
+    def link_away_no_marker(f, says):
+        there = f.dir.parent / "volume"
+        there.mkdir()
+        (f.dir / ".conductor-cache").symlink_to(there)
+        in_phase(f, 5)
+        there.rename(f.dir.parent / "gone")
+        put(f.dir, A, run(A[0], 1))
+        f.commit()
+        f.dir.chmod(0o555)
+        try:
+            says("is a block that names the folder", hook(f).returncode == 2 and ".conductor-cache" in f.said and "delete" in f.said)
+        finally:
+            f.dir.chmod(0o755)
+    if os.geteuid():
+        case("a linked folder away and no place for the marker", link_away_no_marker)
+
+    def nothing_on_record(f, says):
+        put(f.dir, A, run(A[0], 1))
+        f.commit()
+        f.dir.chmod(0o555)
+        try:
+            says("passes and says so", hook(f).returncode == 0 and "could not be saved" in f.said)
+        finally:
+            f.dir.chmod(0o755)
+    if os.geteuid():
+        case("no record, and no place for one", nothing_on_record)
+
+    def marker_folder(f, says):
+        in_phase(f, 3)
+        (f.dir / marker).mkdir()
+        says("the hook says that it is a folder", f.write(A, 4, every[:3]) and "is a folder" in f.said)
+    case("a folder in the place of the marker", marker_folder)
+
+    # a state that jq cannot read
+    def unread(text, want, *words, name=A, given=None):
+        def steps(f, says):
+            in_phase(f, 1)
+            (f.dir / name).write_text(text)
+            f.commit()
+            done = hook(f, given=given and given(f) or event(f.dir / name))
+            says(f"exit {want} and says {words}", done.returncode == want and all(w in f.said for w in words))
+            says("the record stays", on_record(f)[:1] == ["1"])
+        return steps
+    jump = json.dumps(run(A[0], 7, notes="@@"))
+    for label, half in (("half an emoji", '"\\ud83d"'), ("half an emoji before text", '"\\ud83dabc"'), ("a deep nesting", "[" * 900 + "]" * 900),
+                        ("a deeper nesting", "[" * 300000 + "]" * 300000)):
+        case(f"a state with {label}", unread(jump.replace('"@@"', half), 2, "jq", "surrogate", "phase gates"))
+    case("a half-written state", unread(jump[:60], 0, "phase gates were NOT checked"))
+    case("another tool's file with half an emoji", unread('{"notes": "\\ud83d"}', 0, "phase gates were NOT checked", name=B))
+    case("an empty state", unread("", 0, "NOT ENFORCED"))
+    case("half an emoji in the hook's input", unread(jump, 2, "post_ciso", given=lambda f: '{"tool_input": {"file_path": %s, "content": "\\ud83d"}}'
+                                                     % json.dumps(str(f.dir / A))))
+    case("an input that cannot be read", unread(jump, 2, "NOT checked", given=lambda f: '{"tool_input": {"file_path": %s, "con' % json.dumps(str(f.dir / A))))
+
+    # a tool that fails, as on an overloaded machine: once at its call number n, or from that call on
+    def failing(tool):
+        def steps(f, says):
+            count = f.dir.parent / "count"
+
+            def fails(at):
+                count.write_text("")
+                test = {"once": f"-eq {at[1]}", "on": f"-ge {at[1]}"}[at[0]]
+                return shim(f, tool, f'echo x >> "{count}"; [ "$(wc -l < "{count}")" {test} ] && exit 1')
+            shutil.rmtree(f.dir / ".conductor-cache", ignore_errors=True)
+            in_phase(f, 5)
+            put(f.dir, A, run(A[0], 1))
+            f.commit()
+            hook(f, fails(("once", 0)))
+            calls = [(how, n) for n in range(1, len(count.read_text().split()) + 1) for how in ("once", "on")]
+            wrong = []
+            for at in calls:
+                (f.dir / marker).unlink(missing_ok=True)
+                in_phase(f, 5)
+                put(f.dir, A, run(A[0], 1))
+                f.commit()
+                done, line, marked = hook(f, fails(at)), on_record(f), (f.dir / marker).is_file()
+                said = f.said
+                saved = line[:3] + line[5:] == ["1", "STANDARD", "dev", token(A[0])] and not marked
+                if not (done.returncode == 2 and len(done.stderr) > 30 or done.returncode == 0 and (saved or marked and "judged from phase 1" in said)):
+                    wrong.append((at, "step back", said, line, marked))
+                elif done.returncode == 0 and f.write(A, 3):
+                    wrong.append((at, "then phase 3", said, f.said))
+                # forward without gates
+                (f.dir / marker).unlink(missing_ok=True)
+                in_phase(f, 2)
+                put(f.dir, A, run(A[0], 3))
+                f.commit()
+                done = hook(f, fails(at))
+                if done.returncode != 2 or len(done.stderr) <= 30:
+                    wrong.append((at, "2 to 3 without gates", f.said))
+            f.said = f"{len(wrong)} of {2 * len(calls)}: {wrong[:3]}"
+            says(f"every exit says what happened ({len(calls)} failures)", not wrong)
+        return steps
+    for tool in ("jq", "cat", "tr", "grep", "cut", "sed", "basename", "dirname", "stat", "head", "shasum", "sha256sum", "mktemp", "mv", "rm",
+                 "chmod", "mkdir", "python3"):
+        if shutil.which(tool):
+            case(f"{tool} fails", failing(tool))
+
+    def entered(f, says):
+        count = f.dir.parent / "count"
+        gate = run(A[0], 7, (1, 2, 3, 4, 5))
+        gate["verification_status"]["post_deployment"] = "failed"
+        for sign, state in (("the list of phases", run(A[0], 7, (1, 2, 3, 4, 5), phases_completed=[6])), ("its gate", gate)):
+            passed = []
+            for n in range(0, 60):
+                in_phase(f, 5)
+                put(f.dir, A, state)
+                f.commit()
+                count.write_text("")
+                done = hook(f, shim(f, "jq", f'echo x >> "{count}"; [ "$(wc -l < "{count}")" -eq {n} ] && exit 1'))
+                if done.returncode != 2:
+                    passed.append((n, f.said))
+                if n > len(count.read_text().split()):
+                    break
+            f.said = f"{len(passed)} of {n}: {passed[:2]}"
+            says(f"{sign} shows phase 6, and its gate is asked for every time", n > 5 and not passed)
+    case("jq fails once on the way past phase 6", entered)
+
+    def no_git(f, says):
+        in_phase(f, 1)
+        put(f.dir, A, run(A[0], 2, (1,)))
+        put(f.dir, "work.txt", "not committed")
+        env = shim(f, "git", 'case "$*" in *status*) exit 1 ;; esac')
+        says("the hook says that it is not checked", hook(f, env).returncode == 0 and "NOT CHECKED" in f.said and "committed" in f.said)
+        in_phase(f, 1)
+        put(f.dir, "work.txt", "changed")
+        says("with git it blocks", hook(f).returncode == 2 and "uncommitted" in f.said)
+    case("git status fails", no_git)
+
+
 def test_token():
     """The recorder names a run as the phase hook does, and takes no cut record for a phase."""
     spec = importlib.util.spec_from_file_location("record_run", ROOT / "scripts" / "record-run.py")
@@ -1060,6 +1325,7 @@ if __name__ == "__main__":
     for test in (test_early_exits, test_words, test_before_the_write, test_left_behind, test_token, test_not_checked):
         groups[test.__name__] = lambda test=test: later(test)
     groups["test_doubt"] = test_doubt
+    groups["test_every_exit"] = test_every_exit
     for side in (None, "first", "second"):
         groups[f"orders-{side}"] = lambda side=side: orders(side)
     beside = ["orders-first", "orders-second"]
@@ -1078,7 +1344,7 @@ if __name__ == "__main__":
             text = HOOK.read_text()
             for new, old in (('_one_run "$FILE_PATH"', ":"), ('if [ -n "$CURR_PHASE" ] && [ -n "$DOUBT" ]; then', "if false; then"),
                              ("${CACHE_DIR}/conductor_run_phase", "${CACHE_DIR}/conductor_last_phase"), ("_pp _w _r <<<", "_pp _w <<<"),
-                             ('RUN="$(_run_token "$STATE_FILE")"', 'RUN=""')):
+                             ('RUN="$(_run_token "$STATE_FILE")"', 'RUN=""'), ('"$(_run_token "$1")"', '""')):
                 if text.count(new) != 1:
                     sys.exit(f"the stand-in for an older copy cannot be made: {new!r}")
                 text = text.replace(new, old)

@@ -124,15 +124,33 @@ skip one check, no longer does. What stays is a lower tier for the whole run: an
 operator who decides that writes it without changing the phase, and the hook reports
 it as `RECLASSIFIED` (audit event `tier_reclassified`). It cannot see who decided.
 
-**When a phase cannot be saved** (folder or file not writable, disk full), the hook says
-so. The older phase on record must not count after the repair, so the hook deletes the
-record. When that is not possible either, it puts the empty file
-`.conductor-phase-not-saved` beside the state file. While that file is there no record
-counts; the next successful save removes it. It is no uncommitted work for the hook, and
-it does not belong in a commit. When even this file cannot be written, the write is
-blocked, and the block says to delete the record as part of the repair: a record that is
-kept there counts again. Repair the folder first: until then no write of the state gets a
-run past a missing gate.
+**Every write of the state ends in one of four ways:**
+
+| End | What you see |
+|---|---|
+| Saved | The phase is on record; no message about it. |
+| Not on record | The hook says so and puts the empty file `.conductor-phase-not-saved` beside the state file. |
+| Blocked | The message says why. The record stays as it was. |
+| Not checked | The hook says so: a state that nothing can read, or without a phase number. The record stays as it was. |
+
+"Not on record" happens when the folder or the file cannot be written, the disk is full, a
+linked folder is away, or the state file changed to another phase, tier, domain or run while
+it was checked. An older, higher phase must not count after that, so while
+`.conductor-phase-not-saved` is there no record counts, nor does the design gate use it. The next
+successful save removes it. It is no uncommitted work for the hook, and it does not belong in
+a commit. Other changes of the file during the check, for example by the audit emitter or a
+formatter, do not matter.
+
+When `.conductor-phase-not-saved` cannot be put there, the hook deletes the record instead.
+When that is not possible either, the write is blocked, and the block says to delete the
+record as part of the repair: a record that is kept there counts again. Repair the folder
+first: until then no write of the state gets a run past a missing gate.
+
+**A state that `jq` cannot read.** The hook reads the state with `jq`. When `jq` refuses a
+file that names a run and other tools can read it, the write is blocked. Usual causes are half
+of a surrogate pair (a cut emoji, `"\ud83d"`) and a very deep nesting: write the state without
+it. A half-written or broken file, which nothing can read, is not blocked. The hook says that
+the gates were not checked, and the next readable write is judged from the phase on record.
 
 `SESSION_DIR` has no effect on the record: there is one per project.
 
@@ -164,8 +182,18 @@ kernel. What stays:
   phase 6 in it adds the gate `post_deployment`, and a whole record of Phase 3 or later is
   the design gate's sign of a run that started before that gate (`docs/DESIGN-GATE.md`).
 
-Limits: the hook does not run for state files written through `Bash`; without `jq`, gate enforcement is disabled with a
-warning.
+Limits:
+
+- The hook does not run for state files written through `Bash`.
+- Without `jq`, gate enforcement is disabled with a warning. Without Python, a state that `jq` cannot read is reported
+  and not blocked.
+- Claude Code stops the hook after 10 seconds. Then nothing is judged, saved or said. Audit events are sent after the
+  save, and a block waits at most 5 seconds for them, so a slow sink does not cause this; a very busy machine can. Write
+  the state again. With a slow sink the messages of a write that passed can get lost; its record or
+  `.conductor-phase-not-saved` is there all the same.
+- When something other than the hook puts an older record back (a backup, a volume mounted over `.conductor-cache`), it
+  counts if it names the run.
+- When `git status` fails, the hook says `NOT CHECKED whether everything is committed` and goes on.
 
 ---
 

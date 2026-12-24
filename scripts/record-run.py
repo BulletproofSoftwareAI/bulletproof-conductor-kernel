@@ -1108,6 +1108,8 @@ def _phase_on_record(project: Path, state: dict[str, Any]) -> float | None:
     own = folder / "conductor_run_phase"
     older = Path(os.environ.get("SESSION_DIR") or folder) / "conductor_last_phase"
     named = os.path.lexists(own)
+    if os.path.lexists(project / ".conductor-phase-not-saved"):  # a save has failed since: the record may be outdated
+        return None
     try:
         line = (own if named else older).read_text(encoding="utf-8").split()
     except (OSError, ValueError):

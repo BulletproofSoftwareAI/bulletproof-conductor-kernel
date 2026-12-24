@@ -1953,10 +1953,9 @@ def process(state_path, build):
 def emit_adhoc(state_path, event_type, payload):
     """Emit ONE caller-supplied event through the normal sink/allowlist path.
 
-    Used by post-state-write.sh for events the state diff cannot see — notably
-    `gate_cold_start`, where the phase cache is absent so no transition can be
-    detected but the operator still needs the evidence that one write went
-    unenforced.
+    Used by post-state-write.sh for events the state diff cannot see, for example
+    `gate_shed` or `phase_unparseable`: the operator needs the evidence that a
+    write went by without some or all of its gates.
 
     Does NOT touch the prior_state snapshot: this is an out-of-band observation,
     not a state diff, and consuming the snapshot here would swallow the real
@@ -1964,7 +1963,7 @@ def emit_adhoc(state_path, event_type, payload):
 
     Allowlist: emitted when `events_to_emit` contains the event type itself, or
     `phase_transition` (the family it belongs to), so operators who opted into
-    phase auditing get cold-start notices without a config change.
+    phase auditing get these events without a config change.
 
     Usage:
         python3 audit_emitter.py <state-file> --event <type> [--payload <json>]
@@ -1990,10 +1989,7 @@ def emit_adhoc(state_path, event_type, payload):
     # had explicitly turned auditing ON still got no record of enforcement being
     # turned OFF -- which is the one thing an audit trail exists to capture.
     #
-    # This EXTENDS the existing precedent rather than inventing one: gate_cold_start
-    # already rides the "phase_transition" family allowance for the same reason,
-    # documented above as "operators who opted into phase auditing get cold-start
-    # notices without a config change."
+    # The "phase_transition" allowance above is the same idea for operators who opted into phase auditing.
     #
     # The other two gates above are NOT touched and must not be. If `enabled` is
     # false or no transport/target is configured there is genuinely nowhere to

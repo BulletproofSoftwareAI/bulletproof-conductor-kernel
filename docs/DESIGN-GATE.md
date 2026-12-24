@@ -69,7 +69,7 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 
 **Plans.** `accept-plan` needs text under the headings Understanding, Files, Approach, Assumptions and Questions, and `none` under Questions.
 
-**A run that started before this version** is not refused: the gates record "design tests: not applied, run started before this version". The sign is the kernel's phase record: `.conductor-cache/conductor_run_phase`, or, as long as there is none, `conductor_last_phase` of the version before. Without it (a fresh clone), when it is cut short or damaged, when it names another run, or with a state that has neither an id nor a start time, there is no sign and the run is judged: write the rules of the remaining work and record their failing run.
+**A run that started before this version** is not refused: the gates record "design tests: not applied, run started before this version". The sign is the kernel's phase record: `.conductor-cache/conductor_run_phase`, or, as long as there is none, `conductor_last_phase` of the version before. Without it (a fresh clone), when it is cut short or damaged, when it names another run, after a failed save (`.conductor-phase-not-saved` is there), or with a state that has neither an id nor a start time, there is no sign and the run is judged: write the rules of the remaining work and record their failing run.
 
 ## What this does not close
 
