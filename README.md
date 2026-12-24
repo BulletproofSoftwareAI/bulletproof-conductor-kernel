@@ -138,8 +138,8 @@ records:
   `2542067f0668ae6bb1096905dc56cc7480c567db`, for the `workspace` image.
 - **What goes into the image.** `build/components/conductor-kernel.files` lists the paths copied in:
   the plugin as Claude Code loads it, with its README, `API.md`, changelog, `SECURITY.md`,
-  licence files, `sbom.cdx.json` and most of `docs/`. `tests/`, `media/`, `docs/media/`, `.github/`,
-  `docs/EFFICIENCY.md`, `docs/RECORDED-RUNS.md` and `docs/UNATTENDED.md` are left out.
+  licence files, `sbom.cdx.json` and the documents in `docs/`. `tests/`, `media/`,
+  `docs/media/` and `.github/` are left out.
 - **How it is installed there.** `build/seed_marketplace.py` puts the seven suite plugins in the
   image's own `bulletproof` marketplace with conductor-kernel first, because
   [conductor-dev](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev) declares
