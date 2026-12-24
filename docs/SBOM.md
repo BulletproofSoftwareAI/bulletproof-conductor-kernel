@@ -7,7 +7,7 @@ entirely of:
 
 - **Markdown** — 19 agent definitions (`agents/`), 14 skill definitions (`skills/`),
   and canonical orchestration prose (`lib/dispatcher-core.md`).
-- **JSON Schema** — 2 state schemas and the gate contract (`schemas/`), and 3
+- **JSON Schema** — 2 state schemas, the gate contract and the recorded-run schema (`schemas/`), and 3
   event-envelope schemas (`schemas/events/`).
 - **Bash** — verification scripts, hook scripts, and the stream-mode scripts.
 - **Python** — the workflow-mode audit emitter (`hooks/scripts/lib/audit_emitter.py`),
@@ -16,7 +16,7 @@ entirely of:
   `code-mode-audit-mcp.py`, which imports the `mcp` package.
 - **JavaScript** — the code-mode program template (`scripts/lib/code-mode-template.js`)
   and the Code-node source inside `templates/n8n-audit-emitter.json`.
-- **YAML / JSON** — configuration and template files (`lib/budget-defaults.yaml`,
+- **YAML / JSON** — configuration and template files (`gates.yaml`, `lib/budget-defaults.yaml`,
   `lib/recovery-playbook.yaml`, `templates/n8n-audit-emitter.json`, `plugin.json`).
 
 There is no compiled artifact, no `package.json`, no `requirements.txt`, and no
