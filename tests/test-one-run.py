@@ -1156,7 +1156,10 @@ def test_every_exit():
     jump = json.dumps(run(A[0], 7, notes="@@"))
     for label, half in (("half an emoji", '"\\ud83d"'), ("half an emoji before text", '"\\ud83dabc"'), ("a deep nesting", "[" * 900 + "]" * 900),
                         ("a deeper nesting", "[" * 300000 + "]" * 300000)):
-        case(f"a state with {label}", unread(jump.replace('"@@"', half), 2, "jq", "surrogate", "phase gates"))
+        text = jump.replace('"@@"', half)
+        # how deep jq reads depends on its build: Apple's stops at 256 levels, 1.7 on Linux reads 900 and the gates are judged
+        read = subprocess.run(["jq", "-e", "."], input=text, capture_output=True, text=True).returncode == 0
+        case(f"a state with {label}", unread(text, 2, *(["post_ciso"] if read and "nesting" in label else ["jq", "surrogate", "phase gates"])))
     case("a half-written state", unread(jump[:60], 0, "phase gates were NOT checked"))
     case("another tool's file with half an emoji", unread('{"notes": "\\ud83d"}', 0, "phase gates were NOT checked", name=B))
     case("an empty state", unread("", 0, "NOT ENFORCED"))
