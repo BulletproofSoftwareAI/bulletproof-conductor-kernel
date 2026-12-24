@@ -138,6 +138,10 @@ In a project with `.conductor/checks.json` or `.conductor/design.json` the code 
 and the design gate still hold: they keep the higher tier they saw, in
 `.conductor/runs/gate-status.json`, as long as that file is there.
 
+Update `conductor-dev` together with the kernel. An older copy of it runs the same
+hook without these rules. When it runs first, it passes a write that lowers the tier
+over a damaged record, and saves the lower tier before the kernel's hook reads it.
+
 Limits: the hook does not run for state files written through `Bash`; without `jq`, gate enforcement is disabled with a
 warning.
 

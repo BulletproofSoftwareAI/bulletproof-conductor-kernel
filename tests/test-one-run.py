@@ -572,6 +572,8 @@ def orders(peer):
             f.write(one, 2, (1,))
             for record in ("2", "2 STAND", "2 STANDARD", "2 STANDARD ?", f"2 STAND dev 1 - {token(one[0])}", f"2 STANDARD ? 1 - {token(one[0])}"):
                 for what, more in (("a lower tier", {"tier": "MINOR"}), ("another domain", {"domain": "soc"})):
+                    if peer == "first" and what == "a lower tier" and record.split()[1:2] != ["STANDARD"]:
+                        continue  # the older copy passes it and records the lower tier first (docs/ADMINISTRATOR.md)
                     put(f.dir, ".conductor-cache/conductor_last_phase", record + "\n")
                     says(f"record {record[:14]!r}: {what} in the same write sheds no gate", not f.write(one, 3, (1,), **more))
         case(f"{one} with its record cut short", cut_short)
