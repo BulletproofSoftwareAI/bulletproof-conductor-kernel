@@ -22,7 +22,8 @@ orchestration concerns:
    conversation restart.
 5. **Gate enforcement** — how a workflow is stopped from advancing past a phase
    whose gates have not passed (the kernel's PostToolUse hook, at the
-   STANDARD/MAJOR/CRITICAL tiers). Human approval before destructive actions is a
+   STANDARD/MAJOR/CRITICAL tiers), and how a code gate is tied to a recorded run of
+   the project's declared checks ([`RECORDED-RUNS.md`](RECORDED-RUNS.md)). Human approval before destructive actions is a
    domain-plugin / governance-plugin concern; the kernel ships no hook for it.
 
 Domain plugins consume the kernel via the qualified-name dispatch contract
@@ -37,7 +38,7 @@ Domain plugins consume the kernel via the qualified-name dispatch contract
    domain plugin (your code — exports the slash command)
             |
             v
-       conductor-kernel   <-- kernel agents, phase-gate hook, stream-mode
+       conductor-kernel   <-- kernel agents, gate hooks, stream-mode
             |                  scripts, opt-in workflow audit emitter
             v
        governance-plugin  (OPTIONAL: audit trail, human-approval gates, NHI manifests)
@@ -63,7 +64,7 @@ and into a local JSONL fallback file otherwise.
 | **State schemas** | 2 | [`schemas/`](../schemas/) | `workflow-state.schema.json`, `stream-state.schema.json` (both v3.0). |
 | **Event schemas** | 3 | [`schemas/events/`](../schemas/events/) | `webhook`, `cron`, `audit` baseline envelopes. |
 | **Verification scripts** | 3 | [`scripts/`](../scripts/) | `verify-cross-plugin-dispatch.sh`, `verify-audit-emission.sh`, `verify-agent-tools.sh`. |
-| **Hooks** | 2 | [`hooks/`](../hooks/) | `SessionStart` (writes a workflow status summary to `conductor-last-status.txt`) + `PostToolUse` (warn-only schema check; blocks gated phase transitions). |
+| **Hooks** | 4 | [`hooks/`](../hooks/), [`scripts/`](../scripts/) | `session-start.sh` (`SessionStart`: writes a workflow status summary to `conductor-last-status.txt`), `post-state-write.sh` (`PostToolUse`: warn-only schema check; blocks gated phase transitions), `code-gate-runs.sh` (`PreToolUse` + `PostToolUse`: checks code gates against recorded runs, [`RECORDED-RUNS.md`](RECORDED-RUNS.md)), `efficiency-guard.py` (`PreToolUse`: foreground agents when headless, [`EFFICIENCY.md`](EFFICIENCY.md)). |
 
 The full per-export API contract is [`../API.md`](../API.md); its opening status
 table says which exports are code and which are prose contracts. Read that before
@@ -129,6 +130,9 @@ applies to each part of the surface.
 - Install it: [`INSTALL.md`](INSTALL.md)
 - Operate / administer it: [`ADMINISTRATOR.md`](ADMINISTRATOR.md)
 - Use it from a domain plugin: [`HOW-TO-USE.md`](HOW-TO-USE.md)
+- Code gates and recorded runs: [`RECORDED-RUNS.md`](RECORDED-RUNS.md)
+- Token use: [`EFFICIENCY.md`](EFFICIENCY.md)
+- Unattended runs: [`UNATTENDED.md`](UNATTENDED.md)
 - Dependency inventory: [`SBOM.md`](SBOM.md)
 - Security posture: [`../SECURITY.md`](../SECURITY.md)
 - Latest security scan: [`scan/scan-report.md`](scan/scan-report.md)

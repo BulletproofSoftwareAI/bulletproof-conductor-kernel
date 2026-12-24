@@ -8,7 +8,8 @@ task-oriented companion.
 
 > **What is code and what is a contract.** The kernel's executable parts are its
 > agents and skills (Markdown that Claude Code loads), the `PostToolUse` phase-gate
-> hook, the stream-mode scripts under [`../lib/stream/`](../lib/stream/), and the
+> hook, the code-gate hook with `scripts/record-run.py`
+> ([`RECORDED-RUNS.md`](RECORDED-RUNS.md)), the stream-mode scripts under [`../lib/stream/`](../lib/stream/), and the
 > opt-in workflow audit emitter. The `kernel.workflow.*` and shared `kernel.*`
 > primitives below are **prose contracts** that your orchestrating command (and the
 > model running it) follows, usually by duplicating
@@ -145,7 +146,9 @@ kernel.workflow.gates_evaluate_and_enforce(state) -> enforced_gate_result
 - What the kernel does enforce is the phase-gate hook in step 3: it reads the gate
   values in `verification_status` (against `schemas/gate-contract.json`) and blocks
   a transition whose gates are not satisfied. It does not check who wrote those
-  values.
+  values. In a project that declares `.conductor/checks.json`, a second hook refuses a
+  code gate (`post_implementation`, `pre_release`) set to pass without a recorded passing
+  run of the declared checks ([`RECORDED-RUNS.md`](RECORDED-RUNS.md)).
 - The advisory `kernel.workflow.gates_evaluate` name is listed as deprecated.
 
 ### 7. Complete
