@@ -59,11 +59,13 @@ Declared in [`../hooks/hooks.json`](../hooks/hooks.json):
 |---|---|---|
 | `SessionStart` | `hooks/scripts/session-start.sh` | If an active workflow state file is found, writes its status summary to `conductor-last-status.txt` next to it. Prints nothing else. |
 | `PostToolUse` (matcher `Write\|Edit`) | `hooks/scripts/post-state-write.sh` | Validates state-file writes against the schema (warn-only), blocks gated phase transitions, and runs the opt-in audit emitter. |
+| `PreToolUse` and `PostToolUse` (`Write`, `Edit`, `MultiEdit`) | `hooks/scripts/code-gate-runs.sh` | Judges a code gate newly set to pass against the recorded runs of the project's declared checks. Blocks at the STANDARD, MAJOR and CRITICAL tiers in a project that declares `.conductor/checks.json`; otherwise only a message. See [`RECORDED-RUNS.md`](RECORDED-RUNS.md). |
+| `PreToolUse` (`Agent`, `Task`) and `PostToolUse` (`AskUserQuestion`) | `hooks/scripts/code-gate-runs.sh` | Design gate: judges the start of a builder agent, and keeps the operator's `Drop <finding>` answer. See [`DESIGN-GATE.md`](DESIGN-GATE.md). |
 | `PreToolUse` (matcher `Agent\|Task`) | `scripts/efficiency-guard.py` | Saves tokens, inside a conductor workflow only: runs agents in the foreground in a headless session. Never denies a call; not a security control; on an internal error the call goes through unchanged. See [`EFFICIENCY.md`](EFFICIENCY.md). |
 
 **When a hook's script is gone** (a plugin update removed the running version in the middle of a session): the hooks that only help do nothing, and a gate prints `NOT CHECKED` with its script's name. Restart Claude Code before you go on. **Known limit:** a gate whose script is gone is reported in the session, but the release gate does not know it.
 
-The `PostToolUse` hook checks a written state file's schema (with `jsonschema` if
+The `post-state-write.sh` hook checks a written state file's schema (with `jsonschema` if
 installed, else a `jq` required-field check) and only warns on problems; malformed
 JSON is a warning too. At the STANDARD, MAJOR and CRITICAL tiers it blocks a phase
 transition whose required gates (per `schemas/gate-contract.json`) are not
@@ -396,15 +398,18 @@ document (`KER-SS-002`).
 
 ## CI
 
-[`../.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs three jobs on push
-and PR to `main`: `shellcheck` (error severity, warn-only, over all `*.sh` files),
+[`../.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on push and PR to
+`main`: a `changes` job that lets a pull request touching only `docs/` or `media/` skip most
+checks, and three check jobs: `shellcheck` (error severity, warn-only, over all `*.sh` files),
 `gate-contract` (the gate-enforcement behavioural suite plus
 `scripts/check-gate-contract.sh`), and `kernel-tests` (version sync, `agy-print`,
 skill-promote headings, audit-emitter substrate trust, parity and retry,
 `verify-agent-tools.sh`, the CI-layout gate-contract check, the hook/script
-injection tests, the stream-mode audit fallback test and the audit-DB path test).
+injection tests, the stream-mode tests, the audit-DB path test, and the review-budget,
+recorded-run, unattended ask-point and efficiency tests, among others; the workflow file
+is the full list).
 `scripts/ci-dispatcher-diff.sh` is not run by CI. The `actions/checkout` action is
-pinned to a commit SHA. The workflow has `permissions: contents: read` and
+pinned to a commit SHA. The workflow has `permissions: contents: read` (the `changes` job also reads pull requests) and
 interpolates no untrusted `github.event.*` input into `run:` steps.
 
 ---

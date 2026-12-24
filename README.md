@@ -24,7 +24,7 @@ Most multi-agent Claude Code setups end up reinventing the same five things:
 4. **State machine** — how a workflow's progress is persisted across the inevitable conversation restart.
 5. **Gate enforcement** — how a workflow is stopped from advancing past a phase whose gates have not passed (the kernel's PostToolUse hook blocks at the STANDARD/MAJOR/CRITICAL tiers). Human approval before destructive actions is a domain-plugin / governance-plugin concern; the kernel ships no hook for it. See **Known issues** in [`CHANGELOG.md`](CHANGELOG.md).
 
-`conductor-kernel` ships these five concerns as agents, skills, schemas, one gate-enforcing hook and the canonical orchestration prose (`lib/dispatcher-core.md`). The `kernel.*` workflow and shared primitives in `API.md` are prose contracts the orchestrating model follows, not callable code. Build your domain plugin against it; do not re-implement.
+`conductor-kernel` ships these five concerns as agents, skills, schemas, two gate-enforcing hook scripts (`post-state-write.sh` for phase transitions, `code-gate-runs.sh` for code gates, see [`docs/RECORDED-RUNS.md`](docs/RECORDED-RUNS.md)) and the canonical orchestration prose (`lib/dispatcher-core.md`). The `kernel.*` workflow and shared primitives in `API.md` are prose contracts the orchestrating model follows, not callable code. Build your domain plugin against it; do not re-implement.
 
 ---
 
@@ -96,7 +96,7 @@ The kernel sits beneath domain plugins and above the (optional) governance-plugi
    domain plugin (your code)
             |
             v
-       conductor-kernel  <---- kernel-provided agents, a phase-gate hook,
+       conductor-kernel  <---- kernel-provided agents, gate hooks,
             |                  stream-mode scripts, opt-in audit emitter
             v
        governance-plugin (OPTIONAL — audit trail, approval gates, manifests)
@@ -118,6 +118,10 @@ For the threat model, coordinated disclosure policy, data-flow boundaries, and h
 | [`SECURITY.md`](SECURITY.md) | Threat model, coordinated disclosure, supported versions, data flows, hardening recommendations, known limitations. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release notes per semver. |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute — PR process, code style, signing requirements, scope guidance. |
+| [`docs/INSTALL.md`](docs/INSTALL.md), [`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md), [`docs/HOW-TO-USE.md`](docs/HOW-TO-USE.md) | Installing, operating and building on the kernel. |
+| [`docs/RECORDED-RUNS.md`](docs/RECORDED-RUNS.md) | Code gates backed by recorded runs of the project's declared checks. |
+| [`docs/EFFICIENCY.md`](docs/EFFICIENCY.md) | Foreground agents and the context cap. |
+| [`docs/UNATTENDED.md`](docs/UNATTENDED.md) | What each ask point does when nobody is at the keyboard. |
 | [`lib/dispatcher-core.md`](lib/dispatcher-core.md) | Canonical orchestration prose duplicated by domain command files via BEGIN_CANONICAL / END_CANONICAL markers. |
 | [`examples/example-domain/`](examples/example-domain/) | Reference domain plugin demonstrating the integration contract end-to-end. |
 
@@ -127,16 +131,17 @@ For the threat model, coordinated disclosure policy, data-flow boundaries, and h
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
 the Bulletproof tools as one Docker Compose stack.
-[Bulletproof suite v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
-released 2026-11-28, records:
+Bulletproof suite v1.0.7 (in preparation; the latest published release is
+[v1.0.6](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.6))
+records:
 
-- **Pinned release.** `components.lock` pins this repo at tag `conductor-kernel--v0.2.10`, commit
-  `17dcc0bf16285188593f3335bdeb4ec9091073e0`, for the `workspace` image.
+- **Pinned release.** `components.lock` pins this repo at tag `conductor-kernel--v0.2.17`, commit
+  `2542067f0668ae6bb1096905dc56cc7480c567db`, for the `workspace` image.
 - **What goes into the image.** `build/components/conductor-kernel.files` lists the paths copied in:
   the plugin as Claude Code loads it, with its README, `API.md`, changelog, `SECURITY.md`,
   licence files, `sbom.cdx.json` and the documents in `docs/`. `tests/`, `media/`,
   `docs/media/` and `.github/` are left out.
-- **How it is installed there.** `build/seed_marketplace.py` puts the six suite plugins in the
+- **How it is installed there.** `build/seed_marketplace.py` puts the seven suite plugins in the
   image's own `bulletproof` marketplace with conductor-kernel first, because
   [conductor-dev](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev) declares
   it as a dependency. In the workspace container, `bp-claude-plugins` installs them from that

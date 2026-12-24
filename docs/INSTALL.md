@@ -12,7 +12,7 @@ nothing to compile. Installation is registering the plugin with Claude Code.
 |---|---|---|
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) `>= 1.0.0` | The runtime that loads the plugin, resolves qualified agent names, and runs hooks. | **Yes** |
 | `bash`, `python3` | Verification scripts, hooks, and stream-mode scripts are Bash; several embed Python (the audit emitter and schema checks are Python). | **Yes** (present on macOS/Linux by default) |
-| [`governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin) `>= 0.1.0` | Provides the audit database (`audit.db`) that the stream-mode scripts write to and `verify-audit-emission.sh` checks, and its own human-approval gates. | **Optional** — the rest of the kernel works unchanged without it. Stream-mode audit events fall back to a local JSONL file; workflow-mode audit emission is opt-in (`audit_sink`) and has no file fallback. Note: that repository may not be publicly accessible to every reader; its absence does not block using this kernel. |
+| [`governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin) `>= 0.1.0` | Provides the audit database (`audit.db`) that the stream-mode scripts write to and `verify-audit-emission.sh` checks, and its own human-approval gates. | **Optional** — the rest of the kernel works unchanged without it. Stream-mode audit events fall back to a local JSONL file; workflow-mode audit emission is opt-in (`audit_sink`) and has no file fallback. Its repository is public; leaving it out does not block using this kernel. |
 | An external memory MCP server exposing `memory_recall` / `memory_store` tools (not shipped with the kernel), and Qdrant (default REST port `6333`) | The memory server only for the agents that declare `mcp__claude-memory__*` / `mcp__bulletproof-memory__*` tools (either registration name works); Qdrant only for stream-mode state persistence. | Optional |
 | `agy` (Antigravity CLI) on `PATH` | Only if you use the `gemini-validator` or `research` agents' Gemini reviews; they call it through `scripts/agy-print.sh`. | Optional |
 | `jq`, `sqlite3`, `curl`, `uuidgen` | `jq` is needed by the phase-gate hook (without it gate enforcement is disabled, with a warning); the `sqlite3` CLI by the audit-emission verifier and by `stream-health.sh`'s metrics (stream-mode audit writes use Python's `sqlite3` module); `curl` by the stream-mode n8n/Qdrant calls. Operator-provided; not bundled. | Optional (`jq` strongly recommended) |
@@ -51,8 +51,7 @@ single-plugin marketplace: that is a second, separate copy. If you have it, remo
 you want the full audit trail and human-approval gates (see Prerequisites above).
 Its repository lives at
 [`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin)
-and may not be publicly accessible to every reader; that does not block using the
-kernel. Without it, stream-mode audit events are appended to a local JSONL file
+(public). Without it, stream-mode audit events are appended to a local JSONL file
 (`<kernel root>/.audit-fallback.jsonl`) instead of a database; workflow-mode audit
 emission stays opt-in (`audit_sink`).
 
@@ -132,7 +131,8 @@ same Claude Code session:
 - **Hooks** (`hooks/hooks.json`): a `SessionStart` hook that writes a workflow status
   summary to `conductor-last-status.txt` next to an active state file, a
   `PostToolUse` hook that warns on state-file schema problems and blocks gated phase
-  transitions, and a `PreToolUse` hook that saves tokens (foreground agents when headless) inside
+  transitions, a `PreToolUse` and `PostToolUse` hook that checks code gates against recorded
+  runs ([`RECORDED-RUNS.md`](RECORDED-RUNS.md)), and a `PreToolUse` hook that saves tokens (foreground agents when headless) inside
   a workflow ([`EFFICIENCY.md`](EFFICIENCY.md)).
 
 No files are written outside the plugin directory at install time. Runtime state

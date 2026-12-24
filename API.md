@@ -15,8 +15,9 @@
 > | §7 schemas | Shipped. See §7 for the real required fields. |
 > | Reserved names (`memory_recall_cross_domain`, `audit_verify`, `local_validate`) | Names only; nothing implements or answers them. |
 >
-> The phase-gate hook (`hooks/scripts/post-state-write.sh`) is the kernel's one
-> enforcing component for workflow mode; `SECURITY.md` describes it and lists every
+> The phase-gate hook (`hooks/scripts/post-state-write.sh`) and the code-gate hook
+> (`hooks/scripts/code-gate-runs.sh`, `docs/RECORDED-RUNS.md`) are the kernel's
+> enforcing components for workflow mode; `SECURITY.md` describes them and lists every
 > unimplemented control under "Specified, not implemented".
 
 > **A note on "CLUE" / `clue-soc` references.**
