@@ -1717,6 +1717,70 @@ review(state, [], ["S1"], closing=True)
 got = [h.get("commit") for h in budget(state)["gates"]["2:post_architect"]["history"] if h.get("closing")]
 check(got == [None, head], "closing: the history holds the reviewed commit, or null outside a git repository", got)
 
+# What a reader of the state needs without working it out from times: was the item a must-fix, and which review closed it
+
+
+def facts(path, gate="post_architect"):
+    """(id, severity, status, was a must-fix, number of the history entry that closed it) of each open item."""
+    return [(i["id"], i["severity"], i["status"], i.get("was_must_fix"), i.get("closed_by_entry"))
+            for i in budget(path).get("open_items", []) if i["gate"] == gate]
+
+
+def entry_of(path, number, gate="post_architect"):
+    return budget(path)["gates"][f"2:{gate}"]["history"][number - 1]
+
+
+state = started()
+for _ in range(2):
+    review(state, [S1, H1])
+check(facts(state) == [("S1", "HIGH", "blocks_run", True, None)], "facts: the repair round marks its must-fix", facts(state))
+review(state, [H1], ["S1"])
+check(facts(state) == [("S1", "HIGH", "resolved", True, 3), ("H1", "HIGH", "open", None, None)],
+      "facts: closed by the review of the repair round; an ordinary finding has no mark", facts(state))
+state = must_fix()
+review(state, [S1])
+review(state, [S2], ["S1"], closing=True)
+check(facts(state) == [("S1", "HIGH", "resolved", True, 5), ("S2", "HIGH", "blocks_run", True, None)]
+      and entry_of(state, 5).get("closing") == 1, "facts: closed by a closing review after an ordinary one; its new HIGH is marked", facts(state))
+review(state, [], ["S2"], closing=True)
+check(facts(state)[1] == ("S2", "HIGH", "resolved", True, 6), "facts: the next closing review has the next number", facts(state))
+D2 = dict(S2, category="design")
+state = started()
+for findings, resolved in (([S1], []), ([S1, D2], []), ([S2], ["S1", "S2"])):
+    review(state, findings, resolved)
+moved(state, 4)
+review(state, [], ["S2"], closing=True)
+check(facts(state) == [("S1", "HIGH", "resolved", True, 3), ("S2", "HIGH", "resolved", True, 4)],
+      "facts: a design finding that comes back as a security finding is closed by the closing review", facts(state))
+state = started()
+for findings, resolved in (([S1], []), ([S1, D2], []), ([D2], ["S1", "S2"])):
+    review(state, findings, resolved)
+check(facts(state)[1] == ("S2", "HIGH", "open", None, None), "facts: still a design finding: no mark", facts(state))
+moved(state, 4)
+review(state, [S2])
+check(facts(state)[1] == ("S2", "HIGH", "blocks_run", True, None), "facts: an ordinary review that makes it a must-fix marks it", facts(state))
+review(state, [], ["S2"], closing=True)
+check(facts(state)[1] == ("S2", "HIGH", "resolved", True, 5), "facts: and the closing review closes it", facts(state))
+state = started(mode="attended")
+review(state, [H1])
+review(state, [H1])
+review(state, [H1])
+esc = budget(state)["escalations"][-1]["id"]
+r = call(["answer", "--state", state, "--escalation", esc, "--operator-verbatim", "one more", "--question", "q?",
+          "--decision", "authorize_extra_round"])
+got = word(review(state, [], ["H1"]))
+check(r[0] == 0 and got == "PASS" and facts(state) == [("H1", "HIGH", "resolved", None, 4)]
+      and entry_of(state, 4).get("resolved") == ["H1"], "facts: the operator's extra round, after a review past the cap", f"{r} {got} {facts(state)}")
+state = started()
+for _ in range(2):
+    review(state, [dict(H1, was_must_fix=True, closed_by_entry=1)])
+check(facts(state) == [("H1", "HIGH", "open", None, None)], "facts: a reviewer cannot set them", facts(state))
+state = started()
+edit(state, lambda st: st.update(tier="MAJOR"))
+rc = rb(["run", "--state", state, "--phase", "2", "--gate", "post_architect", "--label", "agy", "--budget", "1", "--", "sleep", "20"])[0]
+check(rc == 124 and [f[2:] for f in facts(state)] == [("blocks_run", None, None)] and budget(state).get("stopped"),
+      "facts: a timed-out validation that stops the run is no must-fix", f"{rc} {facts(state)}")
+
 # The run steps back to 0.4.0, which knows no must-fix: it refuses the state and writes nothing
 OLD = "0e51b9c67e"
 OLD_ROOT = tempfile.mkdtemp(prefix="review-budget-test.")
@@ -1787,6 +1851,10 @@ for msg, change in (
         ("a repair round at another round", on_gate(repair_round=1)),
         ("a repair round that is no number", on_gate(repair_round="2")),
         ("a repair round given twice", lambda b: b["cap_hits"].append(dict(b["cap_hits"][0]))),
+        *((f"a closing entry given as {v!r}", lambda b, v=v: b["open_items"][0].update(closed_by_entry=v))
+          for v in (0, -1, 5, "1", 1.0, True, None)),
+        *((f"a must-fix mark given as {v!r}", lambda b, v=v: b["open_items"][0].update(was_must_fix=v))
+          for v in (False, 1, "true", None)),
         ("a closing count below the history", on_gate(closing_rounds=0)),
         ("a closing count above the history", on_gate(closing_rounds=2)),
         ("a closing count that is no number", on_gate(closing_rounds="1")),
@@ -1797,6 +1865,13 @@ for msg, change in (
     edit(state, lambda st: st["review_budget"]["gates"]["2:post_architect"]["history"].pop())  # that ordinary review
     edit(state, lambda st: change(st["review_budget"]))
     refused(review(state, [S1]), state, raw(state), f"edited: {msg}")
+
+# A state of 0.4.0, or of an earlier build of 0.5.0, has neither fact and is no error
+state = must_fix()
+review(state, [S2], ["S1"], closing=True)
+edit(state, lambda st: [i.pop(k, None) for i in st["review_budget"]["open_items"] for k in ("was_must_fix", "closed_by_entry")])
+check(word(review(state, [], ["S2"], closing=True)) == "PASS" and facts(state) == [
+    ("S1", "HIGH", "resolved", None, None), ("S2", "HIGH", "resolved", None, 5)], "facts: a state without them is read as before", facts(state))
 
 # Generated sequences with fixed seeds
 broken, seen_words = [], set()
@@ -1810,6 +1885,7 @@ for seed in range(60):
             moved(state, 3)
         gate = rnd.choice(("post_architect", "post_architect", "post_ciso", "spec_alignment" if seed % 3 == 0 else "post_ciso"))
         findings = [f for f, p in ((S1, .45), (S2, .2), (H1, .2), (C1, .02)) if rnd.random() < p]
+        findings = [dict(f, category=rnd.choice((f["category"], f["category"], "design"))) for f in findings]
         resolved = [i for i in ("S1", "S2", "H1", "C1") if rnd.random() < 0.3]
         closing = rnd.random() < (0.6 if step >= 9 else 0.05)
         old, before = budget(state), raw(state)
@@ -1830,6 +1906,18 @@ for seed in range(60):
             if was["status"] == "blocks_run" and now_["status"] == "resolved" and not closing \
                     and new["gates"][f"2:{gate}"]["rounds_used"] == old["gates"][f"2:{gate}"]["rounds_used"]:
                 why.append(f"{was['id']} closed by an ordinary round")
+        for n, i in enumerate(new.get("open_items", [])):
+            was = old["open_items"][n] if n < len(old.get("open_items", [])) else {}
+            if i.get("was_must_fix") != (True if was.get("was_must_fix") or i["status"] == "blocks_run" and not new.get("stopped") else None) \
+                    and not new.get("stopped"):
+                why.append(f"{i['id']}: wrong must-fix mark")
+            want = was.get("closed_by_entry")
+            if i["status"] == "resolved" and was.get("status") != "resolved":
+                want = len(new["gates"][f"2:{gate}"]["history"])
+                if i["id"] not in new["gates"][f"2:{gate}"]["history"][-1].get("resolved", []):
+                    why.append(f"{i['id']}: closed by a review that does not list it")
+            if i.get("closed_by_entry") != want:
+                why.append(f"{i['id']}: closed by entry {i.get('closed_by_entry')}, not {want}")
         if len(new.get("open_items", [])) < len(old.get("open_items", [])):
             why.append("an open item is gone")
         blocking = [i for i in new.get("open_items", []) if i["gate"] == gate and i["status"] == "blocks_run"]
@@ -1859,6 +1947,9 @@ gate_props = wss["gates"]["additionalProperties"]["properties"]
 check({"repair_round", "must_fix"} <= set(hit) and {"repair_round", "closing_rounds"} <= set(gate_props)
       and "repaired" in gate_props["status"]["enum"],
       "schema: the repair round, the must-fix and the closing count are defined")
+item_props = wss["open_items"]["items"]["properties"]
+check(item_props.get("was_must_fix", {}).get("const") is True and item_props.get("closed_by_entry", {}).get("type") == "integer"
+      and item_props["closed_by_entry"].get("minimum") == 1, "schema: the mark of a must-fix and the entry that closed it are defined")
 
 for d in TMP:
     os.chmod(d, 0o700)
