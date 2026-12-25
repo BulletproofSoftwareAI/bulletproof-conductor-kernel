@@ -1181,6 +1181,19 @@ def _must_fixes(rb, a):
             and i.get("status") == "blocks_run"]
 
 
+def _hold_must_fixes(gate, must_fixes, round_no):
+    """The one place that keeps the gate's findings in step with its must-fixes: each has an unresolved
+    entry there (check_budget_block refuses a state without it). It can be missing when a review past the
+    cap listed the finding as resolved, which closes no item, and a later review made the item a must-fix."""
+    held = {(_key_of(e), e["severity"]) for e in gate["findings"] if not e.get("resolved")}
+    for i in must_fixes:
+        if (_key_of(i), i["severity"]) not in held:
+            gate["findings"].append({"id": i["id"], DIGEST_FIELD: _key_of(i), "severity": i["severity"],
+                                     "category": str(i.get("category") or ""), "title": str(i.get("title") or ""),
+                                     "source": str(i.get("source") or ""), "security": i.get("security") is True,
+                                     "stop_level": True, "round": round_no, "resolved": False})
+
+
 def _repair_due(state, rb, a):
     """One repair round per gate name and run, in an unattended run, before any code: the gate's own
     phase and the state's are both below 3. Only in the domain dev (or none, which means dev): the
@@ -1488,6 +1501,8 @@ def cmd_round(a):
                                                                      else findings)], "reason": reason})
         if "repair_round" in gate and gate["status"] != "stopped":
             gate["status"] = "repaired"
+        if not rb["stopped"]:
+            _hold_must_fixes(gate, _must_fixes(rb, a), round_no)
         for i in reopened:  # not reached by the cap branch (cannot happen at the cap): keep it open
             i["status"] = "open"
         if decision in ("CARRY_FORWARD", "STOP") and escalation is None:
