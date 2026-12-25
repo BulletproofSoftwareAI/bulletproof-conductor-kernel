@@ -42,6 +42,7 @@ COMMAND = re.compile(r"\s*/((?:[\w-]+:)?conduct)\b(.*)", re.S)
 KEEP_DAYS = 30  # a record nobody used for this long is removed when a new run starts
 OVER = "The count can end above the cap: 0.5M on one measured run, more with agents still at work."
 OWN = re.compile(r"token-use\.json|token-budget\.py[\"']?\s+(?:prompt|guard|answer)\b")
+NESTED = re.compile(r"(?s)(?=.*\bclaude\b[^\n]*\s(?:-p|--print)\b)(?=.*/(?:[\w-]+:)?conduct\b)(?=.*(?:--token-cap|CONDUCTOR_TOKEN_CAP))")
 PLAN = "What share of your plan this is cannot be shown: Claude Code does not tell a plugin."
 
 
@@ -115,9 +116,46 @@ def finished(state):
             or str(part(state, "current_phase").get("number")) == "7" and part(state, "current_step").get("status") == "completed")
 
 
-def closed(rec, state):
+def state_there(event, since):
+    """Whether a state file of this run exists, readable or not: a damaged one is no reset."""
+    for start in (event.get("cwd") or ".", os.environ.get("CLAUDE_PROJECT_DIR") or "."):
+        where = above(start, "conductor-state.json", "workflow-state.json")
+        for name in ("conductor-state.json", "workflow-state.json") if where else ():
+            with contextlib.suppress(OSError):
+                if os.path.getmtime(os.path.join(where, name)) >= since:
+                    return True
+    return False
+
+
+def closed(rec, state, event):
     """The run is over: finished and counted to its end, or reset by the user (its state file is gone)."""
-    return bool(rec.get("done") and finished(state) or rec.get("begun") and not state)
+    return bool(rec.get("done") and (finished(state) or not state)
+                or rec.get("begun") and not state and not state_there(event, rec.get("since", 0)))
+
+
+def run_id(state):
+    """When the run entered its first phase: what tells two runs in one folder apart."""
+    history = state.get("phase_history")
+    first = history[0] if isinstance(history, list) and history and isinstance(history[0], dict) else {}
+    return first["started_at"] if isinstance(first.get("started_at"), str) else None
+
+
+def own_state(event, rec):
+    """The state file, if this run wrote it. After a `new` the run before it can still save its own."""
+    state = read_state(event, rec.get("since", 0))
+    return {} if "before" in rec and rec.get("old") and run_id(state) == rec["old"] else state
+
+
+def current(rec, session, state):
+    """The run that a session works in. Until a `new` has saved its first state ("before" is there), that is the run before it
+    for every other session, and for its own one once the user typed something else: a refused PRD starts nothing."""
+    waiting = "before" in rec and not state
+    return rec["before"] if waiting and (rec.get("idle") or session not in rec["sessions"]) else rec
+
+
+def wake(rec):
+    if rec.pop("idle", None):
+        rec["gaps"].append("what was used between your next message and the start of the work is not counted")
 
 
 @contextlib.contextmanager
@@ -162,15 +200,28 @@ def transcripts(main):
     return [main, *glob.glob(glob.escape(main[:-len(".jsonl")]) + "/subagents/**/*.jsonl", recursive=True)]
 
 
+def peek(where):
+    """The record without its lock, only to see whose it is; it is replaced in one step, so it is never half written."""
+    with contextlib.suppress(OSError, ValueError), open(os.path.join(folder_of(where), RECORD), encoding="utf-8") as fh:
+        rec = json.load(fh)
+        return rec if isinstance(rec, dict) else {}
+    return {}
+
+
+def skip(rec, event):
+    """Read on without counting: these tokens are not the run's. Their ids are kept, so that a copy in a later file (a fork) is known."""
+    kept = json.dumps(rec["phases"])
+    count(rec, {}, event)
+    rec["phases"] = json.loads(kept)
+
+
 def join(rec, event):
     """Count this session from here on: what is already in its files belongs to earlier work."""
     session, main = event.get("session_id"), event.get("transcript_path") or ""
     if session and session not in rec["sessions"] and main.endswith(".jsonl"):
         count(rec, {})
-        kept = json.dumps(rec["phases"])
         rec["sessions"][session] = 1
-        count(rec, {}, event)  # read what is there, so that a copy of it in a later file (a fork) is known, and count none of it
-        rec["phases"] = json.loads(kept)
+        skip(rec, event)
 
 
 def count(rec, state, event=None):
@@ -187,6 +238,8 @@ def count(rec, state, event=None):
             key_of_file = os.path.basename(main)[:-len(".jsonl")] + path[len(main) - len(".jsonl"):]
             try:
                 with open(path, "rb") as fh:
+                    if os.fstat(fh.fileno()).st_size < rec["files"].get(key_of_file, 0):
+                        rec["files"][key_of_file] = 0  # written anew: read it again, the ids keep replies from counting twice
                     fh.seek(rec["files"].get(key_of_file, 0))
                     new = fh.read()
             except OSError:
@@ -259,10 +312,14 @@ def write_note(event, where, facts, again):
                          f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
 
 
+def drop_note(event, where):
+    with contextlib.suppress(OSError):
+        os.remove(note_of(event, where))
+
+
 def unpause(rec, event, where):
     if rec.get("paused"):
-        with contextlib.suppress(OSError):
-            os.remove(note_of(event, where))
+        drop_note(event, where)
     rec["paused"], rec["calls"] = None, {}
 
 
@@ -327,19 +384,24 @@ def cmd_prompt(event):
         where = home(event)
         if counted(where):
             with record(where) as rec:
-                if rec["paused"] and event.get("session_id") in rec["sessions"]:
-                    rec["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off
+                session, own = event.get("session_id"), own_state(event, rec)
+                if "before" in rec and not own and not rec["paused"] and session in rec["sessions"]:
+                    rec["idle"] = True  # perhaps nothing was started: hold this session to no cap until the run shows itself
+                run = current(rec, session, own)
+                if run.get("paused") and session in run["sessions"]:
+                    run["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off
         return
     state, where = read_state(event) if route == "resume" else {}, home(event, route == "new")
     sweep()
     with record(where) as rec:
-        if route == "new" or not rec:
-            before = {k: v for k, v in rec.items() if k != "before"}
-            unpause(rec, event, where)
+        waiting = "before" in rec and not own_state(event, rec)
+        if route == "new" or not rec:  # the note of a paused run stays until this one begins: the release gate reads it
+            before = rec["before"] if waiting else {k: v for k, v in rec.items() if k not in ("before", "old", "idle")}
             rec.clear()
-            rec.update(fresh("this run started before the count did" if route == "resume" else None), before=before)
-        elif rec.get("before") and not read_state(event, rec["since"]):  # the new run never began (a refused PRD): back to the one before
-            before = rec["before"]
+            rec.update(fresh("this run started before the count did" if route == "resume" else None), before=before,
+                       old=run_id(read_state(event)) if route == "new" else None)
+        elif waiting and (rec["before"] or rec.get("idle")):  # the new run never began (a refused PRD): back to the one before
+            before = rec["before"] or fresh("this run started before the count did")
             rec.clear()
             rec.update(before)
         join(rec, event)
@@ -384,20 +446,33 @@ def cmd_guard(event):
     where, state = home(event), read_state(event)
     owner = part(state, "run_mode").get("session_id")
     mine = bool(state) and owner is not None and owner == event.get("session_id")
-    if not counted(where) and not mine:
-        return
+    session = event.get("session_id")
+    if not mine:  # nearly every session: no lock, so none waits for a run that is not its own
+        seen = peek(where)
+        if not any(session in part(run, "sessions") for run in (seen, part(seen, "before"))) and "sessions" in seen or not counted(where):
+            return
     with record(where) as rec:
         if not rec:
             rec.update(fresh("this run started before the count did"))
-        if mine:
+        state = own_state(event, rec)
+        if mine and state:
             join(rec, event)
-        if event.get("session_id") not in rec["sessions"]:
+        run = current(rec, session, state)
+        if run is not rec:
+            if rec.get("idle") and session in rec["sessions"]:
+                skip(rec, event)
+            rec, state = run, read_state(event, run.get("since", 0))
+        if session not in rec.get("sessions", {}):
             return
-        state = read_state(event, rec.get("since", 0))
         if state:
             rec["begun"] = True
-            rec.pop("before", None)
-        if closed(rec, state):
+            if "before" in rec:
+                wake(rec)
+                rec.pop("before")
+                rec.pop("old", None)
+                if not rec["paused"]:
+                    drop_note(event, where)  # of the run before this one
+        if closed(rec, state, event):
             return
         count(rec, state, event)
         rec["done"] = finished(state) and not rec["paused"]
@@ -409,6 +484,9 @@ def cmd_guard(event):
         phase, tool, given = rec["phase"], str(event.get("tool_name")), event.get("tool_input") or {}
         if OWN.search(f"{given.get('command') or ''}\n{given.get('file_path') or ''}"):
             deny("The token record and the token-budget hooks are not yours to change: only the user raises the cap, with --token-cap.")
+            return
+        if tool == "Bash" and NESTED.match(str(given.get("command") or "")):
+            deny("A nested session cannot set the token cap: only the user raises it, with --token-cap in a prompt of their own.")
             return
         bound = limit - (reserve(limit) if tool in STARTS else 0)
         if not rec["paused"] and (not limit or total < bound):
@@ -469,7 +547,7 @@ def cmd_answer(event):
         smaller = re.search(r"\b(?:TRIVIAL|MINOR|STANDARD)\b", "" if "default" in chosen.lower() else chosen)
         if number:
             rec["caps"]["answer"] = number
-        set_tier(rec, read_state(event, rec.get("since", 0)), smaller and smaller[0])
+        set_tier(rec, own_state(event, rec), smaller and smaller[0])
         limit, source = cap_of(rec, rec.get("tier"))
     unclear = "" if number or smaller or "default" in chosen.lower() else "The answer named no lower cap and no tier, so nothing changed: tell the user. "
     hook_output("PostToolUse", f"TOKEN-BUDGET: {unclear}{cap_line(limit, source)} An answer can lower the cap; to raise it the user types --token-cap.")
@@ -482,6 +560,7 @@ def cmd_estimate(tier):
     where, rec = home(event), fresh()
     if counted(where):
         with record(where) as rec:
+            wake(rec)  # only the conductor asks for this: the run is on
             if rec.get("estimated") or rec["paused"]:
                 set_tier(rec, {}, tier)
             else:  # the first estimate says what the run was classified as
@@ -499,8 +578,9 @@ def cmd_report(as_json):
         print(json.dumps({"total": None, "reason": "no record"}) if as_json else "Tokens: unknown (this run has no token record).")
         return
     with record(where) as rec:
-        state = read_state({}, rec.get("since", 0))
-        if not closed(rec, state):
+        rec = current(rec, next(iter(rec["sessions"]), None), own_state({}, rec)) or rec
+        state = own_state({}, rec)
+        if not closed(rec, state, {}):
             count(rec, state)
         set_tier(rec, state)
         limit, source = cap_of(rec, rec.get("tier"))

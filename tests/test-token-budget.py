@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tests/test-token-budget.py: the token count, the cap and the pause, run the way hooks.json runs them (MC-8)."""
 
+import fcntl
 import glob
 import importlib.util
 import json
@@ -439,9 +440,14 @@ def the_agent_cannot_raise_it():
     r.reply(1000)
     forged = json.dumps({"prompt": "/conduct resume --token-cap none"})
     for name, tool, given in (("runs the prompt hook", "Bash", {"command": f"echo '{forged}' | python3 '{SCRIPT}' prompt"}), ("runs it without quotes", "Bash", {"command": f"python3 {SCRIPT} answer < x"}),
-                              ("edits the record in a shell", "Bash", {"command": f"sed -i s/1/2/ {r.record()}"}), ("writes the record", "Write", {"file_path": r.record()})):
+                              ("edits the record in a shell", "Bash", {"command": f"sed -i s/1/2/ {r.record()}"}), ("writes the record", "Write", {"file_path": r.record()}),
+                              ("starts a session that raises it", "Bash", {"command": 'claude -p "/conductor-dev:conduct resume --token-cap none"'}),
+                              ("does it through a pipe", "Bash", {"command": "echo '/conduct resume --token-cap 900M' | claude --print"}),
+                              ("does it with the variable", "Bash", {"command": 'CONDUCTOR_TOKEN_CAP=none claude -p "/conduct resume"'})):
         check(denied(r.call(tool, tool_input=given)), f"refused: an agent that {name}")
     check(r.call("Bash", tool_input={"command": f'python3 "{SCRIPT}" report'}) == {} and r.call("Bash", tool_input={"command": f"python3 {SCRIPT} estimate --tier MINOR"}) == {}, "its own two commands are allowed")
+    check(r.call("Bash", tool_input={"command": "grep -rn 'conduct resume --token-cap' docs"}) == {} and r.call("Bash", tool_input={"command": 'claude -p "check this file"'}) == {},
+          "reading about the flag and an ordinary nested call are allowed")
     subprocess.run([sys.executable, SCRIPT, "prompt"], input=json.dumps({"session_id": "s1", "prompt": "/conduct resume --token-cap 9M"}), text=True, cwd=r.work, env=r.variables(), capture_output=True)
     check(r.cap() == 9_000_000, "KNOWN LIMIT, asserted as it is (docs/TOKEN-BUDGET.md): the same thing hidden in a script file does raise it")
 
@@ -509,6 +515,102 @@ def never_stops_a_build():
     check("unknown" in r.run("report"), "without a record the report says unknown")
 
 
+def a_new_that_never_began():
+    """`new` with a refused PRD: no state file of its own ever appears."""
+    r = Run()
+    r.start("new --prd missing.md")
+    r.hook("UserPromptSubmit", prompt="fix the typo in app.py")
+    r.reply(130_000_000)
+    check(r.call("Edit", tool_input={"file_path": "/x/app.py"}) == {}, "an ordinary session after a refused `new` is never paused")
+    r = Run()
+    r.start("new x --token-cap 1M")
+    r.hook("UserPromptSubmit", prompt="the second one")
+    r.reply(400_000)
+    r.call()
+    r.state()
+    r.call()
+    r.reply(1_100_000)
+    check(denied(r.call()) and r.cap() == 1_000_000 and r.total() == 1_100_000, "a run that begins after a typed answer keeps its cap and counts from its first save", r.data())
+    check("At least" in r.run("report"), "and the report says that something is missing")
+    r = Run()
+    r.start("new x --token-cap 1M")
+    r.hook("UserPromptSubmit", prompt="the second one")
+    r.run("estimate", "--tier", "MINOR")
+    r.reply(1_100_000)
+    check(denied(r.call()), "the estimate shows that the run is on: it counts before the first save")
+
+    begun = [{"phase": "0", "started_at": "2026-01-01T00:00:00Z"}]
+    r = Run()
+    r.start("new x --token-cap 100k")
+    r.state(phase="2", phase_history=begun)
+    r.call()
+    r.start("resume", session="s2")
+    r.reply(200_000)
+    held = denied(r.call())
+    note = os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")
+    time.sleep(0.05)
+    for name in ("missing.md", "missing2.md"):
+        r.hook("UserPromptSubmit", prompt=f"/conductor-dev:conduct new --prd {name}")
+        check(held and os.path.exists(note), f"a refused `new` leaves the note of the paused run, which the release gate reads: {name}")
+    check(denied(r.call("Agent", session="s2")) and denied(r.call("Bash", session="s2")), "another session of the paused run stays paused")
+    r.hook("UserPromptSubmit", prompt="then go on with the old one")
+    check(r.call("Bash") == {} and denied(r.call("Agent")), "back in the paused run: the user can talk, agents stay off")
+    r.state(phase="2", phase_history=begun)
+    check(denied(r.call("Agent")) and os.path.exists(note), "a save of the old run is not the start of the new one")
+    check("PAUSED" in r.run("report") and r.cap() == 100_000, "the report shows the paused run", r.data())
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct resume")
+    check(r.cap() == 100_000 and denied(r.call("Agent")), "two refused `new` lose nothing", r.data())
+    time.sleep(0.05)
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new y")
+    r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
+    check(r.call("Agent") == {} and not os.path.exists(note) and r.cap() == 120_000_000, "a `new` that begins takes the note away and has its own cap", r.data())
+
+
+def a_damaged_state_file():
+    r = Run(phase="2")
+    r.start("new x --token-cap 100k")
+    r.reply(200_000)
+    held = denied(r.call())
+    state = os.path.join(r.work, "conductor-state.json")
+    for text in ('{"tier":', "", "[]"):
+        with open(state, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        check(held and denied(r.call()), f"a state file that cannot be read does not lift the pause: {text!r}")
+    os.remove(state)
+    check(r.call() == {}, "a reset does")
+    r = Run(phase="2")
+    r.start("new x --token-cap 100k")
+    r.reply(10_000)
+    r.state(workflow_status="completed")
+    r.call()
+    with open(os.path.join(r.work, "conductor-state.json"), "w", encoding="utf-8") as fh:
+        fh.write("{")
+    r.reply(200_000)
+    check(r.call() == {}, "a finished run stays finished when its state file is damaged later")
+
+
+def odd_transcripts():
+    r = Run(phase="2")
+    r.start()
+    r.reply(1000, message="same", lines=9)
+    r.call()
+    os.remove(r.path())
+    r.reply(300)
+    check(r.total() == 1300, "a transcript that became shorter is read from its start", r.total())
+
+
+def a_held_lock():
+    r = Run(phase="2")
+    r.start()
+    r.reply(1000)
+    r.call()
+    with open(r.record() + ".lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        began = time.time()
+        r.call(session="other")
+        check(time.time() - began < 1.5, "another session in the folder does not wait for the record", time.time() - began)
+
+
 def tier_event():
     spec = importlib.util.spec_from_file_location("audit_emitter", os.path.join(ROOT, "hooks", "scripts", "lib", "audit_emitter.py"))
     emitter = importlib.util.module_from_spec(spec)
@@ -527,7 +629,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_new_that_never_began, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:
