@@ -137,24 +137,10 @@ SUMMARY: [2-3 sentence assessment]
 **2c. Run the helper under the validation budget** (Bash, in the foreground, exactly as below: no `&`, no `wait`, no wrapper script of your own). Set the Bash tool's `timeout` parameter to `600000`. One validation is bounded by its wall-clock budget (`CONDUCTOR_VALIDATION_BUDGET_SECONDS`, default 300 s; see the kernel's `lib/budget-defaults.yaml`), and `scripts/review-budget.py run` ends it there, records the cap hit in `conductor-state.json`, and passes the helper's output through. Measured 2026-12-11: Gemini answered in 40-50 s, but a hand-made wrapper that ended in a bare `wait` held the Bash call for 595 s, so do not improvise one.
 
 ```bash
-PF="<path from 2a>"
-PROJECT_ROOT="<project_root from the input>"
-AGENT_SHORT="<agent_name from the input, the part after the last colon>"
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-STATE="$PROJECT_ROOT/conductor-state.json"
-PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
-case "$PHASE" in ''|*[!0-9.]*) PHASE=0 ;; esac
-if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
-  python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
-    --gate "gemini-$AGENT_SHORT" --label gemini-validator -- bash "$KERNEL/scripts/agy-print.sh" "$PF"
-  echo "AGY_EXIT=$?"
-elif [ -f "$KERNEL/scripts/agy-print.sh" ]; then
-  bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
-else
-  printf 'VERDICT: ERROR\nSUMMARY: agy-print.sh not found under %s\n' "$KERNEL"; echo "AGY_EXIT=3"
-fi
-rm -f "$PF"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/gemini-validate.sh" "<project_root from the input>" "<agent_name from the input>" "<path from 2a>"
 ```
+
+Write the three values out, no shell variables: a guard may refuse a command whose program or arguments the shell works out. The script removes the prompt file and ends with a line `AGY_EXIT=<status>`. No such line means that it did not run (a hook refused it, or the path is wrong): report `VERDICT: ERROR` with the message you got.
 
 The helper's stdout is `VALIDATION_RESULT` (the raw Gemini response). Rules:
 
@@ -275,24 +261,10 @@ SUMMARY: [2-3 sentence assessment]
 **T2c. Run the helper under the validation budget** (Bash, in the foreground, exactly as below: no `&`, no `wait`, no wrapper script of your own). Set the Bash tool's `timeout` parameter to `600000`. One validation is bounded by its wall-clock budget (`CONDUCTOR_VALIDATION_BUDGET_SECONDS`, default 300 s; see the kernel's `lib/budget-defaults.yaml`), and `scripts/review-budget.py run` ends it there, records the cap hit in `conductor-state.json`, and passes the helper's output through. Measured 2026-12-11: Gemini answered in 40-50 s, but a hand-made wrapper that ended in a bare `wait` held the Bash call for 595 s, so do not improvise one.
 
 ```bash
-PF="<path from T2a>"
-PROJECT_ROOT="<project_root from the input>"
-AGENT_SHORT="<agent_name from the input, the part after the last colon>"
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-STATE="$PROJECT_ROOT/conductor-state.json"
-PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
-case "$PHASE" in ''|*[!0-9.]*) PHASE=0 ;; esac
-if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
-  python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
-    --gate "gemini-$AGENT_SHORT" --label gemini-validator -- bash "$KERNEL/scripts/agy-print.sh" "$PF"
-  echo "AGY_EXIT=$?"
-elif [ -f "$KERNEL/scripts/agy-print.sh" ]; then
-  bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
-else
-  printf 'VERDICT: ERROR\nSUMMARY: agy-print.sh not found under %s\n' "$KERNEL"; echo "AGY_EXIT=3"
-fi
-rm -f "$PF"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/gemini-validate.sh" "<project_root from the input>" "<agent_name from the input>" "<path from T2a>"
 ```
+
+Write the three values out, no shell variables: a guard may refuse a command whose program or arguments the shell works out. The script removes the prompt file and ends with a line `AGY_EXIT=<status>`. No such line means that it did not run (a hook refused it, or the path is wrong): report `VERDICT: ERROR` with the message you got.
 
 The helper's stdout is `TARGETED_RESULT` (the raw Gemini response). Rules:
 

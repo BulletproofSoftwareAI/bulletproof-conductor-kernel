@@ -2,7 +2,7 @@
 
 ## Summary
 
-`conductor-kernel` v0.3.0 **bundles no third-party packages**. It is composed
+`conductor-kernel` v0.3.1 **bundles no third-party packages**. It is composed
 entirely of:
 
 - **Markdown** — 19 agent definitions (`agents/`), 14 skill definitions (`skills/`),

@@ -31,8 +31,7 @@ PF="$(mktemp -t agy-research.XXXXXX)"
 cat >"$PF" <<'EOF'
 your research prompt here
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 
@@ -257,8 +256,7 @@ PF="$(mktemp -t agy-research.XXXXXX)"
 cat >"$PF" <<'EOF'
 Your prompt content here with user input safely contained
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 
@@ -952,8 +950,7 @@ Be harsh but constructive. For each issue, explain WHY it's a problem and WHAT q
 BRD Content:
 [PASTE FULL BRD HERE]
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 
@@ -981,8 +978,7 @@ Be the voice of engineering reality. Identify requirements that:
 Requirements:
 [PASTE REQUIREMENTS SECTION]
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 
@@ -1005,8 +1001,7 @@ For each concern, rate severity (Critical/High/Medium/Low) and suggest what's ne
 Technical Content:
 [PASTE TECHNICAL SECTIONS]
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 
@@ -1029,8 +1024,7 @@ Be the skeptic who's seen too many projects over-promise and under-deliver.
 Business Case:
 [PASTE BUSINESS SECTIONS]
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 
@@ -1146,8 +1140,7 @@ If rating < 7, identify the top 3 issues that must be fixed.
 Updated BRD:
 [PASTE UPDATED BRD]
 EOF
-KERNEL="${CONDUCTOR_KERNEL_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/local" -maxdepth 5 -path '*/conductor-kernel/*scripts/agy-print.sh' 2>/dev/null | sort | tail -1 | sed 's#/scripts/agy-print.sh$##')}}"
-bash "$KERNEL/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
+"${CLAUDE_PLUGIN_ROOT}/scripts/agy-print.sh" "$PF"; echo "AGY_EXIT=$?"
 rm -f "$PF"
 ```
 

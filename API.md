@@ -1,6 +1,6 @@
 # conductor-kernel — Public API Contract
 
-**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.3.0.
+**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.3.1.
 **OSS Posture**: This document is the canonical public-facing contract for the open-source release of `conductor-kernel`. Read the implementation status below before relying on any part of it.
 
 > **Implementation status — read this first.** Large parts of this contract are
@@ -105,6 +105,7 @@ conductor-kernel/
 │   ├── verify-agent-tools.sh             # exit-gate test (§13.5 / RC-12)
 │   ├── ci-dispatcher-diff.sh             # drift detector for §9 duplication (RC-16 hash gate); not run by CI
 │   ├── agy-print.sh                      # the only path to Gemini (agy CLI)
+│   ├── gemini-validate.sh                # one Gemini validation under the budget (gemini-validator)
 │   ├── review-budget.py                  # review-round caps, validation wall-clock budget, open items
 │   ├── lib/paths.sh                      # shared path resolution (audit DB, fallback, state dir)
 │   └── …                                 # maintainer instruments, code-mode and skill-promotion tooling
@@ -1295,7 +1296,7 @@ This is the load-bearing failure mode: kernel installation is mandatory for doma
 
 ### 8.3 Version Negotiation
 
-Kernel's `plugin.json` declares its current version (`0.3.0` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
+Kernel's `plugin.json` declares its current version (`0.3.1` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
 
 ```json
 {
@@ -1406,7 +1407,7 @@ Verbatim contents of `conductor-kernel/plugin.json` at this release (the `stabil
 {
   "name": "conductor-kernel",
   "description": "Domain-agnostic orchestration kernel for multi-agent workflows. Exports 19 agents, 14 skills, workflow-mode and stream-mode primitives, audit-emission, memory recall/store, and recovery classification. No slash command — domain plugins (e.g. conductor-dev) export commands that consume this kernel.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": { "name": "bulletproofsoftware-ai" },
   "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel",
   "license": "Apache-2.0",
@@ -1786,7 +1787,7 @@ The disclosure channel is GitHub private vulnerability reporting on this reposit
 ```
 | Version    | Support Status              | Until           |
 |------------|------------------------------|-----------------|
-| 0.3.x      | Active (current: 0.3.0)      | 0.4.0 release   |
+| 0.3.x      | Active (current: 0.3.1)      | 0.4.0 release   |
 | 0.2.x      | Security fixes only          | conductor-dev accepts 0.3.0 |
 | < 0.2.0    | Not supported                | n/a             |
 ```
@@ -1824,4 +1825,4 @@ Items deferred for transparency, each citing the originating CISO finding (F-XX)
 
 ---
 
-*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.3.0). This document is the OSS contract per REQ-XCT-011.*
+*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.3.1). This document is the OSS contract per REQ-XCT-011.*
