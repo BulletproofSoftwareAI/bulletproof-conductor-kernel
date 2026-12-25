@@ -411,6 +411,44 @@ def test_phase_entry():
         check("entry: a tier lowered in the same write stays blocking", write_hook(p, state(3, "MINOR"))[0] == "deny")
 
 
+def must_fix_state(phase=2, status="blocks_run", stopped=None, **extra):
+    return state(phase, run_mode={"mode": "unattended"}, review_budget={
+        "gates": {"2:post_ciso": {"rounds_used": 3, "status": "carried_forward", "repair_round": 2, "findings": [
+            {"id": "F-1", "severity": "HIGH", "stop_level": True, "resolved": status == "resolved"}]}},
+        "open_items": [{"id": "F-1", "severity": "HIGH", "phase": "2", "gate": "post_ciso", "status": status,
+                        "round": 3}], "stopped": stopped}, **extra)
+
+
+def test_must_fix():
+    named = "2:post_ciso:F-1"
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, must_fix_state())
+        design(p, "--red")
+        dec, why, _, _ = write_hook(p, must_fix_state(3))
+        check("must-fix: Phase 3 is denied while no rule names it", dec == "deny" and named in why, why)
+        check("must-fix: a write that stays in Phase 2 is allowed", write_hook(p, must_fix_state(2.5))[0] is None)
+        check("must-fix: one a review closed needs no rule to start",
+              write_hook(p, must_fix_state(3, "resolved"))[0] is None)
+        write_design(p, RULES + [rule("OLD-1", "security", "test_old", already_met="there before", findings=[named])])
+        design(p, "--red")
+        dec, why, _, _ = write_hook(p, must_fix_state(3))
+        check("must-fix: a rule that is already met does not count", dec == "deny" and named in why, why)
+        write_design(p, [{**RULES[0], "findings": ["2:post_architect:F-1"]}, *RULES[1:]])
+        design(p, "--red")
+        check("must-fix: the same id at another gate does not count", write_hook(p, must_fix_state(3))[0] == "deny")
+        write_design(p, [{**RULES[0], "findings": [named]}, *RULES[1:]])
+        check("must-fix: named after the failing run does not count", write_hook(p, must_fix_state(3))[0] == "deny")
+        design(p, "--red")
+        check("must-fix: named in a rule whose test failed, Phase 3 starts",
+              write_hook(p, must_fix_state(3))[0] is None, write_hook(p, must_fix_state(3)))
+        landed(p, must_fix_state(3))
+        write_design(p)
+        design(p, "--red")
+        accept(p)
+        check("must-fix: one found after the code does not refuse the builder", dispatch(p)[0] is None, dispatch(p))
+        check("must-fix: nor a later write in Phase 3", write_hook(p, must_fix_state(3.5))[0] is None)
+
+
 def older_record(p, phase=3):
     """The phase record as a kernel before 0.3.0 wrote it: it names no run."""
     put(p, ".conductor-cache/conductor_last_phase", f"{phase} STANDARD dev - -\n")
