@@ -621,6 +621,15 @@ def check_budget_block(state, state_path):
                 raise UsageError(f"{where}.{key} entry {n} is not a JSON object")
     for n, entry in enumerate(rb.get("open_items", []), 1):
         _check_digest_fields(entry, f"{where}.open_items entry {n}")
+        if entry.get("was_must_fix", True) is not True:
+            raise UsageError(f"{where}.open_items entry {n}: was_must_fix is not true: {entry['was_must_fix']!r}")
+        if "closed_by_entry" in entry:
+            g = rb.get("gates", {}).get(f"{entry.get('phase')}:{entry.get('gate')}")
+            history = g.get("history") if isinstance(g, dict) else None
+            by = entry["closed_by_entry"]
+            if not _is_count(by) or not 1 <= by <= (len(history) if isinstance(history, list) else 0):
+                raise UsageError(f"{where}.open_items entry {n}: closed_by_entry is not the number of an entry in "
+                                 f"the history of its gate: {by!r}")
     for e in rb.get("escalations", []):
         if e.get("answer") == "authorize_extra_round" and e.get("id") not in bound:
             raise UsageError(f"{where}: escalation {e.get('id')} was answered authorize_extra_round "
@@ -1337,6 +1346,7 @@ def cmd_round(a):
         for i in closable:
             if _key_of(i) in resolved_keys:
                 i["status"], i["resolved_round"] = "resolved", round_no
+                i["closed_by_entry"] = len(gate.get("history") or []) + 1  # the entry this review appends below
         reopened = [i for i in reopened if i["status"] == "reopened"]
         # A reopened item was a blocking finding when the cap carried it forward. The authorized
         # round passes only when the reviewer resolves it; reported or not, it still blocks.
@@ -1423,18 +1433,20 @@ def cmd_round(a):
                             and i.get("status") in ("open", "blocks_run") and "round" in i):
                         by_key.setdefault((_key_of(i), i.get("severity")), []).append(i)
             for f in critical if action == "repair_round" else findings:
-                status = "blocks_run" if f in critical else "open"
+                status = {"status": "blocks_run" if f in critical else "open"}
+                if f in critical and action in MUST_FIX_ACTIONS:
+                    status["was_must_fix"] = True  # for good; must_fix on a finding holds for this review only
                 same = by_key.get((f[DIGEST_FIELD], f["severity"])) or []
                 again = same.pop(0) if same else None
                 if again is not None:  # a reopened item reported again: the same item, open again
                     again.update({k: v for k, v in f.items() if k not in ("id", DIGEST_FIELD, "reopened", "must_fix")})
-                    again.update({"status": status, "round": round_no, "reviewer": a.reviewer})
+                    again.update({**status, "round": round_no, "reviewer": a.reviewer})
                     if again in reopened:
                         reopened.remove(again)
                     continue
                 f.pop("must_fix", None)
                 rb["open_items"].append(dict(f, phase=a.phase, gate=a.gate, round=round_no,
-                                             reviewer=a.reviewer, recorded_at=now(), status=status))
+                                             reviewer=a.reviewer, recorded_at=now(), **status))
             ids = ", ".join(_describe(f) for f in critical)
             if action == "repair_round":
                 # The items block the release from here on, also if the run breaks off now. An item

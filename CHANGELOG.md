@@ -16,6 +16,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **The design gate asks for a failing test** for each such finding before Phase 3 starts.
 - A state whose repair round, must-fix or closing count does not match its records is refused. So is an open must-fix that the gate's own findings call resolved.
 - **A new gate status, `repaired`**, for a gate that had its repair round.
+- **An open item says if it was a must-fix (`was_must_fix`) and which entry of its gate's history closed it (`closed_by_entry`)**, so a report does not have to work that out from times.
 
 ### Upgrade
 

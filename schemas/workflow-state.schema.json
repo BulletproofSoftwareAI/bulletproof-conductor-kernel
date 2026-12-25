@@ -500,6 +500,15 @@
                   "resolved"
                 ],
                 "description": "open: carried forward into the final report. blocks_run: it stopped the run, or, in a run that was not stopped, it is a must-fix: it blocks the release until a closing review of its gate resolves it. reopened: the operator authorized another review round of its gate (review-budget.py answer); that round lists it under \"resolved\" (status resolved) or it is open again."
+              },
+              "was_must_fix": {
+                "const": true,
+                "description": "The item is or was a must-fix: a repair round or a must_fix cap hit gave it the status blocks_run. It stays when the item is closed. Not set on an item that stopped the run, a timed-out validation included."
+              },
+              "closed_by_entry": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Which entry of the gate's history closed the item (status resolved): 1 is the first."
               }
             }
           }
