@@ -1444,14 +1444,25 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
     """Copy each rule's legal_refs to the requirements it names in BRD-tracker.json; say which have no rule.
 
     A copied reference also goes into legal_refs_proposed: an agent chose it. A person confirms it by taking it out
-    of that list; it stays in legal_refs, so a later run does not propose it again."""
+    of that list; it stays in legal_refs, so a later run does not propose it again. An unconfirmed reference that no
+    rule names for the requirement any more is taken out of both lists; a confirmed one is never taken out."""
     path = project / "BRD-tracker.json"
     try:
         tracker = json.loads(path.read_text(encoding="utf-8"))
         items = {r["id"]: r for r in tracker["requirements"] if isinstance(r.get("id"), str)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
-    before = json.dumps(tracker)
+    before, gone = json.dumps(tracker), []
+    for rid, item in items.items():
+        have, told = item.get("legal_refs"), item.get("legal_refs_proposed")
+        if isinstance(have, list) and isinstance(told, list):
+            asked = [x for r in rules.values() if rid in r.get("requirements", []) for x in r.get("legal_refs", [])]
+            # a mark that fits no reference may be a typing error: without it that reference would look confirmed
+            old = [x for x in told if x in have and x not in asked]
+            if old:
+                item["legal_refs"] = [x for x in have if x not in old]
+                item["legal_refs_proposed"] = [x for x in told if x not in old]
+                gone.append(rid)
     for rule in rules.values():
         for item in [items[q] for q in rule.get("requirements", []) if q in items]:
             have = item.get("legal_refs") if isinstance(item.get("legal_refs"), list) else []
@@ -1464,6 +1475,7 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
     skipped = ""
     if json.dumps(tracker) != before and path.is_symlink():
         skipped = "NOTE legal_refs not copied: BRD-tracker.json is a symbolic link"
+        gone = []
     elif json.dumps(tracker) != before:
         try:
             raw = json.dumps(tracker, indent=2, ensure_ascii=False).encode("utf-8")
@@ -1474,7 +1486,8 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
         os.chmod(path, mode)
     named = {q for r in rules.values() for q in r.get("requirements", [])}
     left = [q for q in items if q not in named]
-    return "\n".join(filter(None, (skipped, f"NOTE requirements without a rule: {', '.join(left)}" if left else "")))
+    taken = f"NOTE took out unconfirmed legal_refs that no rule names any more: {', '.join(gone)}" if gone else ""
+    return "\n".join(filter(None, (skipped, taken, f"NOTE requirements without a rule: {', '.join(left)}" if left else "")))
 
 
 def cmd_design(args: argparse.Namespace) -> int:
