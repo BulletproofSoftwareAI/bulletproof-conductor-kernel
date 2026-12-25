@@ -48,7 +48,7 @@
           },
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then python3 -I \"$f\" answer || exit 0; fi; exit 0",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\" answer; fi; exit 0",
             "timeout": 10
           }
         ]
@@ -85,7 +85,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then python3 -I \"$f\" guard || exit 0; fi; exit 0",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\" guard; fi; exit 0",
             "timeout": 10
           }
         ]
@@ -96,7 +96,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then python3 -I \"$f\" prompt || exit 0; fi; exit 0",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\" prompt; fi; exit 0",
             "timeout": 10
           }
         ]
