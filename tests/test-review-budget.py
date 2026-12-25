@@ -1397,9 +1397,9 @@ def call(args, **env):
     return rc, out.getvalue(), err.getvalue()
 
 
-def review(path, findings=(), resolved=(), phase="2", gate="post_architect", closing=False, **env):
+def review(path, findings=(), resolved=(), phase="2", gate="post_architect", closing=False, who="critic", **env):
     ff = findings_file(os.path.dirname(path), {"findings": list(findings), "resolved": list(resolved)})
-    return call(["round", "--state", path, "--phase", phase, "--gate", gate, "--reviewer", "conductor-kernel:critic",
+    return call(["round", "--state", path, "--phase", phase, "--gate", gate, "--reviewer", f"conductor-kernel:{who}",
                  "--findings", ff] + (["--closing"] if closing else []), **env)
 
 
@@ -1872,6 +1872,66 @@ review(state, [S2], ["S1"], closing=True)
 edit(state, lambda st: [i.pop(k, None) for i in st["review_budget"]["open_items"] for k in ("was_must_fix", "closed_by_entry")])
 check(word(review(state, [], ["S2"], closing=True)) == "PASS" and facts(state) == [
     ("S1", "HIGH", "resolved", None, None), ("S2", "HIGH", "resolved", None, 5)], "facts: a state without them is read as before", facts(state))
+
+# A must-fix the gate's findings already had as resolved: a review past the cap confirmed it, which closes no item.
+def unheld(path):
+    """Must-fixes of a run that goes on without an unresolved stop-level entry in their gate's findings."""
+    b = budget(path)
+    return [] if b.get("stopped") else [
+        i["id"] for i in b.get("open_items", []) if i["status"] == "blocks_run" and not any(
+            e["id_digest"] == i["id_digest"] and e["severity"] == i["severity"] and not e["resolved"] and e["stop_level"]
+            for e in b["gates"][f"{i['phase']}:{i['gate']}"]["findings"])]
+
+
+state = started()
+said = [word(review(state, found, done, who=who)) for who, found, done in (
+    ("critic", [D2], []), ("critic", [D2], []), ("critic", [], ["S2"]), ("ciso", [S1], []), ("ciso", [], ["S1"]))]
+check(said == ["REVISE", "CARRY_FORWARD", "CARRY_FORWARD", "REVISE", "CARRY_FORWARD"]
+      and facts(state) == [("S2", "HIGH", "blocks_run", True, None), ("S1", "HIGH", "resolved", True, 5)],
+      "held: the review of the repair round makes a carried finding a must-fix", (said, facts(state)))
+check(unheld(state) == [], "held: the gate's findings hold it as unresolved again", budget(state)["gates"])
+r = review(state, [], ["S1"], who="ciso")
+check(word(r) == "CARRY_FORWARD", "held: the next ordinary review is recorded", r)
+before = raw(state)
+r = review(state, [], ["S2"], who="ciso")
+refused(r, state, before, "held: an ordinary review that calls it resolved", "only a closing review closes a must-fix (S2)")
+moved(state, 4)
+r = review(state, [], [], closing=True, who="ciso")
+check(word(r) == "REVISE" and items(state)["S2"] == "blocks_run", "held: a closing review that does not name it leaves it open", r)
+r = review(state, [], ["S1", "S2"], closing=True, who="ciso")
+b = budget(state)
+check(word(r) == "PASS" and set(items(state).values()) == {"resolved"} and b["stopped"] is None
+      and all(e["resolved"] for e in b["gates"]["2:post_architect"]["findings"]),
+      "held: a closing review closes it, and nothing is left that holds back the release", (r, b.get("open_items")))
+# Two reviewers with fixed seeds: whatever the script writes, it reads again on the next call.
+broken, repairs, closed = [], 0, 0
+for seed in range(150):
+    rnd = random.Random(1000 + seed)
+    state = started(mode=rnd.choice(("unattended", "unattended", "unattended", "attended")))
+    for step in range(14):
+        if step == 8:
+            moved(state, 4)
+        pending = [e["id"] for e in budget(state).get("escalations", []) if e["status"] == "pending"]
+        if pending and rnd.random() < 0.3:
+            r = call(["answer", "--state", state, "--escalation", pending[-1], "--operator-verbatim", "one more", "--question", "q?",
+                      "--decision", "authorize_extra_round"])
+        else:
+            who = rnd.choice(("critic", "critic", "critic", "ciso") if step < 3 else ("critic", "ciso"))
+            found = [dict(f, category="security" if who == "ciso" else "design") for f in (S1, S2, H1)
+                     if rnd.random() < (0.35 if step < 8 else 0.1)]
+            r = review(state, found, [i for i in ("S1", "S2", "H1") if rnd.random() < 0.5], who=who,
+                       closing=step >= 8 and rnd.random() < 0.6)
+            closed += word(r) == "PASS" and "closing review" in r[1]
+        try:
+            RBM.check_budget_block(state_of(state), state)
+        except RBM.UsageError as e:
+            broken.append((seed, step, str(e)[-150:]))
+            break
+        if budget(state).get("stopped"):
+            break
+    repairs += any("repair_round" in g for g in budget(state).get("gates", {}).values())
+check(not broken, "held: 150 generated runs with two reviewers never write a state the script refuses", (len(broken), broken[:3]))
+check(repairs > 20 and closed > 5, "held: they reach repair rounds and closing reviews", (repairs, closed))
 
 # Generated sequences with fixed seeds
 broken, seen_words = [], set()
