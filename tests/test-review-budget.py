@@ -1860,6 +1860,7 @@ for msg, change in (
         ("a repair round given twice", lambda b: b["cap_hits"].append(dict(b["cap_hits"][0]))),
         *((f"a closing entry given as {v!r}", lambda b, v=v: b["open_items"][0].update(closed_by_entry=v))
           for v in (0, -1, 5, "1", 1.0, True, None)),
+        *((f"a must-fix entry given as {v!r}", lambda b, v=v: b["open_items"][0].update(must_fix_entry=v)) for v in (0, -1, 9, "1", None)),
         *((f"a must-fix mark given as {v!r}", lambda b, v=v: b["open_items"][0].update(was_must_fix=v))
           for v in (False, 1, "true", None)),
         ("a closing count below the history", on_gate(closing_rounds=0)),
@@ -1946,7 +1947,7 @@ for says, found in (("reported as design again", [D2]), ("not named", [])):
 # Two reviewers with fixed seeds, attended and unattended by turns, with the operator's answers. After every call: the
 # script reads its own state, a must-fix changes only to resolved by a review that may close it, no PASS while one is open.
 broken, repairs, closed, answers = [], 0, 0, set()
-for seed in range(150):
+for seed in range(200):
     rnd = random.Random(1000 + seed)
     state = started(mode=rnd.choice(("unattended", "attended")))
     for step in range(16):
@@ -1989,7 +1990,7 @@ for seed in range(150):
         if new.get("stopped"):
             break
     repairs += any("repair_round" in g for g in budget(state).get("gates", {}).values())
-check(not broken, "held: 150 generated runs with two reviewers keep every must-fix and never write a state the script refuses",
+check(not broken, "held: 200 generated runs with two reviewers keep every must-fix and never write a state the script refuses",
       (len(broken), broken[:4]))
 check(repairs > 20 and closed > 5 and len(answers) == 3, "held: they reach repair rounds, closing reviews and every answer", (repairs, closed, answers))
 
@@ -2090,6 +2091,45 @@ for who in ("critic", "ciso"):
         review(state, [S1], who=by)
     moved(state, 3)
     check(word(review(state, [], ["S1"], closing=True, who=who)) == "PASS", f"closer: reported by both, closed by {who}")
+# Each raiser has its own closing reviews at the gate: none can close another's must-fix. The run's limit holds.
+S3 = dict(S1, id="S3")
+
+
+def three_raisers():
+    state = started()
+    for found, who in (([S1], "critic"), ([S2], "ciso"), ([S3], "qa-reviewer")):
+        review(state, found, who=who)
+    moved(state, 4)
+    return state
+
+
+state = three_raisers()
+check(items(state) == {"S1": "blocks_run", "S2": "blocks_run", "S3": "blocks_run"}, "raisers: three must-fixes", facts(state))
+got = [word(review(state, [], [i], closing=True, who=who)) for i, who in (("S1", "critic"), ("S2", "ciso"), ("S3", "qa-reviewer"))]
+check(got == ["REVISE", "REVISE", "PASS"] and set(items(state).values()) == {"resolved"}, "raisers: three close their own", (got, facts(state)))
+state = three_raisers()
+got = [word(review(state, [S1], closing=True)) for _ in range(2)]
+before = raw(state)
+r = review(state, [], ["S1"], closing=True)
+refused(r, state, before, "raisers: a third closing review by one of them", "no closing review by conductor-kernel:critic is left")
+got += [word(review(state, found, done, closing=True, who=who)) for found, done, who in (
+    ([S2], [], "ciso"), ([], ["S2"], "ciso"), ([S3], [], "qa-reviewer"), ([], ["S3"], "qa-reviewer"))]
+check(got[:5] == ["REVISE"] * 5 and got[5] == "CARRY_FORWARD" and budget(state)["gates"]["2:post_architect"]["closing_rounds"] == 6
+      and items(state) == {"S1": "blocks_run", "S2": "resolved", "S3": "resolved"}, "raisers: the others keep their two", (got, facts(state)))
+# A reviewer that reports the id after it became a must-fix has not raised it, in whichever review
+for closing in (False, True):
+    state = three_raisers() if closing else must_fix()
+    check(word(review(state, [S1], closing=closing, who="ciso")) in ("CARRY_FORWARD", "REVISE"), "later: the report itself is recorded")
+    before = raw(state)
+    refused(review(state, [], ["S1"], closing=True, who="ciso"), state, before,
+            f"later: closing it after reporting it in {'a closing' if closing else 'an ordinary'} review", "raised by conductor-kernel:critic")
+    check(word(review(state, [], ["S1"], closing=True)) in ("PASS", "REVISE") and items(state)["S1"] == "resolved", "later: its raiser closes it")
+# A state of 0.5.0 does not hold since when: the next review of the gate records it
+state = must_fix()
+edit(state, lambda st: st["review_budget"]["open_items"][0].pop("must_fix_entry", None))
+review(state, [S1], who="ciso")
+refused(review(state, [], ["S1"], closing=True, who="ciso"), state, raw(state), "later: also in a state that did not hold it", "raised by")
+
 # A state whose history does not name the reviewer: the item does. When neither does, nobody can be asked for.
 for gone, want in ((False, "REFUSED"), (True, "PASS")):
     state = must_fix()
@@ -2158,6 +2198,7 @@ for msg, state in (("by the phase history", without_block(PLANNED)), ("by a desi
     refused(call(["backlog", "check", "--state", state]), state, before, f"gone: backlog check, shown {msg}", "review_budget")
     r = review(state, [], phase="3", gate="post_qa")
     refused(r, state, before, f"gone: a round, shown {msg}", "earlier copy of the state file")
+    check(("round --phase 2 --gate" in r[2]) == (msg != "by a design record"), f"gone: the way out is named when it is open, shown {msg}", r[2])
     r = call(["report", "--state", state])
     check(r[0] == 0 and "None: no review gate" not in r[1] and "review rounds are missing" in r[1], f"gone: the report says so, shown {msg}", r)
     r = json.loads(call(["report", "--state", state, "--format", "json"])[1])
@@ -2170,6 +2211,25 @@ for msg, state in (("a run before its first review", without_block(PLANNED[:1]))
                    ("a phase history that is no list", without_block(phase_history="x"))):
     got = [call(["backlog", "check", "--state", state])[0], word(review(state, []))]
     check(got == [0, "PASS"], f"gone: {msg} is no sign of review rounds", got)
+# Phase 2 was completed but its reviews were never recorded: recording one now is the way out
+for msg, state in (("a run raised from MINOR", without_block(PLANNED, tier_reclassified=True, tier_reclassification_history=[
+                        {"from_tier": "MINOR", "to_tier": "STANDARD"}])),
+                   ("a run without a working review budget", without_block(PLANNED, left={})),
+                   ("in Phase 4, reviewed as Phase 2.5", without_block(PLANNED, current_phase={"number": 4}))):
+    phase = "2.5" if "2.5" in msg else "2"
+    refused(review(state, [], phase="4", gate="post_qa"), state, raw(state), f"late: {msg}: another phase's round comes later")
+    got = [word(review(state, [H1], phase=phase)), word(review(state, [], ["H1"], phase=phase)),
+           word(review(state, [], phase="4", gate="post_qa")), call(["backlog", "check", "--state", state])[0]]
+    check(got == ["REVISE", "PASS", "PASS", 0], f"late: {msg}: the Phase 2 review is recorded and the run goes on", got)
+    check("review rounds are missing" not in call(["report", "--state", state])[1], f"late: {msg}: the report is whole again")
+state = without_block(PLANNED, red=RED)
+refused(review(state, []), state, raw(state), "late: a Phase 2 round when a design record names a finding", "names the review finding 2:post_architect:S1")
+# A state without an id and start time cannot say whose record it is
+for red in ({"rules": {"SEC-1": {"workflow": "", "findings": ["2:g:S1"]}}}, "not json"):
+    state = without_block(red=red, workflow_id=None)
+    edit(state, lambda st: [st.pop(k, None) for k in ("initiated_at", "session_started_at", "started_at", "created_at")])
+    got = [call(["backlog", "check", "--state", state])[0], word(review(state, []))]
+    check(got == [0, "PASS"], "gone: a design record says nothing about a run without an identity", got)
 state = without_block(red="not json")
 refused(call(["backlog", "check", "--state", state]), state, raw(state), "gone: a design record that cannot be read", "design-red.json")
 
@@ -2179,6 +2239,7 @@ check({"repair_round", "must_fix"} <= set(hit) and {"repair_round", "closing_rou
       and "repaired" in gate_props["status"]["enum"],
       "schema: the repair round, the must-fix and the closing count are defined")
 item_props = wss["open_items"]["items"]["properties"]
+check(item_props.get("must_fix_entry", {}).get("type") == "integer", "schema: since when an item is a must-fix is defined")
 check(item_props.get("was_must_fix", {}).get("const") is True and item_props.get("closed_by_entry", {}).get("type") == "integer"
       and item_props["closed_by_entry"].get("minimum") == 1, "schema: the mark of a must-fix and the entry that closed it are defined")
 

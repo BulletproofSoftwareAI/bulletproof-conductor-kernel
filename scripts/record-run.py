@@ -932,8 +932,12 @@ def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
 def _lost_rounds(project: Path, state: dict[str, Any]) -> list[str]:
     """Without its review rounds a run reads as one without findings; review-budget.py says when they are lost."""
     module = _load_module(KERNEL_ROOT / "scripts" / "review-budget.py", "review_budget")
-    why = module.lost_rounds(state, str(project))
-    return [f"review_budget holds no review round, but {why}: {module.PUT_BACK}"] if why else []
+    try:
+        module.check_budget_block(state, "the state file")  # a damaged block is no proof that it holds rounds
+    except module.UsageError as exc:
+        return [f"{exc}: {module.PUT_BACK}"]
+    why = module.lost_message(state, str(project))
+    return [why] if why else []
 
 
 def _untested_must_fixes(project: Path, state: dict[str, Any]) -> list[str]:
@@ -1450,25 +1454,49 @@ def cmd_accept_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
+def _named_refs(project: Path, rules: dict[str, dict[str, Any]], state: dict[str, Any]) -> dict[str, list[str]]:
+    """Every legal reference a rule of this workflow has named for a requirement, now or in an earlier `--red`.
+
+    Without an id or a start time an older run's references cannot be told from this run's: then none."""
+    if not _identities(state):
+        return {}
+    with _locked(project):
+        kept = _load_record(project, "design-refs.json", "requirements")
+        named = {q: list(e["legal_refs"]) for q, e in kept.items()
+                 if _same_run(e, state) and isinstance(e.get("legal_refs"), list)}
+        for rule in rules.values():
+            for q in rule.get("requirements", []):
+                refs = named.setdefault(q, [])
+                refs += [x for x in rule.get("legal_refs", []) if x not in refs]
+        _save_record(project, "design-refs.json", {"format": "bulletproof.design-refs.v1", "requirements": {
+            q: {"workflow": _identity(state), "legal_refs": refs} for q, refs in named.items() if refs}})
+    return named
+
+
+def _link_requirements(project: Path, rules: dict[str, dict[str, Any]], state: dict[str, Any]) -> str:
     """Copy each rule's legal_refs to the requirements it names in BRD-tracker.json; say which have no rule.
 
     A copied reference also goes into legal_refs_proposed: an agent chose it. A person confirms it by taking it out
-    of that list; it stays in legal_refs, so a later run does not propose it again. An unconfirmed reference that no
-    rule names for the requirement any more is taken out of both lists; a confirmed one is never taken out."""
+    of that list; it stays in legal_refs, so a later run does not propose it again. An unconfirmed reference that a
+    rule of this workflow named for the requirement and none names any more is taken out of both lists; a confirmed
+    one, and one that an earlier workflow proposed, is never taken out."""
     path = project / "BRD-tracker.json"
     try:
         tracker = json.loads(path.read_text(encoding="utf-8"))
         items = {r["id"]: r for r in tracker["requirements"] if isinstance(r.get("id"), str)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
-    before, gone = json.dumps(tracker), []
+    before, gone, unread = json.dumps(tracker), [], ""
+    try:
+        ours = _named_refs(project, rules, state)
+    except (RunError, OSError) as exc:
+        ours, unread = {}, f"NOTE no unconfirmed legal_refs taken out: {exc}"
     for rid, item in items.items():
         have, told = item.get("legal_refs"), item.get("legal_refs_proposed")
         if isinstance(have, list) and isinstance(told, list):
             asked = [x for r in rules.values() if rid in r.get("requirements", []) for x in r.get("legal_refs", [])]
             # a mark that fits no reference may be a typing error: without it that reference would look confirmed
-            old = [x for x in told if x in have and x not in asked]
+            old = [x for x in told if x in have and x not in asked and x in ours.get(rid, [])]
             if old:
                 item["legal_refs"] = [x for x in have if x not in old]
                 item["legal_refs_proposed"] = [x for x in told if x not in old]
@@ -1497,7 +1525,8 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
     named = {q for r in rules.values() for q in r.get("requirements", [])}
     left = [q for q in items if q not in named]
     taken = f"NOTE took out unconfirmed legal_refs that no rule names any more: {', '.join(gone)}" if gone else ""
-    return "\n".join(filter(None, (skipped, taken, f"NOTE requirements without a rule: {', '.join(left)}" if left else "")))
+    return "\n".join(filter(None, (skipped, unread, taken,
+                                   f"NOTE requirements without a rule: {', '.join(left)}" if left else "")))
 
 
 def cmd_design(args: argparse.Namespace) -> int:
@@ -1577,7 +1606,7 @@ def cmd_design(args: argparse.Namespace) -> int:
         print(f"DESIGN RED: {len(failing)} red, {len(met)} already met, of {len(rules)} rules")
         named = design["dropped"].union(*(r.get("findings", []) for r in rules.values()))
         loose = [f for f in _closed_findings(state) if f not in named]
-        for note in (_link_requirements(project, rules), loose and "NOTE closed findings that no rule names, each needs "
+        for note in (_link_requirements(project, rules, state), loose and "NOTE closed findings that no rule names, each needs "
                      f"a test that fails before the fix, or a drop: {', '.join(loose)}"):
             if note:
                 print(note)

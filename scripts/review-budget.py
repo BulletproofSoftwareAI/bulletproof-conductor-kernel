@@ -627,12 +627,12 @@ def check_budget_block(state, state_path):
         _check_digest_fields(entry, f"{where}.open_items entry {n}")
         if entry.get("was_must_fix", True) is not True:
             raise UsageError(f"{where}.open_items entry {n}: was_must_fix is not true: {entry['was_must_fix']!r}")
-        if "closed_by_entry" in entry:
+        for k in [k for k in ("must_fix_entry", "closed_by_entry") if k in entry]:
             g = rb.get("gates", {}).get(f"{entry.get('phase')}:{entry.get('gate')}")
             history = g.get("history") if isinstance(g, dict) else None
-            by = entry["closed_by_entry"]
+            by = entry[k]
             if not _is_count(by) or not 1 <= by <= (len(history) if isinstance(history, list) else 0):
-                raise UsageError(f"{where}.open_items entry {n}: closed_by_entry is not the number of an entry in "
+                raise UsageError(f"{where}.open_items entry {n}: {k} is not the number of an entry in "
                                  f"the history of its gate: {by!r}")
     for e in rb.get("escalations", []):
         if e.get("answer") == "authorize_extra_round" and e.get("id") not in bound:
@@ -750,6 +750,10 @@ def check_budget_block(state, state_path):
 REVIEWED_TIERS = ("STANDARD", "MAJOR", "CRITICAL")  # tiers whose Phase 2 ends with reviews
 PUT_BACK = ("put review_budget back from an earlier copy of the state file (git history, for example) and never write "
             "one by hand; without such a copy, start a new run (docs/UNATTENDED.md)")
+HISTORY_SHOWS = "the phase history says that Phase 2, which ends with reviews, was completed"
+REVIEW_NOW = ("if these reviews were never recorded (a run raised to a higher tier, or one without a working review "
+              "budget), have a reviewer review the Phase 2 design now and record it: review-budget.py round --phase 2 "
+              "--gate <gate> --reviewer <agent> --findings <file>. If they were recorded, ")
 
 
 def lost_rounds(state, project):
@@ -757,20 +761,24 @@ def lost_rounds(state, project):
 
     A run before its first review has no block either, so the block cannot say that it was taken out. Two other
     records can: the phase history (Phase 2 was completed, in the domain dev and a tier with reviews) and a recorded
-    design test of this run that names a finding. record-run.py asks this function too."""
+    design test of this run that names a finding. The second comes first, because it is no gap in the records: a
+    finding was there. A state without an id and start time cannot tell its record from an older run's, so there the
+    record says nothing. They catch mistakes, not a forged state. record-run.py asks through lost_message."""
     rb = state.get("review_budget")
     if isinstance(rb, dict) and rb.get("gates"):
         return None
+    run = [state[k] for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
+           if isinstance(state.get(k), str) and state[k]]  # as record-run.py names the run of a record
     try:
-        with open(os.path.join(project, ".conductor", "runs", "design-red.json"), encoding="utf-8") as f:
-            record = json.load(f)
+        record = {}
+        if run:
+            with open(os.path.join(project, ".conductor", "runs", "design-red.json"), encoding="utf-8") as f:
+                record = json.load(f)
     except FileNotFoundError:
         record = {}
     except (OSError, ValueError, RecursionError):
         return ".conductor/runs/design-red.json, which can show one, cannot be read"
     rules = record.get("rules") if isinstance(record, dict) else None
-    run = [state[k] for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
-           if isinstance(state.get(k), str) and state[k]] or [""]  # as record-run.py names the run of a record
     for r in rules.values() if isinstance(rules, dict) else []:
         if isinstance(r, dict) and r.get("workflow") in run and isinstance(r.get("findings"), list) and r["findings"]:
             return f"a recorded design test names the review finding {r['findings'][0]}"
@@ -779,16 +787,27 @@ def lost_rounds(state, project):
         for h in history if isinstance(history, list) else []:
             if (isinstance(h, dict) and h.get("completed_at") and PHASE_RE.match(str(h.get("phase")))
                     and 2 <= float(h["phase"]) < 3):
-                return "the phase history says that Phase 2, which ends with reviews, was completed"
+                return HISTORY_SHOWS
     return None
 
 
-def _check_lost_rounds(state, state_path):
+def lost_message(state, project):
+    """What lost_rounds finds, with the way out of it; None when nothing is lost."""
+    why = lost_rounds(state, project)
+    return why and (f"review_budget holds no review round, but {why}: "
+                    f"{REVIEW_NOW if why == HISTORY_SHOWS else ''}{PUT_BACK}")
+
+
+def _check_lost_rounds(state, state_path, phase=None):
     """Raise UsageError when the review rounds were taken out of the state: it would read as a run without
-    findings, and its gates would get fresh rounds."""
-    why = lost_rounds(state, os.path.dirname(os.path.abspath(state_path)))
+    findings, and its gates would get fresh rounds. A round of Phase 2 (`phase`) may be recorded when only the
+    phase history shows the loss: it is the review that is missing."""
+    project = os.path.dirname(os.path.abspath(state_path))
+    if phase is not None and 2 <= float(phase) < 3 and lost_rounds(state, project) == HISTORY_SHOWS:
+        return
+    why = lost_message(state, project)
     if why:
-        raise UsageError(f"{state_path}: review_budget holds no review round, but {why}. Nothing is recorded: {PUT_BACK}")
+        raise UsageError(f"{state_path}: nothing is recorded: {why}")
 
 
 def _check_digest_fields(entry, where):
@@ -1251,12 +1270,15 @@ def _hold_must_fixes(gate, must_fixes, round_no):
     """The one place that keeps the gate's findings in step with its must-fixes: each has an unresolved
     entry at stop level there. It can be missing (a review past the cap listed the finding as resolved,
     which closes no item) or below stop level (a design finding that became a must-fix because another
-    reviewer's round carried it). Called before a review is judged and before the state is written."""
+    reviewer's round carried it). Called before a review is judged and before the state is written. It also
+    marks how long the history was when the item became a must-fix: later entries raise nothing (_raised_by)."""
     held = {}
     for e in gate.get("findings", []):
         if not e.get("resolved"):
             held.setdefault((_key_of(e), e["severity"]), []).append(e)
     for i in must_fixes:
+        if gate.get("history"):
+            i.setdefault("must_fix_entry", len(gate["history"]))
         for e in held.get((_key_of(i), i["severity"]), []):
             e["stop_level"] = True
         if (_key_of(i), i["severity"]) not in held:
@@ -1278,9 +1300,20 @@ def _repair_due(state, rb, a):
             and float(a.phase) < 3 and phase is not None and phase < 3)
 
 
-def _closing_left(cfg, rb, gate):
-    """Closing reviews still allowed at this gate: its own limit and the run's."""
-    return min(cfg["max_closing_rounds_per_gate"] - int(gate.get("closing_rounds") or 0),
+def _closing_left(cfg, rb, gate, reviewer=None):
+    """Closing reviews still allowed at this gate: the run's limit, and the gate's for each reviewer that raised one
+    of its open must-fixes, since none can close another's. For `reviewer`, or for the raiser with the most left.
+    When a must-fix does not say who raised it, anybody may close it, so all closing reviews count together."""
+    who = [_raised_by(gate, i) for i in rb["open_items"] if i.get("status") == "blocks_run"
+           and i.get("phase") == gate.get("phase") and i.get("gate") == gate.get("gate")]
+    raisers = {_short_name(w) for names in who for w in names}
+    used = int(gate.get("closing_rounds") or 0)
+    if who and all(who):
+        by = [_short_name(str(h.get("reviewer"))) for h in gate.get("history") or [] if isinstance(h, dict) and "closing" in h]
+        if reviewer is not None:
+            raisers &= {_short_name(reviewer)}
+        used = min((by.count(w) for w in raisers), default=used)
+    return min(cfg["max_closing_rounds_per_gate"] - used,
                cfg["max_closing_rounds_per_run"]
                - sum(int(g.get("closing_rounds") or 0) for g in rb["gates"].values()))
 
@@ -1297,10 +1330,12 @@ def _short_name(reviewer):
 
 
 def _raised_by(gate, item):
-    """Who raised a must-fix: every reviewer of the gate whose round blocked on its id, not one whose round only
-    carried it on. The item's own reviewer when the history names none; empty when neither does."""
+    """Who raised a must-fix: every reviewer of the gate whose round blocked on its id up to the entry that made it
+    a must-fix, not one whose round only carried it on or reported it later. The item's own reviewer
+    when the history names none; empty when neither does."""
     count = lambda h, k: h[k].count(item["id"]) if isinstance(h.get(k), list) else 0
-    who = [h.get("reviewer") for h in gate.get("history") or [] if isinstance(h, dict) and count(h, "ids") > count(h, "carried")]
+    who = [h.get("reviewer") for h in (gate.get("history") or [])[:item.get("must_fix_entry")]
+           if isinstance(h, dict) and count(h, "ids") > count(h, "carried")]
     who = [w for w in who if isinstance(w, str)] or [w for w in [item.get("reviewer")] if isinstance(w, str)]
     return list(dict.fromkeys(who))
 
@@ -1327,11 +1362,11 @@ def _check_closing(state, cfg, rb, gate, a):
                          f"without --closing first")
     if (_state_phase(state) or 0) < 3:
         raise UsageError("--closing: the closing review reads the code, so the state must be in Phase 3 or later")
-    if _closing_left(cfg, rb, gate) < 1:
-        raise UsageError(f"--closing: no closing review is left for gate {key} (at most "
-                         f"{cfg['max_closing_rounds_per_gate']} per gate and {cfg['max_closing_rounds_per_run']} "
-                         f"per run); its must-fixes stay open and block the release")
     _check_closer(gate, a, _must_fixes(rb, a))
+    if _closing_left(cfg, rb, gate, a.reviewer) < 1:
+        raise UsageError(f"--closing: no closing review by {a.reviewer} is left for gate {key} (at most "
+                         f"{cfg['max_closing_rounds_per_gate']} per gate for each reviewer that raised a must-fix, and "
+                         f"{cfg['max_closing_rounds_per_run']} per run); its must-fixes stay open and block the release")
 
 
 def _head_commit(state_path):
@@ -1353,7 +1388,7 @@ def cmd_round(a):
         state = load_state(a.state)
         check_budget_block(state, a.state)
         if not state.get("review_budget", {}).get("stopped"):
-            _check_lost_rounds(state, a.state)
+            _check_lost_rounds(state, a.state, a.phase)
         rb = budget_block(state, cfg)
         if rb["stopped"]:
             s = rb["stopped"]
@@ -2155,8 +2190,7 @@ def cmd_report(a):
     rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
     items, hits, stopped = rb.get("open_items") or [], rb.get("cap_hits") or [], rb.get("stopped")
     escalations, auths = rb.get("escalations") or [], rb.get("authorizations") or []
-    lost = lost_rounds(state, os.path.dirname(os.path.abspath(a.state)))
-    lost = lost and f"review_budget holds no review round, but {lost}: {PUT_BACK}"
+    lost = lost_message(state, os.path.dirname(os.path.abspath(a.state)))
     if a.format == "json":
         print(json.dumps({**({"missing": lost} if lost else {}), "stopped": stopped, "open_items": items, "cap_hits": hits,
                           "escalations": escalations, "authorizations": auths,
