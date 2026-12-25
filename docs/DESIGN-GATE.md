@@ -58,10 +58,10 @@ The hooks write into `.conductor/runs/` only in a project that has `.conductor/c
 
 | Moment | Refused when |
 |---|---|
-| A state write that enters Phase 3 | a rule has no recorded run before the code, or it or its test changed since, or a must-fix is not named in a rule whose test failed |
+| A state write that enters Phase 3 | a rule has no recorded run before the code, or it or its test changed since, or a must-fix is not named in a rule whose test failed, or the run's review rounds are missing ([`UNATTENDED.md`](UNATTENDED.md)) |
 | Any state write | `current_phase` has no number, or what it would leave cannot be worked out or parsed (on a run of any tier, since that text could raise it) |
 | A dispatch of an agent listed in `gates.yaml` (`design_gate.implementers`) without `MODE: plan-only` | the same (a test may have changed), Phase 3 is not in the state yet, or the prompt names no plan that is accepted as it is now. A workflow the state calls finished is judged too, until every rule is recorded passing. Every state file from the session's folder up to the top of its repository, and in `CLAUDE_PROJECT_DIR`, is judged; one refusal is enough. A finished workflow's state is passed over beside a run that goes on; an abandoned one refuses until its file is moved away, and two running workflows each need the plan accepted |
-| `post_implementation` or `pre_release` set to pass | a rule does not pass on the code as it is, a rule with a failing run left the file, or a review finding was closed without its test |
+| `post_implementation` or `pre_release` set to pass | a rule does not pass on the code as it is, a rule with a failing run left the file, a review finding was closed without its test, or the run's review rounds are missing |
 
 In all of them, a check that crashes or runs out of its 25 seconds refuses and names the cause.
 

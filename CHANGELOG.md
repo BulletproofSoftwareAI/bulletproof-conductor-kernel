@@ -8,6 +8,15 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 - **A reference to a law that the design copies to a requirement is marked as proposed.** `record-run.py design --red` now also lists it in the requirement's `legal_refs_proposed`, so a report can say that an agent chose it. A person confirms it by taking it out of that list. References that were already in a tracker are not marked.
 
+### Fixed
+
+- **Only the reviewer that raised a must-fix can close it.** `review-budget.py round --closing` accepted any reviewer. It now refuses another one, names the right one and uses up no closing review. If that agent is not available, a person installs or enables its plugin and resumes the run.
+- **A must-fix can no longer be hidden behind a closed item with the same id.** A state whose gate holds an unresolved must-fix without an open item is refused.
+- **A run whose review rounds were taken out of the state no longer passes as one without findings.** If a completed Phase 2 or a recorded design test shows that there were reviews, `review-budget.py` and the design gate refuse the state and say how to put it right. A run that never recorded its Phase 2 reviews is refused too. See `docs/UNATTENDED.md`.
+- **The phase gate hook works when it inherits bash's POSIX mode.** With bash before 5.1, such as the one of macOS, it failed on every state write without giving a reason.
+- A stopped run names a finding once, with its highest severity, when it came back as CRITICAL.
+- **Correction to the 0.5.0 notes on stepping back to 0.4.0:** 0.4.0 accepts the state of a stopped run only if the gate that stopped it is the one that had the repair round. If another gate stopped it, 0.4.0 refuses the state.
+
 ## 0.5.0 — 2026-12-25
 
 ### Changed

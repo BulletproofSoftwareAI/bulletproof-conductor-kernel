@@ -929,6 +929,13 @@ def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
     return reasons + _still_judged(state) if reasons else []
 
 
+def _lost_rounds(project: Path, state: dict[str, Any]) -> list[str]:
+    """Without its review rounds a run reads as one without findings; review-budget.py says when they are lost."""
+    module = _load_module(KERNEL_ROOT / "scripts" / "review-budget.py", "review_budget")
+    why = module.lost_rounds(state, str(project))
+    return [f"review_budget holds no review round, but {why}: {module.PUT_BACK}"] if why else []
+
+
 def _untested_must_fixes(project: Path, state: dict[str, Any]) -> list[str]:
     """The must-fixes (open items that block the release of a run that goes on) no failing test shows."""
     budget = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
@@ -987,7 +994,7 @@ def _unattended(state: dict[str, Any]) -> bool:
 
 def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], list[str]]:
     """(why the design does not back a gate that ends Phase 3, what backs it)."""
-    reasons = judge_start(project, state, fresh=False)
+    reasons = judge_start(project, state, fresh=False) + _lost_rounds(project, state)
     design = load_design(project)
     if design is None:
         _drop_summary(project)
@@ -1239,9 +1246,12 @@ def _is_agent(name: Any, listed: list[str]) -> bool:
 
 def _state_runs() -> Any:
     """hooks/scripts/lib/state_runs.py, which the phase hook runs too: it alone says when a folder has two runs."""
-    path = KERNEL_ROOT / "hooks" / "scripts" / "lib" / "state_runs.py"
+    return _load_module(KERNEL_ROOT / "hooks" / "scripts" / "lib" / "state_runs.py", "state_runs")
+
+
+def _load_module(path: Path, name: str) -> Any:
     try:
-        spec = importlib.util.spec_from_file_location("state_runs", path)
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -1917,7 +1927,8 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         try:
             entry = (_phase(before) or 0) < 3
             # only on entry: a must-fix a closing review finds later must not refuse its own fix
-            start = judge_start(project, state, fresh=entry) or (entry and _untested_must_fixes(project, state))
+            start = judge_start(project, state, fresh=entry) or (
+                entry and (_lost_rounds(project, state) or _untested_must_fixes(project, state)))
         except Exception as exc:
             start = [_unjudged(exc)]
         if start:

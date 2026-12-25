@@ -1817,6 +1817,13 @@ else:
     r = old_round(state, [], ["S1", "C1"])
     check(word(r) == "STOP" and budget(state).get("stopped") and set(items(state).values()) == {"blocks_run"},
           "step back: 0.4.0 keeps a run stopped that stopped after its repair round", f"{r} {items(state)}")
+    state = started()
+    for findings, gate in (([S1], "post_architect"), ([S1], "post_architect"), ([C1], "post_ciso"), ([C1], "post_ciso")):
+        review(state, findings, gate=gate)
+    check(budget(state)["stopped"]["gate"] == "post_ciso" and budget(state)["gates"]["2:post_architect"]["status"] == "repaired",
+          "step back: another gate stopped the run after the repair round", budget(state).get("stopped"))
+    refused(old_round(state, [], ["S1"]), state, raw(state), "step back: a 0.4.0 round after another gate's stop",
+            "status is not one of")
 
 # A state that was edited
 
@@ -2054,6 +2061,117 @@ check(not broken, "sequences: 60 generated runs keep every rule after every step
 missing = {"PASS", "REVISE", "CARRY_FORWARD", "STOP", "REFUSED", "closing PASS", "closing REVISE", "closing CARRY_FORWARD",
            "closing REFUSED"} - seen_words
 check(not missing, "sequences: they reach every decision", missing)
+
+# The reviewer that raised a must-fix closes it (docs/UNATTENDED.md)
+state = must_fix()
+before = raw(state)
+r = review(state, [], ["S1"], closing=True, who="ciso")
+refused(r, state, before, "closer: another reviewer", "S1 (raised by conductor-kernel:critic)")
+check("resumes the run" in r[2] and "no closing review is used up" in r[2], "closer: the refusal says what a person can do", r[2])
+refused(review(state, [S1], closing=True, who="ciso"), state, before, "closer: another reviewer that closes nothing")
+ff = findings_file(os.path.dirname(state), {"findings": [], "resolved": ["S1"]})
+r = call(["round", "--state", state, "--phase", "2", "--gate", "post_architect", "--reviewer", "Critic", "--findings", ff, "--closing"])
+check(word(r) == "PASS" and items(state) == {"S1": "resolved"}, "closer: the same agent without its plugin's name", r)
+# Two reviewers with one must-fix each: neither closes the other's, and carrying a finding is not raising it
+state = started()
+for found, who in (([S1], "critic"), ([S1], "critic"), ([S2], "ciso")):
+    review(state, found, who=who)
+moved(state, 4)
+check(items(state) == {"S1": "blocks_run", "S2": "blocks_run"}, "closer: two reviewers, one must-fix each", facts(state))
+before = raw(state)
+refused(review(state, [], ["S1", "S2"], closing=True, who="ciso"), state, before, "closer: one's review that lists the other's too",
+        "S1 (raised by conductor-kernel:critic)")
+got = [word(review(state, [], ["S2"], closing=True, who="ciso")), word(review(state, [], ["S1"], closing=True))]
+check(got == ["REVISE", "PASS"] and set(items(state).values()) == {"resolved"}, "closer: each closes its own", (got, facts(state)))
+# Two reviewers that both reported it: either closes it
+for who in ("critic", "ciso"):
+    state = started()
+    for by in ("critic", "ciso", "critic"):
+        review(state, [S1], who=by)
+    moved(state, 3)
+    check(word(review(state, [], ["S1"], closing=True, who=who)) == "PASS", f"closer: reported by both, closed by {who}")
+# A state whose history does not name the reviewer: the item does. When neither does, nobody can be asked for.
+for gone, want in ((False, "REFUSED"), (True, "PASS")):
+    state = must_fix()
+    edit(state, lambda st: [h.pop("reviewer") for h in st["review_budget"]["gates"]["2:post_architect"]["history"]]
+         + ([st["review_budget"]["open_items"][0].pop("reviewer")] if gone else []))
+    got = word(review(state, [], ["S1"], closing=True, who="ciso"))
+    check(got == want, f"closer: no reviewer in the history{' nor in the item' if gone else ''}: {want}", got)
+
+# A finding that comes back after it was closed is a new must-fix, and one of two items with its id cannot be taken out
+state = must_fix()
+got = [word(review(state, [], ["S1"], closing=True)), word(review(state, [S1]))]
+check(got == ["PASS", "CARRY_FORWARD"] and [f[2] for f in facts(state)] == ["resolved", "blocks_run"],
+      "back: a closed finding that comes back blocks the release again", (got, facts(state)))
+kept = raw(state)
+for msg, change in (("deleted", lambda b: b["open_items"].pop()), ("set to resolved", lambda b: b["open_items"][1].update(status="resolved")),
+                    ("set to open", lambda b: b["open_items"][1].update(status="open"))):
+    with open(state, "wb") as f:
+        f.write(kept)
+    edit(state, lambda st: change(st["review_budget"]))
+    refused(review(state, [], closing=True), state, raw(state), f"back: the open one of two items with one id {msg}", "S1")
+with open(state, "wb") as f:
+    f.write(kept)
+got = [word(review(state, [], ["S1"], closing=True)), word(review(state, [S1]))]
+check(got == ["PASS", "CARRY_FORWARD"] and items(state) == {"S1": "blocks_run"}, "back: after the second closing review too", got)
+refused(review(state, [], ["S1"], closing=True), state, raw(state), "back: then no closing review is left", "release")
+
+# A must-fix that comes back as CRITICAL stops the run, and is named once
+state = must_fix(phase=2)
+r = review(state, [dict(S1, severity="CRITICAL")])
+b = budget(state)
+out = call(["report", "--state", state])[1]
+check(word(r) == "STOP" and b["stopped"]["finding_ids"] == ["S1"] == b["cap_hits"][-1]["finding_ids"] == b["escalations"][-1]["finding_ids"],
+      "once: the stop, its cap hit and its escalation name the finding once", (r, b["stopped"]))
+check(r[1].count("S1 (") == 1 and "S1 (CRITICAL" in r[1] and "1 residual finding(s): S1)" in r[1], "once: with its highest severity", r[1])
+check(out.count("| S1 |") == 1 and "| S1 | CRITICAL |" in out, "once: the report lists it once", out)
+check([(f[1], f[2]) for f in facts(state)] == [("HIGH", "blocks_run"), ("CRITICAL", "blocks_run")], "once: the state keeps both records", facts(state))
+
+# The whole block is gone, but other records of the run show that it had review rounds
+PLANNED = [{"phase": 1, "name": "Requirements", "started_at": "2026-12-20T09:00:00Z", "completed_at": "2026-12-20T10:00:00Z"},
+           {"phase": 2, "name": "Design", "started_at": "2026-12-20T10:00:00Z", "completed_at": "2026-12-20T11:00:00Z"}]
+RED = {"rules": {"SEC-1": {"workflow": "wf-1", "findings": ["2:post_architect:S1"]}}}
+
+
+def without_block(history=(), red=None, left=None, **values):
+    """A run with a must-fix whose review_budget was taken out (or replaced by `left`)."""
+    path = must_fix()
+
+    def change(st):
+        st.pop("review_budget")
+        st.update({"workflow_id": "wf-1", "tier": "STANDARD", "phase_history": list(history)}, **values)
+        if left is not None:
+            st["review_budget"] = left
+    edit(path, change)
+    if red is not None:
+        os.makedirs(os.path.join(os.path.dirname(path), ".conductor", "runs"))
+        with open(os.path.join(os.path.dirname(path), ".conductor", "runs", "design-red.json"), "w", encoding="utf-8") as f:
+            f.write(red if isinstance(red, str) else json.dumps(red))
+    return path
+
+
+for msg, state in (("by the phase history", without_block(PLANNED)), ("by a design record", without_block(red=RED)),
+                   ("with an empty block left", without_block(PLANNED, left={})),
+                   ("with only the gates gone", without_block(PLANNED, left={"open_items": [], "gates": {}})),
+                   ("with the phase as text", without_block([dict(PLANNED[1], phase="2")]))):
+    before = raw(state)
+    refused(call(["backlog", "check", "--state", state]), state, before, f"gone: backlog check, shown {msg}", "review_budget")
+    r = review(state, [], phase="3", gate="post_qa")
+    refused(r, state, before, f"gone: a round, shown {msg}", "earlier copy of the state file")
+    r = call(["report", "--state", state])
+    check(r[0] == 0 and "None: no review gate" not in r[1] and "review rounds are missing" in r[1], f"gone: the report says so, shown {msg}", r)
+    r = json.loads(call(["report", "--state", state, "--format", "json"])[1])
+    check("review_budget" in r.get("missing", ""), f"gone: the JSON report too, shown {msg}", r)
+for msg, state in (("a run before its first review", without_block(PLANNED[:1])), ("no phase history", without_block()),
+                   ("a tier that need not have reviews", without_block(PLANNED, tier="MINOR")),
+                   ("another domain", without_block(PLANNED, domain="soc")),
+                   ("a design record of another run", without_block(red={"rules": {"R": {"workflow": "wf-0", "findings": ["2:g:S1"]}}})),
+                   ("a design record without findings", without_block(red={"rules": {"R": {"workflow": "wf-1", "findings": []}}})),
+                   ("a phase history that is no list", without_block(phase_history="x"))):
+    got = [call(["backlog", "check", "--state", state])[0], word(review(state, []))]
+    check(got == [0, "PASS"], f"gone: {msg} is no sign of review rounds", got)
+state = without_block(red="not json")
+refused(call(["backlog", "check", "--state", state]), state, raw(state), "gone: a design record that cannot be read", "design-red.json")
 
 hit = wss["cap_hits"]["items"]["properties"]["action"]["enum"]
 gate_props = wss["gates"]["additionalProperties"]["properties"]

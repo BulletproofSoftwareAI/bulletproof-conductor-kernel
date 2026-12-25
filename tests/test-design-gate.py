@@ -115,6 +115,11 @@ def state(phase=2, tier="STANDARD", vs=None, **extra):
             "initiated_at": "2026-12-22T00:00:00Z", **extra}
 
 
+# The review round that found 3:security_impl:F-1, which a rule then names
+F1_ROUND = {"gates": {"3:security_impl": {"rounds_used": 2, "status": "passed", "findings": [
+    {"id": "F-1", "severity": "HIGH", "resolved": True}]}}}
+
+
 def put(p, rel, value):
     path = p / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -463,6 +468,45 @@ def test_must_fix():
               write_hook(p, must_fix_state(3))[0] is None, write_hook(p, must_fix_state(3)))
 
 
+def test_lost_rounds():
+    """The review rounds are gone from the state, but other records of the run show that it had some."""
+    named = "2:post_ciso:F-1"
+    planned = [{"phase": 2, "name": "Design", "started_at": "2026-12-22T00:00:00Z", "completed_at": "2026-12-22T01:00:00Z"}]
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, must_fix_state())
+        design(p, "--red")
+        dec, why, _, _ = write_hook(p, state(3, phase_history=planned))
+        check("lost rounds: Phase 3 is denied when the phase history shows them", dec == "deny" and "review_budget" in why, why)
+        dec, why, _, _ = write_hook(p, state(3, phase_history=planned, review_budget={}))
+        check("lost rounds: also with an empty block", dec == "deny" and "review_budget" in why, why)
+        check("lost rounds: a run without such a record starts as before", write_hook(p, state(3))[0] is None, write_hook(p, state(3)))
+        check("lost rounds: a run that holds its rounds starts as before",
+              write_hook(p, must_fix_state(3, "resolved", phase_history=planned))[0] is None)
+        budget = str(ROOT / "scripts" / "review-budget.py")
+        for rules, lost in (([{**RULES[0], "findings": [named]}, *RULES[1:]], True), ([{**RULES[0], "id": "SEC-9"}, *RULES[1:]], False)):
+            write_design(p, rules)
+            design(p, "--red")
+            put(p, "conductor-state.json", state(2))
+            ran = subprocess.run([sys.executable, budget, "backlog", "check", "--state", str(p / "conductor-state.json")],
+                                 capture_output=True, text=True)
+            check(f"lost rounds: a finding named before the first review, {'refused' if lost else 'taken out again'}",
+                  ran.returncode == (2 if lost else 0), ran.stderr)
+        write_design(p, [{**RULES[0], "findings": [named]}, *RULES[1:]])
+        design(p, "--red")
+        dec, why, _, _ = write_hook(p, state(3))
+        check("lost rounds: Phase 3 is denied when a recorded test names a finding", dec == "deny" and named in why, why)
+        put(p, "conductor-state.json", must_fix_state(3, "resolved"))
+        put(p, "src/app.py", CODE)
+        design(p, "--green")
+        record(p)
+        check("lost rounds: control, pre_release is backed", gate(p)[0] == 0, gate(p))
+        put(p, "conductor-state.json", state(3))
+        code, out, err = gate(p)
+        check("lost rounds: they do not back pre_release", code == 1 and "review_budget" in out + err, (code, out, err))
+        put(p, "conductor-state.json", must_fix_state(3, "resolved"))
+        check("lost rounds: the block put back, pre_release is backed", gate(p)[0] == 0, gate(p))
+
+
 def older_record(p, phase=3):
     """The phase record as a kernel before 0.3.0 wrote it: it names no run."""
     put(p, ".conductor-cache/conductor_last_phase", f"{phase} STANDARD dev - -\n")
@@ -761,7 +805,7 @@ def test_unseen_changes():
         code, out, _ = gate(p)
         check("unseen: a rule given another test inside Phase 3 is named", code == 0 and "SEC-1 (" in out, out)
     with tempfile.TemporaryDirectory() as t:
-        p = built(t)
+        p = built(t, state(3, review_budget=F1_ROUND))
         write_design(p, [{**RULES[0], "findings": ["3:security_impl:F-1"]}] + RULES[1:])
         put(p, "src/app.py", "")
         design(p, "--red")
@@ -886,7 +930,7 @@ def test_round_trip_changes():
         check("changes: rules removed in a run that got its id later are named",
               code == 0 and "SEC-1 (removed)" in out and "PRIV-1 (removed)" in out, out)
     with tempfile.TemporaryDirectory() as t:
-        p = built(t)
+        p = built(t, state(3, review_budget=F1_ROUND))
         put(p, "tests/check.py", TESTS.replace("def test_refuses_empty():", "def test_refuses_empty():\n    assert 'LIMIT' in open('src/app.py').read()\n    return"))
         write_design(p, [{**RULES[0], "findings": ["3:security_impl:F-1"]}] + RULES[1:])
         design(p, "--red")
