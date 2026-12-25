@@ -216,6 +216,23 @@ def test_red():
               code == 0 and "legal_refs_proposed" not in get(p, "BRD-tracker.json")["requirements"][0], out + err)
         rec = get(p, ".conductor/runs/design-red.json")
         one = rec["rules"].get("PRIV-1", {})
+        both = {"legal_refs": ["law:Art.5", "law:Art.6", "law:Art.17.1"],
+                "legal_refs_proposed": ["law:Art.6", "law:Art.17.1"]}
+        put(p, "BRD-tracker.json", {"requirements": [{"id": "REQ-1", **both}, {"id": "REQ-2", **both}]})
+        code, out, err = design(p, "--red")
+        check("red: an unconfirmed reference goes when no rule names it for that requirement; a confirmed one stays",
+              code == 0 and get(p, "BRD-tracker.json")["requirements"] == [
+                  {"id": "REQ-1", "legal_refs": ["law:Art.5", "law:Art.17.1"],
+                   "legal_refs_proposed": ["law:Art.17.1"]},
+                  {"id": "REQ-2", "legal_refs": ["law:Art.5"], "legal_refs_proposed": []}],
+              get(p, "BRD-tracker.json"))
+        check("red: says where it took a reference out", "no rule names any more: REQ-1, REQ-2" in out, out)
+        odd = [{"id": "REQ-1", "legal_refs": ["law:Art.17.1", "law:Art.6"], "legal_refs_proposed": ["law:Art.6 "]},
+               {"id": "REQ-2", "legal_refs": "law:Art.6", "legal_refs_proposed": None}]
+        put(p, "BRD-tracker.json", {"requirements": odd})
+        code, out, err = design(p, "--red")
+        check("red: a mark that fits no reference stays, so that the reference does not look confirmed",
+              code == 0 and get(p, "BRD-tracker.json")["requirements"] == odd, out + err)
         check("red: the record has the documented format", rec["format"] == "bulletproof.design-run.v1"
               and rec["run"] == "red" and set(rec["rules"]) == {"SEC-1", "PRIV-1", "AC-1"}
               and one.get("result") == "failed" and one.get("exit_code") == 1 and one.get("requirements") == ["REQ-1"]

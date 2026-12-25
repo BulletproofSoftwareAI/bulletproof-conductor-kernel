@@ -30,7 +30,7 @@
 }
 ```
 
-Optional: `legal_refs`, a list of strings such as `["gdpr-2016-679:Art.17.1"]`. `record-run.py design --red` adds the references of each design rule that names the requirement (`docs/DESIGN-GATE.md`); nothing in the kernel checks them. `legal_refs_proposed`: those of them that an agent chose and no person has confirmed yet. Only a person takes a reference out of it.
+Optional: `legal_refs`, a list of strings such as `["gdpr-2016-679:Art.17.1"]`. `record-run.py design --red` adds the references of each design rule that names the requirement (`docs/DESIGN-GATE.md`); nothing in the kernel checks them. `legal_refs_proposed`: those of them that an agent chose and no person has confirmed yet. Only a person confirms a reference, by taking it out of this list. `design --red` takes an unconfirmed one out of both lists when no design rule names it for the requirement any more. An agent never writes these two fields itself, only through `record-run.py`: a reference written into the tracker directly has no mark and looks confirmed.
 
 ### Status Values
 

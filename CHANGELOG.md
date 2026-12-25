@@ -6,7 +6,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Changed
 
-- **A reference to a law that the design copies to a requirement is marked as proposed.** `record-run.py design --red` now also lists it in the requirement's `legal_refs_proposed`, so a report can say that an agent chose it. A person confirms it by taking it out of that list. References that were already in a tracker are not marked.
+- **A reference to a law that the design copies to a requirement is marked as proposed.** `record-run.py design --red` now also lists it in the requirement's `legal_refs_proposed`, so a report can say that an agent chose it. A person confirms it by taking it out of that list. References that were already in a tracker are not marked. To reject a reference, take it out of the design file and run `design --red` again: a reference nobody has confirmed goes from both lists when no rule names it for the requirement any more; a confirmed one stays. Only `record-run.py` writes these two fields for an agent, because a reference that an agent writes into `BRD-tracker.json` directly would look confirmed.
 
 ### Fixed
 
