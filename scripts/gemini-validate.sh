@@ -6,7 +6,8 @@
 # Runs scripts/agy-print.sh on the prompt file. When the project has a conductor-state.json,
 # scripts/review-budget.py runs it, ends it at its wall-clock budget and records a budget hit
 # in that file under the gate "gemini-<agent>", <agent> being the part of the name after the
-# last colon. Then the prompt file is removed.
+# last colon. The prompt file is removed however the script ends, once all three arguments
+# are given: it can hold the evidence of the review.
 #
 # Output: agy-print.sh's own (Gemini's answer or a VERDICT: ERROR block), then a last line
 #         AGY_EXIT=<status>. The script ends with the same status:
@@ -20,7 +21,9 @@
 
 set -u
 
+PROMPT_FILE=""
 finish() { # finish STATUS
+    if [ -n "$PROMPT_FILE" ]; then rm -f -- "$PROMPT_FILE"; fi
     printf 'AGY_EXIT=%s\n' "$1"
     exit "$1"
 }
@@ -59,5 +62,4 @@ else
     bash "$KERNEL/scripts/agy-print.sh" "$PROMPT_FILE"
     RC=$?
 fi
-rm -f -- "$PROMPT_FILE"
 finish "$RC"

@@ -10,6 +10,7 @@
 # Its files are in one small folder under the system's temporary folder, left there.
 
 set -u
+unset CONDUCTOR_KERNEL_ROOT
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/gemini-validate.sh"
 T="$(mktemp -d -t gemini-validate-test.XXXXXX)"
@@ -40,17 +41,27 @@ prompt; run "$T/good" "$T/project" conductor-builder "$T/prompt.txt"
 if [ "$RC" -eq 0 ] && has '^VERDICT: PASS$' && has '^AGY_EXIT=0$'; then ok "with a state file: the answer passes through the budget runner"; else bad "with a state file" "rc=$RC out=$OUT"; fi
 
 prompt; BUDGET=2 run "$T/slow" "$T/project" conductor-kernel:conductor-builder "$T/prompt.txt"
-if has '^AGY_EXIT=124$' && grep -q 'gemini-conductor-builder' "$T/project/conductor-state.json"; then ok "a budget hit is recorded under the agent's short name"; else bad "a budget hit is recorded" "rc=$RC out=$OUT state=$(cat "$T/project/conductor-state.json")"; fi
+if [ "$RC" -eq 124 ] && has '^AGY_EXIT=124$' && jq -e '[.. | objects | select(.gate? == "gemini-conductor-builder" and (.phase? | tostring) == "3")] | length > 0' "$T/project/conductor-state.json" >/dev/null; then ok "a budget hit is recorded under the agent's short name and the phase"; else bad "a budget hit is recorded" "rc=$RC out=$OUT state=$(cat "$T/project/conductor-state.json")"; fi
 
 prompt; run "$T/no-such-agy" "$T/plain" conductor-builder "$T/prompt.txt"
-if has '^VERDICT: ERROR$' && has '^AGY_EXIT=3$'; then ok "no agy: ERROR, never a pass"; else bad "no agy" "rc=$RC out=$OUT"; fi
+if [ "$RC" -eq 3 ] && has '^VERDICT: ERROR$' && has '^AGY_EXIT=3$'; then ok "no agy: ERROR, never a pass"; else bad "no agy" "rc=$RC out=$OUT"; fi
 
 run "$T/good" "$T/plain" conductor-builder
 if [ "$RC" -eq 2 ] && has '^VERDICT: ERROR$' && has '^AGY_EXIT=2$'; then ok "a missing argument is an ERROR"; else bad "a missing argument" "rc=$RC out=$OUT"; fi
 
 prompt; run "$T/good" "$T/plain" 'a b;c' "$T/prompt.txt"
-if [ "$RC" -eq 2 ] && has '^VERDICT: ERROR$'; then ok "an agent name that is none is an ERROR"; else bad "an agent name that is none" "rc=$RC out=$OUT"; fi
+if [ "$RC" -eq 2 ] && has '^VERDICT: ERROR$' && [ ! -e "$T/prompt.txt" ]; then ok "an agent name that is none is an ERROR, and the prompt file is removed"; else bad "an agent name that is none" "rc=$RC out=$OUT"; fi
 
+prompt; CONDUCTOR_KERNEL_ROOT="$T/nowhere" run "$T/good" "$T/plain" conductor-builder "$T/prompt.txt"
+if [ "$RC" -eq 3 ] && has '^VERDICT: ERROR$' && has '^AGY_EXIT=3$' && [ ! -e "$T/prompt.txt" ]; then ok "a kernel without the helper is an ERROR, and the prompt file is removed"; else bad "a kernel without the helper" "rc=$RC out=$OUT"; fi
+
+mkdir -p "$T/other/scripts"
+printf 'echo from-the-other-kernel\n' >"$T/other/scripts/agy-print.sh"
+prompt; CONDUCTOR_KERNEL_ROOT="$T/other" run "$T/good" "$T/plain" conductor-builder "$T/prompt.txt"
+if [ "$RC" -eq 0 ] && has '^from-the-other-kernel$'; then ok "CONDUCTOR_KERNEL_ROOT names the kernel whose helpers run"; else bad "CONDUCTOR_KERNEL_ROOT names the kernel" "rc=$RC out=$OUT"; fi
+
+HITS="$(grep -n 'CONDUCTOR_KERNEL_ROOT' "$ROOT"/agents/*.md | cut -c1-120)"
+if [ -z "$HITS" ]; then ok "no agent needs CONDUCTOR_KERNEL_ROOT"; else bad "no agent needs CONDUCTOR_KERNEL_ROOT" "$HITS"; fi
 HITS="$(grep -nE '^[[:space:]]*(KERNEL=|(bash|sh|python3)[[:space:]]+"?\$\{?(KERNEL|CONDUCTOR_KERNEL_ROOT))' "$ROOT"/agents/*.md | cut -c1-120)"
 if [ -z "$HITS" ]; then ok "no agent works out a helper's path in the shell"; else bad "no agent works out a helper's path in the shell" "$HITS"; fi
 # shellcheck disable=SC2016  # the literal text of the agent files

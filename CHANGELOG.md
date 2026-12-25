@@ -15,7 +15,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Changed
 
-- `CONDUCTOR_KERNEL_ROOT` is read by `scripts/gemini-validate.sh`. The `research` and `pentest-coordinator` agents no longer read it and no longer search the plugin folders: they use the kernel they were loaded from.
+- `CONDUCTOR_KERNEL_ROOT` is read by `scripts/gemini-validate.sh`. The `research` and `pentest-coordinator` agents no longer read it and no longer search the plugin folders: they use the kernel they were loaded from. The `critic` agent's audit check needed the variable to be set; it uses its own kernel too.
+- The validator's command ends with the validation's own exit status (2, 3 or 124, for example). It always ended with 0 before.
 
 ## 0.3.0 — 2026-12-24
 

@@ -144,7 +144,7 @@ For each item in `conductor-state.json.gemini_validations` whose flat `dispatch_
    Resolve the database with the kernel's resolver (it follows governance-plugin's
    own lookup order), then query it:
    ```bash
-   AUDIT_DB="$(. "${CONDUCTOR_KERNEL_ROOT:?set CONDUCTOR_KERNEL_ROOT}/scripts/lib/paths.sh" && kernel_audit_db_path)"
+   AUDIT_DB="$(. "${CLAUDE_PLUGIN_ROOT}/scripts/lib/paths.sh" && kernel_audit_db_path)"
    sqlite3 "$AUDIT_DB" \
      "SELECT detail FROM audit_events WHERE event_type = 'code_mode_start' AND agent_id = ? ORDER BY timestamp DESC LIMIT 1" \
      "$AGENT_NAME"

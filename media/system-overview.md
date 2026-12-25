@@ -136,7 +136,7 @@ Installation consists of registering the plugin within Claude Code:
 | `N8N_URL` | Target n8n host URL for stream init workflows | `http://localhost:5679` |
 | `QDRANT_URL` | REST endpoint for Qdrant storage | `http://localhost:6333` |
 | `CONDUCTOR_STATE_DIR` | Directory override for kernel-owned state data | `${XDG_STATE_HOME:-~/.local/state}/conductor-kernel` |
-| `CONDUCTOR_KERNEL_ROOT` | Manual root override for kernel installation path | Resolved via `CLAUDE_PLUGIN_ROOT` or plugin cache |
+| `CONDUCTOR_KERNEL_ROOT` | Another kernel whose helpers `scripts/gemini-validate.sh` uses | The kernel the script is part of |
 
 #### Verification Tools
 Operators verify kernel health using built-in scripts:
