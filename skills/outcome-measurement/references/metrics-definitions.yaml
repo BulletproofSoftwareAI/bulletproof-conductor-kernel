@@ -92,7 +92,7 @@ metrics:
     name: "Context Efficiency"
     description: "Useful output tokens per input token consumed"
     formula: "output_tokens_in_deliverables / total_input_tokens"
-    source: "token_budget.dispatches[] — input/output tokens"
+    source: "none today: scripts/token-budget.py counts per phase, not per agent. Report it as unknown."
     granularity: ["per_agent", "per_model_tier"]
     unit: "ratio"
     good_direction: "higher"
@@ -103,17 +103,15 @@ metrics:
 
   cost_per_successful_outcome:
     name: "Cost Per Successful Outcome"
-    description: "Total cost divided by successful completions"
-    formula: "total_cost_usd / successful_completions"
-    source: "token_budget.total_cost_usd / completed_tasks count with outcome=success"
+    description: "Total tokens divided by successful completions"
+    formula: "total_tokens / successful_completions"
+    source: "scripts/token-budget.py report --json (total) / completed_tasks count with outcome=success"
     granularity: ["per_project", "per_workflow"]
-    unit: "USD"
+    unit: "tokens"
     good_direction: "lower"
     thresholds:
-      TRIVIAL: { healthy: "< 0.50", warning: "< 1.00", critical: ">= 1.00" }
-      MINOR: { healthy: "< 2.00", warning: "< 5.00", critical: ">= 5.00" }
-      STANDARD: { healthy: "< 10.00", warning: "< 25.00", critical: ">= 25.00" }
-      MAJOR: { healthy: "< 50.00", warning: "< 100.00", critical: ">= 100.00" }
+      # of the tier's default_cap in lib/token-estimates.json
+      ALL: { healthy: "< 80%", warning: "< 100%", critical: ">= 100%" }
 
 # Regression detection
 regression:

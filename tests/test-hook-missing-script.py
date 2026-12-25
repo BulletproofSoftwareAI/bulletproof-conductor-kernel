@@ -13,9 +13,12 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HELP = {"efficiency-guard.py", "session-start.sh"}  # may stay silent; every other script is a gate and must say so
+HELP = {"efficiency-guard.py", "session-start.sh", "token-budget.py"}  # may stay silent; every other script is a gate and must say so
 ARGS = {("PreToolUse", "Write|Edit|MultiEdit", "code-gate-runs.sh"): "--pre",  # what a line passes to its script
-        ("PreToolUse", "Agent|Task", "code-gate-runs.sh"): "--dispatch", ("PostToolUse", "AskUserQuestion", "code-gate-runs.sh"): "--answer"}
+        ("PreToolUse", "Agent|Task", "code-gate-runs.sh"): "--dispatch", ("PostToolUse", "AskUserQuestion", "code-gate-runs.sh"): "--answer",
+        ("PostToolUse", "AskUserQuestion", "token-budget.py"): "answer",
+        ("PreToolUse", "*", "token-budget.py"): "guard",
+        ("UserPromptSubmit", None, "token-budget.py"): "prompt"}
 failed = 0
 with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
     hooks = json.load(fh)["hooks"]
@@ -31,7 +34,7 @@ for event, groups in hooks.items():
         with tempfile.TemporaryDirectory(prefix="a b") as root:
             os.makedirs(os.path.join(root, os.path.dirname(path)))
             with open(os.path.join(root, path), "w", encoding="utf-8") as fh:
-                fh.write("import sys\nprint(sys.argv[1:], sys.stdin.read())\nsys.exit(2)\n" if path.endswith(".py") else 'echo "[$*] $(cat)"; exit 2\n')
+                fh.write("import sys\nprint('[' + ' '.join(sys.argv[1:]) + ']', sys.stdin.read())\nsys.exit(2)\n" if path.endswith(".py") else 'echo "[$*] $(cat)"; exit 2\n')
             runs = subprocess.run(["sh", "-c", command], input="in", text=True, capture_output=True, env={**os.environ, "CLAUDE_PLUGIN_ROOT": root})
         ok = ok and os.path.isfile(os.path.join(ROOT, path)) and runs.returncode == 2 and runs.stdout.strip() == f"[{ARGS.get((event, matcher, name), '')}] in"
         failed += not ok

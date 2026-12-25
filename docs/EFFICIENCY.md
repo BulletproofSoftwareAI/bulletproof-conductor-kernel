@@ -1,6 +1,6 @@
 # Fewer tokens, same checks
 
-Every model turn re-sends the whole conversation, so a run costs mostly turns × context size. In one recorded benchmark run 95% of the tokens were re-read context, more than half of the orchestrator's 225 turns only slept and looked, and contexts grew to 365,000 tokens. Two features of Claude Code remove most of that. No check is removed or shortened.
+Every model turn re-sends the whole conversation, so a run costs mostly turns × context size. In one recorded benchmark run 95% of the tokens were re-read context, more than half of the orchestrator's 225 turns only slept and looked, and contexts grew to 365,000 tokens. Two features of Claude Code remove most of that. No check is removed or shortened. The estimate before a run, the count and the cap are in [`TOKEN-BUDGET.md`](TOKEN-BUDGET.md).
 
 ## 1. Foreground agents: nothing to poll
 

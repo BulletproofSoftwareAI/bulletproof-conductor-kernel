@@ -148,6 +148,14 @@
       "behaviour": "A scope note in a spec; no run waits on it."
     },
     {
+      "id": "token-cap-question",
+      "file": "lib/dispatcher-core.md",
+      "anchor": "`ASK-TOKEN-CAP: yes`",
+      "asks": "Whether to go on with the default token cap, a lower cap or a smaller tier.",
+      "unattended": "default",
+      "behaviour": "Ask nobody (the script prints ASK-TOKEN-CAP: no): the default cap holds, and the run's first output says so."
+    },
+    {
       "id": "spec-alignment-ambiguous",
       "file": "lib/dispatcher-core.md",
       "anchor": "AMBIGUOUS",

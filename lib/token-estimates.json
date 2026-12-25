@@ -1,0 +1,13 @@
+{
+  "comment": "Read by scripts/token-budget.py. Ranges are in millions of tokens, measured on runs of the maintainers with older versions, before foreground agents and the 150k context cap (docs/EFFICIENCY.md); a recorded session can hold other work too. null means no usable record. default_cap is a JUDGMENT, not a measurement. To replace it: run the benchmark on the current version, put the measured lowest and highest totals and the number of runs in low, high and runs, the per-phase figures of scripts/token-budget.py report in phases, and set default_cap just above the highest normal run.",
+  "context_share": "95 to 97%",
+  "example_split": {"runs": 1, "re-read context (cache reads)": 160.3, "new context (cache writes)": 6.8, "new text written (output)": 1.4, "uncached input": 0.002},
+  "tiers": {
+    "TRIVIAL": {"low": 1.8, "high": 2.3, "runs": 2, "default_cap": 10, "phases": null, "simulated": null},
+    "MINOR": {"low": null, "high": null, "runs": 0, "default_cap": 40, "phases": null, "simulated": null},
+    "STANDARD": {"low": 107, "high": 278, "runs": 7, "default_cap": 120,
+      "phases": {"runs": 3, "0": [2, 5], "1": [5, 17], "2": [24, 40], "3": [66, 138], "4 and later": [26, 26]},
+      "simulated": "one of these runs (168M) was simulated with the current token savings: 70 to 114M"},
+    "MAJOR": {"low": 90, "high": 440, "runs": 4, "default_cap": 200, "phases": null, "simulated": null}
+  }
+}

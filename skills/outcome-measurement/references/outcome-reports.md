@@ -35,8 +35,8 @@
 - **Duration**: {start_date} to {end_date} ({days} days)
 - **Tier**: {tier}
 - **Total Tasks**: {total} (✓ {success} | ✗ {failed} | ⊘ {abandoned})
-- **Total Cost**: ${cost}
-- **Cost Per Outcome**: ${cpo}
+- **Total Tokens**: {tokens} (`scripts/token-budget.py report`, or "unknown")
+- **Tokens Per Outcome**: {tokens_per_outcome}
 
 ## Outcome Metrics
 | Metric | Value | Threshold | Status |

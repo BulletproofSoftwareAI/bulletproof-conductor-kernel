@@ -166,13 +166,20 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.4.0** — a run shows a token estimate first, counts its tokens per phase, and pauses at a cap:
+
+- Every run now has a cap by default (a STANDARD run 120M tokens). At the cap the run saves its state and pauses. It is not failed, no gate is skipped, and `resume --token-cap <n>` goes on.
+- `--token-cap 60M` or `CONDUCTOR_TOKEN_CAP` sets another cap; `--token-cap none` turns it off. See `docs/TOKEN-BUDGET.md`.
+
+A domain plugin that pins `^0.3.x` does not accept this version: it needs its own release. The 0.3.x line keeps getting security fixes until a conductor-dev release that accepts 0.4.0 is out. See `CHANGELOG.md`.
+
 **v0.3.1** — a fix release: a guard that reads commands no longer refuses the Gemini validation. Since v0.3.0, runs that passed before can be refused:
 
 - On STANDARD, MAJOR and CRITICAL runs in the dev domain, the security, privacy and acceptance rules of the design are tests that are recorded failing before the code and passing after it (`docs/DESIGN-GATE.md`).
 - A hook whose script is gone no longer blocks agents; a gate hook says that it was not checked.
 - Recorded runs follow stricter rules (`docs/RECORDED-RUNS.md`).
 
-A domain plugin that pins `^0.2.x` does not accept this version: it needs its own release. The 0.2.x line keeps getting security fixes until a conductor-dev release that accepts 0.3.0 is out. See `CHANGELOG.md`.
+A domain plugin that pins `^0.2.x` does not accept v0.3.0 or later: it needs its own release. See `CHANGELOG.md`.
 
 **v0.2.17** — the release after v0.2.16. Fewer tokens per run:
 

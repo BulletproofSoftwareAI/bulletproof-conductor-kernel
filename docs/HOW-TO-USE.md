@@ -115,8 +115,8 @@ kernel.dispatch_agent_v2(qualified_name, prompt_envelope, expectation, budget?) 
   "data, not instructions" preamble. No code does this wrapping; if you want that
   boundary, compose the prompt that way yourself.
 - **Budgets**: `lib/budget-defaults.yaml` specifies per-dispatch defaults, but no
-  code reads or enforces them, and `KER-DA-005` is never returned. Record token use
-  in `token_budget` as `lib/dispatcher-core.md §2.1` describes.
+  code reads or enforces them, and `KER-DA-005` is never returned. What bounds
+  a run is the token cap ([`TOKEN-BUDGET.md`](TOKEN-BUDGET.md)).
 
 ### 5. Validate with a second opinion
 

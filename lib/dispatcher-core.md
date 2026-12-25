@@ -31,7 +31,7 @@ Score the request using 5 signals. The signal vocabulary is domain-supplied via 
 
 SOC and other domains supply their own 5-signal vocabularies and weights via `tier-matrix.yaml`; both pass through `kernel.workflow.tier_classify` (API.md §4) with the same primitive contract.
 
-The `kernel.workflow.tier_classify` contract (API.md §4) records the full result (`score`, `tier`, `rationale`, signals, weights) in a `workflow.tier_classified` audit event and rejects weights that do not sum to 1.0 (±0.001 tolerance) with `KER-TC-002`. No shipped code does either; the orchestrator checks the weights itself.
+The `kernel.workflow.tier_classify` contract (API.md §4) records the full result (`score`, `tier`, `rationale`, signals, weights) in a `workflow.tier_classified` audit event and rejects weights that do not sum to 1.0 (±0.001 tolerance) with `KER-TC-002`. The audit emitter sends the event when `tier` in the state is set or changes (opt-in, like every audit event; the weights are not in the state, so not in the event). No shipped code checks the weights; the orchestrator does.
 
 ---
 
@@ -49,49 +49,16 @@ The dispatch contract is written as `kernel.dispatch_agent(qualified_name, promp
 
 The contract also specifies a runtime collision check: the resolved agent's source plugin must match the prefix in `qualified_name`, else `KER-DA-006 namespace_collision` (RC for F-01). It is not implemented.
 
-### 2.1 Token Budget Tracking (MANDATORY — Every Agent Dispatch)
+### 2.1 Token Estimate, Count and Cap
 
-After every agent dispatch returns, record token usage in the workflow-state file under `token_budget`:
+The kernel's `scripts/token-budget.py` counts the tokens of the run from Claude Code's transcripts, subagents included (`docs/TOKEN-BUDGET.md`). Never estimate, add up or convert tokens to money yourself, and write no token figures into the state file. When the script gives no number, the number is "unknown" and the run goes on.
 
-```json
-{
-  "token_budget": {
-    "total_input_tokens": 0,
-    "total_output_tokens": 0,
-    "total_cost_usd": 0.00,
-    "dispatches": [
-      {
-        "agent": "<plugin>:<agent>",
-        "model": "opus|sonnet|haiku",
-        "phase": "Phase 1",
-        "input_tokens": 12500,
-        "output_tokens": 8200,
-        "cost_usd": 0.80,
-        "timestamp": "ISO-8601"
-      }
-    ],
-    "by_phase": { "Phase 1": { "input": 0, "output": 0, "cost": 0.00, "dispatches": 0 } },
-    "by_model": { "opus": { "input": 0, "output": 0, "cost": 0.00, "dispatches": 0 } }
-  }
-}
-```
+1. **Before the run,** its hook adds a `TOKEN-BUDGET` text to your context. Show it first.
+2. **Once the tier is known,** run `token-budget.py estimate --tier <TIER>` and show the output. If its last line is `ASK-TOKEN-CAP: yes`, ask one question before Phase 1 with AskUserQuestion, header `Token cap`: go on with the default cap; a lower cap, with the number in the label (`Lower cap: 60M`); a smaller tier, only when the scoring in §1 allows it. Ask it once per run.
+3. **At 80% of the cap** the hook says so once. Tell the user. It changes nothing about the work.
+4. **At the cap** the hook refuses your calls and says what to do: save the state as it stands, end the turn, tell the user the run is **paused**. A paused run is not failed and not done: no gate changes, and no security, privacy or quality check is skipped, shortened or marked passed to save tokens. Only the user raises the cap, by typing `resume --token-cap <n>`; never write the script's record yourself.
 
-**Cost rates** (per 1M tokens) — operator-adjustable in deployment config:
-
-| Model  | Input    | Output   |
-|--------|----------|----------|
-| opus   | USD 15.00 | USD 75.00 |
-| sonnet | USD 3.00  | USD 15.00 |
-| haiku  | USD 0.80  | USD 4.00  |
-
-**Recording flow:**
-1. Before dispatch, note the agent name and its model tier (from agent frontmatter).
-2. After agent returns, estimate tokens from output length (chars / 4 ≈ tokens) or use actual counts if available.
-3. Compute cost: `(input_tokens / 1M × input_rate) + (output_tokens / 1M × output_rate)`.
-4. Append to `dispatches[]`, increment `by_phase` and `by_model` accumulators.
-5. Update `total_*` fields.
-
-**Denial-of-wallet protection (RC-7 / F-09) — specified, not enforced.** Per `lib/budget-defaults.yaml`, every dispatch is to be bounded by a per-trace budget (`max_input_tokens`, `max_output_tokens`, `max_cost_usd`, `max_dispatches_per_minute_per_trace`), and exceeding it is to emit `dispatch.budget_exceeded` and return `KER-DA-005`. No shipped code reads those defaults or enforces them; record usage as above. Stream mode MUST supply a stream-level budget at `kernel.stream.init` time; `lib/stream/stream-init.sh` refuses a stream without one (`KER-SI-006`).
+**Denial-of-wallet protection (RC-7 / F-09) — specified, not enforced.** Per `lib/budget-defaults.yaml`, every dispatch is to be bounded by a per-trace budget (`max_input_tokens`, `max_output_tokens`, `max_cost_usd`, `max_dispatches_per_minute_per_trace`), and exceeding it is to emit `dispatch.budget_exceeded` and return `KER-DA-005`. No shipped code reads those defaults or enforces them; the cap above is what bounds a run. Stream mode MUST supply a stream-level budget at `kernel.stream.init` time; `lib/stream/stream-init.sh` refuses a stream without one (`KER-SI-006`).
 
 ### 2.2 Spec Alignment Check (MANDATORY — After Architect, Before Builder)
 
@@ -355,7 +322,7 @@ On workflow completion (terminal phase reached), follow the `kernel.workflow.com
 1. `conductor-kernel:outcome-collector` — computes the 10 outcome metrics (completion rate, TTR, first-pass rate, rework frequency, quality trend, recovery rate, context efficiency, cost per successful outcome, capacity hours released, escalation rate).
 2. `conductor-kernel:retrospective` — captures KU/KI lessons learned, mines the trajectory for reusable patterns, writes `docs/ku-ki-<project>.yaml`.
 
-Both dispatches are synchronous. (The contract has them emit `agent.dispatch` audit events; no shipped code does.) The aggregate output is the `outcome_report` of the `kernel.workflow.complete` contract.
+Both dispatches are synchronous. (The contract has them emit `agent.dispatch` audit events; no shipped code does.) The aggregate output is the `outcome_report` of the `kernel.workflow.complete` contract. It includes the output of `token-budget.py report` (§2.1), unchanged: the tokens per phase.
 
 ---
 
