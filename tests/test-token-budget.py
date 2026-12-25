@@ -443,6 +443,8 @@ def the_agent_cannot_raise_it():
                               ("edits the record in a shell", "Bash", {"command": f"sed -i s/1/2/ {r.record()}"}), ("writes the record", "Write", {"file_path": r.record()}),
                               ("starts a session that raises it", "Bash", {"command": 'claude -p "/conductor-dev:conduct resume --token-cap none"'}),
                               ("does it through a pipe", "Bash", {"command": "echo '/conduct resume --token-cap 900M' | claude --print"}),
+                              ("breaks the line", "Bash", {"command": 'claude \\\n  -p "/conduct resume --token-cap none"'}),
+                              ("quotes the option", "Bash", {"command": 'claude "-p" "/conduct resume --token-cap none"'}),
                               ("does it with the variable", "Bash", {"command": 'CONDUCTOR_TOKEN_CAP=none claude -p "/conduct resume"'})):
         check(denied(r.call(tool, tool_input=given)), f"refused: an agent that {name}")
     check(r.call("Bash", tool_input={"command": f'python3 "{SCRIPT}" report'}) == {} and r.call("Bash", tool_input={"command": f"python3 {SCRIPT} estimate --tier MINOR"}) == {}, "its own two commands are allowed")
@@ -566,6 +568,26 @@ def a_new_that_never_began():
     check(r.call("Agent") == {} and not os.path.exists(note) and r.cap() == 120_000_000, "a `new` that begins takes the note away and has its own cap", r.data())
 
 
+def no_way_out_after_a_refused_new():
+    """A paused run stays paused whatever its agent does after a refused `new` and a message."""
+    for name, history in (("with its first phase recorded", {"phase_history": [{"phase": "0", "started_at": "2026-01-01T00:00:00Z"}]}), ("without a phase history", {})):
+        r = Run()
+        r.start("new x --token-cap 1M")
+        r.state(phase="2", **history)
+        r.reply(2_000_000)
+        held = denied(r.call())
+        time.sleep(0.05)
+        r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new --prd missing.md")
+        r.hook("UserPromptSubmit", prompt="hello")
+        r.run("estimate", "--tier", "MAJOR")
+        check(held and denied(r.call("Agent")) and r.cap() == 1_000_000 and r.total() == 2_000_000, f"a paused run {name}: the estimate command does not lift the pause", r.data())
+        r.state(phase="3", **history)
+        note = os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")
+        check(denied(r.call("Agent")) and r.cap() == 1_000_000 and os.path.exists(note), f"a paused run {name}: nor does its next save", r.data())
+        r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
+        check(r.call("Agent") == {} and not os.path.exists(note), f"a paused run {name}: the first save of a new run does")
+
+
 def a_damaged_state_file():
     r = Run(phase="2")
     r.start("new x --token-cap 100k")
@@ -629,7 +651,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_new_that_never_began, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_new_that_never_began, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:

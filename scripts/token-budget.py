@@ -42,7 +42,7 @@ COMMAND = re.compile(r"\s*/((?:[\w-]+:)?conduct)\b(.*)", re.S)
 KEEP_DAYS = 30  # a record nobody used for this long is removed when a new run starts
 OVER = "The count can end above the cap: 0.5M on one measured run, more with agents still at work."
 OWN = re.compile(r"token-use\.json|token-budget\.py[\"']?\s+(?:prompt|guard|answer)\b")
-NESTED = re.compile(r"(?s)(?=.*\bclaude\b[^\n]*\s(?:-p|--print)\b)(?=.*/(?:[\w-]+:)?conduct\b)(?=.*(?:--token-cap|CONDUCTOR_TOKEN_CAP))")
+NESTED = re.compile(r"(?s)(?=.*\bclaude\b.*[\s\"'](?:-p|--print)\b)(?=.*/(?:[\w-]+:)?conduct\b)(?=.*(?:--token-cap|CONDUCTOR_TOKEN_CAP))")
 PLAN = "What share of your plan this is cannot be shown: Claude Code does not tell a plugin."
 
 
@@ -143,7 +143,7 @@ def run_id(state):
 def own_state(event, rec):
     """The state file, if this run wrote it. After a `new` the run before it can still save its own."""
     state = read_state(event, rec.get("since", 0))
-    return {} if "before" in rec and rec.get("old") and run_id(state) == rec["old"] else state
+    return {} if "before" in rec and rec.get("old") is not None and (run_id(state) or "") == rec["old"] else state
 
 
 def current(rec, session, state):
@@ -397,9 +397,10 @@ def cmd_prompt(event):
         waiting = "before" in rec and not own_state(event, rec)
         if route == "new" or not rec:  # the note of a paused run stays until this one begins: the release gate reads it
             before = rec["before"] if waiting else {k: v for k, v in rec.items() if k not in ("before", "old", "idle")}
+            there = read_state(event) if route == "new" else {}
+            old = run_id(there) or ("" if there and before and not before.get("done") else None)  # "": an unfinished run that cannot be told by its id
             rec.clear()
-            rec.update(fresh("this run started before the count did" if route == "resume" else None), before=before,
-                       old=run_id(read_state(event)) if route == "new" else None)
+            rec.update(fresh("this run started before the count did" if route == "resume" else None), before=before, old=old)
         elif waiting and (rec["before"] or rec.get("idle")):  # the new run never began (a refused PRD): back to the one before
             before = rec["before"] or fresh("this run started before the count did")
             rec.clear()
@@ -560,7 +561,8 @@ def cmd_estimate(tier):
     where, rec = home(event), fresh()
     if counted(where):
         with record(where) as rec:
-            wake(rec)  # only the conductor asks for this: the run is on
+            if not rec.get("before") or rec["before"].get("done"):
+                wake(rec)  # only the conductor asks for this: the run is on. An unfinished one before it holds until the new one saves its state
             if rec.get("estimated") or rec["paused"]:
                 set_tier(rec, {}, tier)
             else:  # the first estimate says what the run was classified as
