@@ -8,6 +8,7 @@
   answer     PostToolUse hook on AskUserQuestion. The answer to "Token cap" can only lower the cap.
   estimate   --tier TIER   Prints the estimate, the cap, and whether to ask the user about it.
   report     [--json]      Prints the tokens per phase.
+  reviewer   PROJECT       Adds the use of a validation by a separate Claude; claude-validate.py calls it, JSON on stdin.
 
 Tokens are read from Claude Code's own transcripts: the session's file and its subagents' files, each
 reply once. A cap saves tokens; it is not a security control. If counting fails the number is unknown and
@@ -39,6 +40,7 @@ WRAP_UP = 6  # saves each agent still gets at the cap, and refused replies befor
 OTHERS = {"status", "reset", "validate", "workflow", "rc", "agent-status", "agent-suspend", "agent-unsuspend", "refresh-skill-index", "skill",
           "promote-skill", "promote-skill-patch"}  # subcommands of /conduct that start no run
 COMMAND = re.compile(r"\s*/((?:[\w-]+:)?conduct)\b(.*)", re.S)
+REVIEWER_GAP = "a validation by a separate Claude was stopped or gave no usage, so its tokens are not counted"
 KEEP_DAYS = 30  # a record nobody used for this long is removed when a new run starts
 OVER = "The count can end above the cap: 0.5M on one measured run, more with agents still at work."
 OWN = re.compile(r"token-use\.json|token-budget\.py[\"']?\s+(?:prompt|guard|answer)\b")
@@ -610,7 +612,7 @@ def cmd_report(as_json):
     print(f"| Phase | Total | {' | '.join(LABELS)} |\n|{'---|' * 6}")
     for phase, fields in [*rec["phases"].items(), ("all", [sum(column) for column in zip(*rec["phases"].values())])]:
         print(f"| {phase} | {show(sum(fields))} | {' | '.join(show(f) for f in fields)} |")
-    print(f"\nCounted from Claude Code's transcripts since {rec['started']}, {len(rec['sessions'])} session(s), subagents included. "
+    print(f"\nCounted from Claude Code's transcripts since {rec['started']}, {len(rec['sessions'])} session(s), subagents and a separate Claude reviewer included. "
           "Not counted: other tools' models (codex, agy), and the text of context summaries. " + PLAN)
     print(cap_line(limit, source))
     for gap in rec["gaps"]:
@@ -619,7 +621,31 @@ def cmd_report(as_json):
         print(f"PAUSED at the token cap, not finished. To go on, {resume_command(total)}.")
 
 
+def cmd_reviewer(project):
+    """Add the tokens of a validation by a separate Claude (claude-validate.py), which leaves no transcript. It can only add."""
+    with contextlib.suppress(Exception):  # counting never stops a validation
+        told = json.load(sys.stdin)
+        event = {"cwd": project}
+        where = home(event)
+        if not counted(where):
+            return
+        with record(where) as whole:
+            if not whole:
+                return
+            rec = current(whole, None, own_state(event, whole))
+            use, key = told.get("tokens"), told.get("id")
+            if not (isinstance(key, str) and key and isinstance(use, list) and len(use) == len(FIELDS)
+                    and all(type(n) is int and n >= 0 for n in use) and sum(use)):
+                if REVIEWER_GAP not in rec["gaps"]:
+                    rec["gaps"].append(REVIEWER_GAP)
+            elif key not in rec["seen"]:
+                rec["seen"][key] = 1
+                rec["phases"][rec["phase"]] = [a + b for a, b in zip(rec["phases"].get(rec["phase"], [0] * 4), use)]
+
+
 def main(argv):
+    if argv[:1] == ["reviewer"] and len(argv) == 2:
+        return cmd_reviewer(argv[1])
     if argv[:1] == ["estimate"] and argv[1:2] == ["--tier"] and len(argv) == 3:
         return cmd_estimate(argv[2])
     if argv in (["report"], ["report", "--json"]):

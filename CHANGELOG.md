@@ -4,8 +4,16 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+### Added
+
+- **The independent validation works without Google's `agy`.** Where `agy` is not installed, `gemini-validator` lets a separate Claude process check the work, with the existing Claude subscription sign-in and never an API key. It has no tools, gets the criteria and the evidence but not the builder's own report, and nothing goes to Google. No answer, a time-out, an unusable answer or a missing sign-in is `VERDICT: ERROR`, with the same consequences per tier as before. `scripts/claude-validate.py`.
+- **Every validation names its reviewer**: `validator`, `validator_model` and `independence`. For Claude the report says "same model family as the builder".
+- **`CONDUCTOR_VALIDATOR`** (`agy` or `claude`) chooses the reviewer. An installed `agy` that fails is still an ERROR and never replaced by itself; the message names this setting.
+- The Claude reviewer's tokens count toward the run's token cap.
+
 ### Changed
 
+- `gemini-validator` puts the builder's own report into a file of its own; `agy` now gets it at the end of its prompt.
 - **A reference to a law that the design copies to a requirement is marked as proposed.** `record-run.py design --red` now also lists it in the requirement's `legal_refs_proposed`, so a report can say that an agent chose it. A person confirms it by taking it out of that list. References that were already in a tracker are not marked.
 
 ## 0.5.0 — 2026-12-25

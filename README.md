@@ -19,7 +19,7 @@ The kernel does **not** expose any slash command of its own. Domain plugins cons
 Most multi-agent Claude Code setups end up reinventing the same five things:
 
 1. **Dispatch contract** — how one agent calls another and how retries work. Per-dispatch budget defaults are *specified* (`lib/budget-defaults.yaml`, `API.md §6`) but no shipped script reads or enforces them yet.
-2. **Validation loop** — how a second model checks a first model's output before accepting it (`gemini-validator`, which needs the `agy` Antigravity CLI; dispatch is instructed by the domain command, not hook-enforced).
+2. **Validation loop** — how a second model checks a first model's output before accepting it (`gemini-validator`: Gemini through the `agy` Antigravity CLI or, where that is not installed, a separate Claude process, which is of the same model family as the builder; dispatch is instructed by the domain command, not hook-enforced).
 3. **Audit trail** — how every action is recorded so security and compliance teams can reconstruct what happened.
 4. **State machine** — how a workflow's progress is persisted across the inevitable conversation restart.
 5. **Gate enforcement** — how a workflow is stopped from advancing past a phase whose gates have not passed (the kernel's PostToolUse hook blocks at the STANDARD/MAJOR/CRITICAL tiers). Human approval before destructive actions is a domain-plugin / governance-plugin concern; the kernel ships no hook for it. See **Known issues** in [`CHANGELOG.md`](CHANGELOG.md).

@@ -6,8 +6,8 @@
 
 # --- Locating the installed kernel ------------------------------------------
 # Agents use the helpers of the kernel they were loaded from. Set
-# CONDUCTOR_KERNEL_ROOT to make scripts/gemini-validate.sh take agy-print.sh
-# and review-budget.py from another kernel.
+# CONDUCTOR_KERNEL_ROOT to make scripts/gemini-validate.sh take agy-print.sh,
+# claude-validate.py and review-budget.py from another kernel.
 # export CONDUCTOR_KERNEL_ROOT="$HOME/path/to/conductor-kernel"
 # export CLAUDE_CONFIG_DIR="$HOME/.claude"
 
@@ -42,8 +42,11 @@
 # export CONDUCTOR_REVIEW_MAX_ROUNDS=2
 # One phase only ("." becomes "_"):
 # export CONDUCTOR_REVIEW_MAX_ROUNDS_P3=3
-# Wall-clock budget of one external (agy/Gemini) validation, seconds (default 300):
+# Wall-clock budget of one external validation, seconds (default 300):
 # export CONDUCTOR_VALIDATION_BUDGET_SECONDS=300
+# Who validates: agy (Gemini) or claude (a separate Claude, same model family as
+# the builder). Default: agy if it is installed, else claude:
+# export CONDUCTOR_VALIDATOR=claude
 
 # --- Maintainer instruments only (cross-repo consistency checks) ---------------
 # Override a root declared in scripts/copies-manifest.json:
