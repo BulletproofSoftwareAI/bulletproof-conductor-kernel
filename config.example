@@ -5,9 +5,9 @@
 # started from). Full reference: docs/ADMINISTRATOR.md "Environment variables".
 
 # --- Locating the installed kernel ------------------------------------------
-# Agents that call scripts/agy-print.sh find the kernel through these, in order:
-# CONDUCTOR_KERNEL_ROOT, CLAUDE_PLUGIN_ROOT, then the newest conductor-kernel
-# under ${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/{cache,local}.
+# Agents use the helpers of the kernel they were loaded from. Set
+# CONDUCTOR_KERNEL_ROOT to make scripts/gemini-validate.sh take agy-print.sh
+# and review-budget.py from another kernel.
 # export CONDUCTOR_KERNEL_ROOT="$HOME/path/to/conductor-kernel"
 # export CLAUDE_CONFIG_DIR="$HOME/.claude"
 

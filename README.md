@@ -166,7 +166,7 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
-**v0.3.0** — the release after v0.2.17. Runs that passed before can be refused now:
+**v0.3.1** — a fix release: a guard that reads commands no longer refuses the Gemini validation. Since v0.3.0, runs that passed before can be refused:
 
 - On STANDARD, MAJOR and CRITICAL runs in the dev domain, the security, privacy and acceptance rules of the design are tests that are recorded failing before the code and passing after it (`docs/DESIGN-GATE.md`).
 - A hook whose script is gone no longer blocks agents; a gate hook says that it was not checked.

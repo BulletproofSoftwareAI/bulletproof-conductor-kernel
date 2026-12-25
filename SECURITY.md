@@ -71,7 +71,7 @@ Do **not** open a public GitHub issue or pull request for a vulnerability. Use t
 
 | Version    | Support status                | Until           |
 |------------|-------------------------------|-----------------|
-| 0.3.x      | Active (current: 0.3.0)       | 0.4.0 release   |
+| 0.3.x      | Active (current: 0.3.1)       | 0.4.0 release   |
 | 0.2.x      | Security fixes only           | conductor-dev accepts 0.3.0 |
 | < 0.2.0    | Not supported                 | n/a             |
 

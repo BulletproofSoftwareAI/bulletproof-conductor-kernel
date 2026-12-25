@@ -2,6 +2,22 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## 0.3.1 — 2026-12-25
+
+### Fixed
+
+- **The Gemini validation could be refused before it ran.** The `gemini-validator`, `research` and `pentest-coordinator` agents worked out the path of `scripts/agy-print.sh` in the shell command itself. A guard that reads commands before they run, such as the install gate of the governance plugin, refuses a program whose path the shell computes, so the review never started. The agents now call the helper by the path Claude Code fills in.
+
+### Added
+
+- `scripts/gemini-validate.sh`: one validation under the wall-clock budget, called by `gemini-validator` in both modes. It ends with a line `AGY_EXIT=<status>`; a missing argument, a name that is no agent name and a missing helper are a `VERDICT: ERROR`, never a pass.
+- `tests/test-gemini-validate.sh`, run by CI.
+
+### Changed
+
+- `CONDUCTOR_KERNEL_ROOT` is read by `scripts/gemini-validate.sh`. The `research` and `pentest-coordinator` agents no longer read it and no longer search the plugin folders: they use the kernel they were loaded from. The `critic` agent's audit check needed the variable to be set; it uses its own kernel too.
+- The validator's command ends with the validation's own exit status (2, 3 or 124, for example). It always ended with 0 before.
+
 ## 0.3.0 — 2026-12-24
 
 A minor version: runs that passed before can be refused.
