@@ -71,7 +71,7 @@ pass.
 
 ```bash
 /plugin list | grep conductor-kernel
-# Expected: conductor-kernel  0.3.0  enabled
+# Expected: conductor-kernel  0.3.1  enabled
 ```
 
 ### 2. Every agent declares a tool list (RC-12)
@@ -162,7 +162,7 @@ their respective locations and are removed separately if desired.
 | A domain command errors with "conductor-kernel not installed" | Kernel not registered in this session | Run `/plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace` then `/plugin install conductor-kernel@bulletproof`, then re-run `/plugin list`. |
 | `verify-audit-emission.sh` exits 77 | No governance audit DB at the resolved path (governance-plugin not installed, or installed somewhere the resolver does not look) | If governance-plugin is not installed, this is expected and supported: stream-mode audit uses the local JSONL fallback. If it is installed, point `GOVERNANCE_AUDIT_DB` or `AUDIT_DB_OVERRIDE` at its `audit.db` (resolution order: [`ADMINISTRATOR.md`](ADMINISTRATOR.md)). |
 | `verify-audit-emission.sh` exits 1 | Audit DB present but wrong file mode or unreadable | `chmod 600` the resolved DB path, or check `$AUDIT_DB_OVERRIDE` / `$GOVERNANCE_AUDIT_DB` / `$GOVERNANCE_DATA_DIR`. |
-| `gemini-validator` returns `VERDICT: ERROR` | `agy` (Antigravity CLI) not on `PATH`, the kernel's `scripts/agy-print.sh` not found, or the Gemini call failed | Install `agy`, or set `CONDUCTOR_KERNEL_ROOT` to the installed kernel; or use `conductor-kernel:critic` for validation instead. |
+| `gemini-validator` returns `VERDICT: ERROR` | `agy` (Antigravity CLI) not on `PATH`, `CONDUCTOR_KERNEL_ROOT` naming a folder without `scripts/agy-print.sh`, a hook that refused the command, or the Gemini call failed | Install `agy`, or correct or unset `CONDUCTOR_KERNEL_ROOT`; or use `conductor-kernel:critic` for validation instead. |
 | A stream event fails with `KER-SE-004` and a "not implemented" reason | The subscription uses `oauth_jwt` or `mtls` authentication, or a `vault://` `secret_ref`; none is implemented | Use `hmac` or `shared_secret` with an `env://` or `file://` `secret_ref`. See [`../API.md §5`](../API.md). |
 
 ---
