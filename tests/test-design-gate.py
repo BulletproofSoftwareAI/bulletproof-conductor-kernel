@@ -447,6 +447,15 @@ def test_must_fix():
         accept(p)
         check("must-fix: one found after the code does not refuse the builder", dispatch(p)[0] is None, dispatch(p))
         check("must-fix: nor a later write in Phase 3", write_hook(p, must_fix_state(3.5))[0] is None)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, must_fix_state(2, tier="MINOR"))
+        design(p, "--red")
+        check("must-fix: a stopped run has none, as before",
+              write_hook(p, must_fix_state(3, stopped={"reason": "cap"}, tier="STANDARD"))[0] is None)
+        for phase in (2, 3):
+            landed(p, must_fix_state(phase, tier="MINOR"))
+        check("must-fix: a run raised to STANDARD in Phase 3 does not enter it again",
+              write_hook(p, must_fix_state(3))[0] is None, write_hook(p, must_fix_state(3)))
 
 
 def older_record(p, phase=3):

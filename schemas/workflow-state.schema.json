@@ -380,6 +380,16 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "repair_round": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "The round at whose end an unattended run got this gate's one repair round (before Phase 3, for stop-level findings that are not CRITICAL). The gate's cap is this number plus one; a cap hit with action repair_round has the same number in used."
+              },
+              "closing_rounds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Closing reviews of this gate (review-budget.py round --closing); must equal the history entries that have closing, whose commit is the one that was checked out (null outside a git repository)."
+              },
               "extra_rounds": {
                 "type": "integer",
                 "minimum": 0,
@@ -487,7 +497,7 @@
                   "reopened",
                   "resolved"
                 ],
-                "description": "open: carried forward into the final report. blocks_run: it stopped the run. reopened: the operator authorized another review round of its gate (review-budget.py answer); that round lists it under \"resolved\" (status resolved) or it is open again."
+                "description": "open: carried forward into the final report. blocks_run: it stopped the run, or, in a run that was not stopped, it is a must-fix: it blocks the release until a closing review of its gate resolves it. reopened: the operator authorized another review round of its gate (review-budget.py answer); that round lists it under \"resolved\" (status resolved) or it is open again."
               }
             }
           }
@@ -516,7 +526,9 @@
                   "carry_forward",
                   "stop",
                   "authorize_extra_round",
-                  "accept_open_items"
+                  "accept_open_items",
+                  "repair_round",
+                  "must_fix"
                 ]
               },
               "limit": {

@@ -58,7 +58,7 @@ The hooks write into `.conductor/runs/` only in a project that has `.conductor/c
 
 | Moment | Refused when |
 |---|---|
-| A state write that enters Phase 3 | a rule has no recorded run before the code, or it or its test changed since |
+| A state write that enters Phase 3 | a rule has no recorded run before the code, or it or its test changed since, or a must-fix is not named in a rule whose test failed |
 | Any state write | `current_phase` has no number, or what it would leave cannot be worked out or parsed (on a run of any tier, since that text could raise it) |
 | A dispatch of an agent listed in `gates.yaml` (`design_gate.implementers`) without `MODE: plan-only` | the same (a test may have changed), Phase 3 is not in the state yet, or the prompt names no plan that is accepted as it is now. A workflow the state calls finished is judged too, until every rule is recorded passing. Every state file from the session's folder up to the top of its repository, and in `CLAUDE_PROJECT_DIR`, is judged; one refusal is enough. A finished workflow's state is passed over beside a run that goes on; an abandoned one refuses until its file is moved away, and two running workflows each need the plan accepted |
 | `post_implementation` or `pre_release` set to pass | a rule does not pass on the code as it is, a rule with a failing run left the file, or a review finding was closed without its test |
@@ -66,6 +66,8 @@ The hooks write into `.conductor/runs/` only in a project that has `.conductor/c
 In all of them, a check that crashes or runs out of its 25 seconds refuses and names the cause.
 
 **Review findings.** A finding that `review-budget.py` recorded as resolved, or closed as fixed, is named in the `findings` of a rule whose test failed before the fix, as `<phase>:<gate>:<finding id>`. MEDIUM and lower may go to `dropped` with a reason instead, unless the finding stops a run. A HIGH finding that turned out to be wrong also needs the operator: ask with AskUserQuestion, with an option labelled exactly `Drop <phase>:<gate>:<finding id>`. A hook keeps that answer (no other) in `design-answers.json`; a later answer to the same question that is not `Drop` takes it back. Only the option as it is counts: text the operator types is no drop. In a multi-select question each chosen `Drop` counts, unless the answer holds anything that is not an offered option. The answer is kept for the run that names the finding: unfinished runs first, then the nearest from the session's folder up. The gate shows it as "dropped by the operator" with the words and the date, never as met. An unattended run cannot do this, and a CRITICAL finding is never dropped. A finding about the architecture belongs to a rule of Phase 2, whose test fails before the code like any other. An open finding, and one the operator accepted, is not judged here.
+
+**Must-fixes.** A must-fix is a finding with the status `blocks_run` in a run that was not stopped ([`UNATTENDED.md`](UNATTENDED.md)). Phase 3 starts only when each one is named in the `findings` of a rule whose test failed. A rule with `already_met` does not count. If no test can show the finding, an unattended run ends there. This is checked only on entry to Phase 3: a must-fix that a closing review finds later does not refuse the builder who fixes it. Once closed, it needs its test like every closed finding.
 
 **Plans.** `accept-plan` needs text under the headings Understanding, Files, Approach, Assumptions and Questions, and `none` under Questions.
 
@@ -79,7 +81,7 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 - **A session started outside the project's folder.** Without a state file on the way up a builder is not judged; a note says so.
 - **Who writes code.** A planning builder, another agent or the orchestrator itself can write code; only the listed agents' dispatches are judged.
 - **Builders started from a Workflow script.** Claude Code (tried with 2.1.355) shows the hook no Agent call for them, and its SubagentStart event cannot stop them, so they start without a check of the plan or the failing tests. The state write into Phase 3 and both later gates still judge the run.
-- **An open finding, also a CRITICAL or HIGH one.** This gate judges findings that were closed. conductor-dev's release gate refuses an unresolved CRITICAL finding from 1.6.0 on; an unresolved HIGH one is only named. So read `review-budget.py report` before a release.
+- **An open finding, also a CRITICAL or HIGH one.** This gate judges findings that were closed, and must-fixes on entry to Phase 3. conductor-dev's release gate refuses an unresolved CRITICAL finding from 1.6.0 on; an unresolved HIGH one is only named. So read `review-budget.py report` before a release.
 - **A finding's id named in a rule before the finding exists.** Ids can be guessed, so a rule whose test failed early can list ids in advance and then counts as the test of those findings. The reviewer compares the rule's text with the finding.
 - **The Gemini validator reads `conductor-state.json` only.** A run in `workflow-state.json` is validated without its review budget.
 - **Findings that were never recorded** as a review round, and whether the severity in the state is the reviewer's.

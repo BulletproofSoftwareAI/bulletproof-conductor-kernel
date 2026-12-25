@@ -16,6 +16,18 @@ The escalation points of the canonical dispatcher block (`lib/dispatcher-core.md
 
 Start a headless run with `claude --autocompact 150k -p "..."`. The flag is what keeps the orchestrator under about 150,000 tokens ([`EFFICIENCY.md`](EFFICIENCY.md)).
 
+## A security finding that stays open
+
+A HIGH security finding that was still open when a review gate reached its cap used to end every run. An unattended run now goes on, and the release waits:
+
+1. **Repair round.** Before Phase 3 the gate gets one more round, once. A CRITICAL finding, and any severity the operator lists in `stop_severities`, still stops the run.
+2. **Must-fix.** Still open after that round, the finding stays in the state with the status `blocks_run`, and the run goes on to build the app. The gate `spec_alignment` stops the run instead, because Phase 3 needs its verdict.
+3. **A failing test.** Phase 3 starts only when each must-fix is named in a design rule whose test failed ([`DESIGN-GATE.md`](DESIGN-GATE.md)). If no test can show it, the run ends there.
+4. **Closing review.** On the finished code, the gate's own reviewer checks each must-fix: `review-budget.py round --closing`. There are at most 2 such reviews per gate and 6 per run (`lib/budget-defaults.yaml`). Nothing else closes a must-fix: not an ordinary round, an extra round or an operator's answer.
+5. **Release.** The release is refused as long as a must-fix is open, also when the run breaks off right after the repair round was given.
+
+Attended runs, and the caps from Phase 3 on, are unchanged. A repair round or a must-fix that was once given stays when the run is resumed in the other mode. A closing review holds for the commit in its history entry: later commits run the rule's test again, not the review. Changes that were not committed are not named.
+
 ## The table
 
 | Ask point | Where | What it waits for | Unattended | What happens |
@@ -26,7 +38,7 @@ Start a headless run with `claude --autocompact 150k -p "..."`. The flag is what
 | `gemini-error-major` | `agents/gemini-validator.md` | A decision when Gemini validation errors at MAJOR/CRITICAL. | default | The step stays blocked and is recorded as ERROR (never a pass); the run continues with independent work and the final report names the unvalidated step. |
 | `recovery-escalated-event` | `agents/recovery-engine.md` | Nothing: the name of an audit event. | not_an_ask | An event name; it waits on nobody. |
 | `recovery-escalations-counter` | `agents/recovery-engine.md` | Nothing: a state counter. | not_an_ask | A counter; it waits on nobody. |
-| `review-cap-escalation` | `lib/budget-defaults.yaml` | A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop). | default | The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it. |
+| `review-cap-escalation` | `lib/budget-defaults.yaml` | A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop). | default | The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. Before Phase 3 a stop-level finding that is not CRITICAL gets one repair round per gate first; still open, it does not stop the run but blocks the release until a closing review confirms the fix. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it. |
 | `scope-freeze-classification` | `lib/dispatcher-core.md` | Whether a CRITICAL or HIGH finding found after the scope freeze is new scope. | default | Ask nobody: the finding is admitted and handled in this run; a finding below HIGH that is new scope becomes a follow-up. |
 | `spike-approval` | `lib/dispatcher-core.md` | Approval for a spike probe that is remote or risky. | default | The probe is not run: the spike evidence records it as not run with its reason, and the assumption stays unverified. |
 | `review-backlog-acceptance` | `lib/dispatcher-core.md` | The operator's acceptance of a review-backlog item instead of a fix. | default | No acceptance (review-budget.py backlog close refuses it): the item is fixed in the one batch; an item still open after it is an open item in the final report and the exit proceeds. |

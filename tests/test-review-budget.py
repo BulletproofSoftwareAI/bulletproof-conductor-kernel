@@ -1681,6 +1681,8 @@ for msg, change in (
         ("a cap hit without its must-fix", lambda b: b.update(open_items=[])),
         ("a must-fix set to open", lambda b: b["open_items"][0].update(status="open")),
         ("a cap hit without its repair round", lambda b: b["gates"]["2:post_architect"].pop("repair_round", None)),
+        ("a must-fix without a repair round", lambda b: (b["gates"]["2:post_architect"].pop("repair_round", None),
+                                                          drop_hits("repair_round")(b))),
         ("a repair round at another round", on_gate(repair_round=1)),
         ("a repair round that is no number", on_gate(repair_round="2")),
         ("a repair round given twice", lambda b: b["cap_hits"].append(dict(b["cap_hits"][0]))),
