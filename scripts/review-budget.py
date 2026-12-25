@@ -1183,10 +1183,16 @@ def _must_fixes(rb, a):
 
 def _hold_must_fixes(gate, must_fixes, round_no):
     """The one place that keeps the gate's findings in step with its must-fixes: each has an unresolved
-    entry there (check_budget_block refuses a state without it). It can be missing when a review past the
-    cap listed the finding as resolved, which closes no item, and a later review made the item a must-fix."""
-    held = {(_key_of(e), e["severity"]) for e in gate["findings"] if not e.get("resolved")}
+    entry at stop level there. It can be missing (a review past the cap listed the finding as resolved,
+    which closes no item) or below stop level (a design finding that became a must-fix because another
+    reviewer's round carried it). Called before a review is judged and before the state is written."""
+    held = {}
+    for e in gate.get("findings", []):
+        if not e.get("resolved"):
+            held.setdefault((_key_of(e), e["severity"]), []).append(e)
     for i in must_fixes:
+        for e in held.get((_key_of(i), i["severity"]), []):
+            e["stop_level"] = True
         if (_key_of(i), i["severity"]) not in held:
             gate["findings"].append({"id": i["id"], DIGEST_FIELD: _key_of(i), "severity": i["severity"],
                                      "category": str(i.get("category") or ""), "title": str(i.get("title") or ""),
@@ -1339,6 +1345,7 @@ def cmd_round(a):
             for f in findings:
                 if f["severity"] == "HIGH" and (f[DIGEST_FIELD], f["severity"]) not in carrying:
                     f["must_fix"] = True
+        _hold_must_fixes(gate, _must_fixes(rb, a), round_no)
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
         # Stop level sticks to a finding until a round resolves it: the same id and severity
         # reported again without its security classification is still stop-level.
@@ -1453,6 +1460,8 @@ def cmd_round(a):
                 again = same.pop(0) if same else None
                 if again is not None:  # a reopened item reported again: the same item, open again
                     again.update({k: v for k, v in f.items() if k not in ("id", DIGEST_FIELD, "reopened", "must_fix")})
+                    if again["status"] == "blocks_run":
+                        status = {}  # a new report never lowers a must-fix: only a review that resolves it does
                     again.update({**status, "round": round_no, "reviewer": a.reviewer})
                     if again in reopened:
                         reopened.remove(again)
