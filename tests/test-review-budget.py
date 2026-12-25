@@ -1605,6 +1605,19 @@ got = [word(review(state, f, r)) for f, r in (([], []), ([], []), ([S1], []), ([
 check(got == ["PASS", "PASS", "REVISE", "PASS", "CARRY_FORWARD"] and actions(state).count("repair_round") == 1,
       "passed gate: one repair round, never a second", got)
 
+# A validation that timed out at a repaired gate leaves an open item no review reported
+for resolved, want, msg in (["S1"], "PASS", "passes"), ([], "CARRY_FORWARD", "with an open must-fix does not"):
+    state = started()
+    review(state, [S1])
+    review(state, [S1])
+    review(state, [], resolved)
+    out = rb(["run", "--state", state, "--phase", "2", "--gate", "post_architect", "--label", "slow", "--budget", "1",
+              "--", sys.executable, "-c", "import time; time.sleep(30)"])
+    r = review(state)
+    check([i["status"] for i in budget(state)["open_items"]][1:] == ["open"] and word(r) == want
+          and ("ESCALATE" in r[1]) == (want != "PASS"),
+          f"repaired gate: an empty review after a timed-out validation {msg}", f"{out} {r}")
+
 # An ordinary round, or an extra round, on a gate with a must-fix
 state = must_fix(phase=2)
 before = raw(state)
@@ -1734,6 +1747,12 @@ else:
             moved(state, 3)
             review(state, [], ["S1"], closing=True)
         refused(old_round(state, [], ["S1"]), state, raw(state), f"step back: a 0.4.0 round {msg}", "status is not one of")
+    state = started()
+    for findings in ([S1], [S1], [S1, C1]):
+        review(state, findings)
+    r = old_round(state, [], ["S1", "C1"])
+    check(word(r) == "STOP" and budget(state).get("stopped") and set(items(state).values()) == {"blocks_run"},
+          "step back: 0.4.0 keeps a run stopped that stopped after its repair round", f"{r} {items(state)}")
 
 # A state that was edited
 

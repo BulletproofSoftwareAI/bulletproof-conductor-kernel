@@ -1175,7 +1175,8 @@ def _must_fixes(rb, a):
 def _repair_due(state, rb, a):
     """One repair round per gate name and run, in an unattended run, before any code: the gate's own
     phase and the state's are both below 3. Only in the domain dev (or none, which means dev): the
-    release of another one is not judged, so nothing would hold back its must-fix."""
+    kernel's gates are off for soc, clue and clue-soc, so nothing would hold back a must-fix there. An
+    unknown name gets none to be safe, although the gates treat it as dev."""
     phase, domain = _state_phase(state), state.get("domain")
     return (_unattended(state)
             and (domain is None or (isinstance(domain, str) and domain.strip().lower() in ("", "dev")))
@@ -1259,7 +1260,7 @@ def cmd_round(a):
         # it never counts as a round: no number of re-reviews runs a gate's count past its ceiling.
         was_carried = gate.get("status") == "carried_forward" or ("repair_round" in gate and any(
             i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") in ("open", "blocks_run")
-            for i in rb["open_items"]))
+            and "round" in i for i in rb["open_items"]))  # an item without a round is a timed-out validation
         over_cap = (gate.get("status") == "carried_forward"
                     or int(gate.get("rounds_used") or 0) >= cap)
         if a.closing:

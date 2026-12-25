@@ -26,11 +26,11 @@ A HIGH security finding that was still open when a review gate reached its cap u
 4. **Closing review.** On the finished code, the gate's own reviewer checks each must-fix: `review-budget.py round --closing`. There are at most 2 such reviews per gate and 6 per run (`lib/budget-defaults.yaml`). Nothing else closes a must-fix: not an ordinary round, an extra round or an operator's answer.
 5. **Release.** The release is refused as long as a must-fix is open, also when the run breaks off right after the repair round was given.
 
-This holds only in the domain `dev`, or when the state names none. No release gate judges another domain, so there the finding stops the run.
+This holds only in the domain `dev`, or when the state names none. The gates for `dev` are off in the domains `soc`, `clue` and `clue-soc`, so nothing would hold back the finding there. An unknown domain name is treated as `dev` by the gates, but gets no repair round either, to be safe. In all these cases the finding stops the run.
 
 Attended runs, and the caps from Phase 3 on, are unchanged. A repair round or a must-fix that was once given stays when the run is resumed in the other mode. A closing review holds for the commit in its history entry: later commits run the rule's test again, not the review. Changes that were not committed are not named.
 
-Stepping back to 0.4.0: its review budget refuses the state of a run that had a repair round and writes nothing. Finish such a run on 0.5.0.
+Stepping back to 0.4.0: its review budget refuses the state of a run that had a repair round and writes nothing. Finish such a run on 0.5.0. If the run stopped after its repair round, the gate has the status `stopped`: 0.4.0 accepts that state, and the release stays refused because the run was stopped.
 
 ## The table
 
