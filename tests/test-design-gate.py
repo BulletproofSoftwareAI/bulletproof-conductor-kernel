@@ -203,7 +203,12 @@ def test_red():
         check("red: a requirement no rule covers is listed", "REQ-2" in out and "REQ-1" not in out, out)
         check("red: a rule's legal_refs reach the requirement it names",
               get(p, "BRD-tracker.json")["requirements"] == [
-                  {"id": "REQ-1", "legal_refs": ["law:Art.5", "law:Art.17.1"]}, {"id": "REQ-2"}])
+                  {"id": "REQ-1", "legal_refs": ["law:Art.5", "law:Art.17.1"],
+                   "legal_refs_proposed": ["law:Art.17.1"]}, {"id": "REQ-2"}])
+        put(p, "BRD-tracker.json", {"requirements": [{"id": "REQ-1", "legal_refs": ["law:Art.17.1"]}, {"id": "REQ-2"}]})
+        code, out, err = design(p, "--red")
+        check("red: a reference a person confirmed is not marked as proposed again",
+              code == 0 and "legal_refs_proposed" not in get(p, "BRD-tracker.json")["requirements"][0], out + err)
         rec = get(p, ".conductor/runs/design-red.json")
         one = rec["rules"].get("PRIV-1", {})
         check("red: the record has the documented format", rec["format"] == "bulletproof.design-run.v1"

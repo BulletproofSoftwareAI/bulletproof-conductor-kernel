@@ -2,6 +2,12 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Changed
+
+- **A reference to a law that the design copies to a requirement is marked as proposed.** `record-run.py design --red` now also lists it in the requirement's `legal_refs_proposed`, so a report can say that an agent chose it. A person confirms it by taking it out of that list. References that were already in a tracker are not marked.
+
 ## 0.5.0 — 2026-12-25
 
 ### Changed

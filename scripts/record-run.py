@@ -1441,7 +1441,10 @@ def cmd_accept_plan(args: argparse.Namespace) -> int:
 
 
 def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
-    """Copy each rule's legal_refs to the requirements it names in BRD-tracker.json; say which have no rule."""
+    """Copy each rule's legal_refs to the requirements it names in BRD-tracker.json; say which have no rule.
+
+    A copied reference also goes into legal_refs_proposed: an agent chose it. A person confirms it by taking it out
+    of that list; it stays in legal_refs, so a later run does not propose it again."""
     path = project / "BRD-tracker.json"
     try:
         tracker = json.loads(path.read_text(encoding="utf-8"))
@@ -1455,6 +1458,9 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]]) -> str:
             new = [x for x in rule.get("legal_refs", []) if x not in have]
             if new:
                 item["legal_refs"] = have + new
+                told = item.get("legal_refs_proposed")
+                told = told if isinstance(told, list) else []
+                item["legal_refs_proposed"] = told + [x for x in new if x not in told]
     skipped = ""
     if json.dumps(tracker) != before and path.is_symlink():
         skipped = "NOTE legal_refs not copied: BRD-tracker.json is a symbolic link"
