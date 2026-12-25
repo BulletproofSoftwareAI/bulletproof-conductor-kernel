@@ -445,11 +445,15 @@ def the_agent_cannot_raise_it():
                               ("does it through a pipe", "Bash", {"command": "echo '/conduct resume --token-cap 900M' | claude --print"}),
                               ("breaks the line", "Bash", {"command": 'claude \\\n  -p "/conduct resume --token-cap none"'}),
                               ("quotes the option", "Bash", {"command": 'claude "-p" "/conduct resume --token-cap none"'}),
+                              ("uses the full path", "Bash", {"command": '~/.local/bin/claude -cp "/conduct resume --token-cap none"'}),
+                              ("uses the npm package", "Bash", {"command": 'npx @anthropic-ai/claude-code -p "/conduct resume --token-cap none"'}),
                               ("does it with the variable", "Bash", {"command": 'CONDUCTOR_TOKEN_CAP=none claude -p "/conduct resume"'})):
         check(denied(r.call(tool, tool_input=given)), f"refused: an agent that {name}")
     check(r.call("Bash", tool_input={"command": f'python3 "{SCRIPT}" report'}) == {} and r.call("Bash", tool_input={"command": f"python3 {SCRIPT} estimate --tier MINOR"}) == {}, "its own two commands are allowed")
     check(r.call("Bash", tool_input={"command": "grep -rn 'conduct resume --token-cap' docs"}) == {} and r.call("Bash", tool_input={"command": 'claude -p "check this file"'}) == {},
           "reading about the flag and an ordinary nested call are allowed")
+    check(r.call("Bash", tool_input={"command": "cd ~/.claude/work && mkdir -p out && grep -n -- --token-cap commands/conduct.md > out/x"}) == {},
+          "a folder called .claude, `mkdir -p` and the file conduct.md do not make a nested call")
     subprocess.run([sys.executable, SCRIPT, "prompt"], input=json.dumps({"session_id": "s1", "prompt": "/conduct resume --token-cap 9M"}), text=True, cwd=r.work, env=r.variables(), capture_output=True)
     check(r.cap() == 9_000_000, "KNOWN LIMIT, asserted as it is (docs/TOKEN-BUDGET.md): the same thing hidden in a script file does raise it")
 
@@ -588,6 +592,41 @@ def no_way_out_after_a_refused_new():
         check(r.call("Agent") == {} and not os.path.exists(note), f"a paused run {name}: the first save of a new run does")
 
 
+def damaged_then_repaired():
+    """A state file that is damaged when `new` is refused and repaired later is still the paused run."""
+    begun = [{"phase": "0", "started_at": "2026-01-01T00:00:00Z"}]
+    for name, broken_first in (("before a refused `new`", True), ("between two refused `new`", False)):
+        r = Run()
+        r.start("new x --token-cap 1M")
+        r.state(phase="2", phase_history=begun)
+        r.reply(2_000_000)
+        held = denied(r.call())
+        time.sleep(0.05)
+        for broken in (broken_first, True):
+            if broken:
+                with open(os.path.join(r.work, "conductor-state.json"), "w", encoding="utf-8") as fh:
+                    fh.write('{"tier": ')
+            r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new --prd missing.md")
+        r.hook("UserPromptSubmit", prompt="hello")
+        r.state(phase="2", phase_history=begun)
+        note = os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")
+        check(held and denied(r.call("Agent")) and r.cap() == 1_000_000 and os.path.exists(note), f"a state file damaged {name} and then repaired: the run stays paused", r.data())
+        r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
+        check(r.call("Agent") == {} and not os.path.exists(note), f"a state file damaged {name}: a new run still starts")
+
+
+def the_nested_check_is_fast():
+    """The hook has 10 seconds; long commands must not use them up."""
+    spec = importlib.util.spec_from_file_location("token_budget_words", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for text in ("claude ", "claude -x ", "claude --token-cap /conduct ", "/conduct --token-cap claude ", "/aaaa-", " -p --token-cap /conduct "):
+        began = time.perf_counter()
+        module.nested((text * 400_000)[:400_000])
+        took = time.perf_counter() - began
+        check(took < 1, f"400 KB of {text!r} are read in under a second", took)
+
+
 def a_damaged_state_file():
     r = Run(phase="2")
     r.start("new x --token-cap 100k")
@@ -651,7 +690,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_new_that_never_began, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:

@@ -42,7 +42,9 @@ COMMAND = re.compile(r"\s*/((?:[\w-]+:)?conduct)\b(.*)", re.S)
 KEEP_DAYS = 30  # a record nobody used for this long is removed when a new run starts
 OVER = "The count can end above the cap: 0.5M on one measured run, more with agents still at work."
 OWN = re.compile(r"token-use\.json|token-budget\.py[\"']?\s+(?:prompt|guard|answer)\b")
-NESTED = re.compile(r"(?s)(?=.*\bclaude\b.*[\s\"'](?:-p|--print)\b)(?=.*/(?:[\w-]+:)?conduct\b)(?=.*(?:--token-cap|CONDUCTOR_TOKEN_CAP))")
+CLAUDE = re.compile(r"(?<![\w.-])claude(?:-code)?(?![\w./-])")  # the program, not a folder such as ~/.claude
+PRINT = re.compile(r"[\s\"'](?:-[a-z]{0,6}p|--print)\b")
+CONDUCT = re.compile(r"(?:^|[\s\"'])/(?:[\w-]{1,40}:)?conduct\b(?!\.)")
 PLAN = "What share of your plan this is cannot be shown: Claude Code does not tell a plugin."
 
 
@@ -131,6 +133,14 @@ def closed(rec, state, event):
     """The run is over: finished and counted to its end, or reset by the user (its state file is gone)."""
     return bool(rec.get("done") and (finished(state) or not state)
                 or rec.get("begun") and not state and not state_there(event, rec.get("since", 0)))
+
+
+def nested(command):
+    """Whether a shell command starts another session that could change the cap. Plain searches: the hook's time is short."""
+    if "--token-cap" not in command and "CONDUCTOR_TOKEN_CAP" not in command:
+        return False
+    program = CLAUDE.search(command)
+    return bool(program and PRINT.search(command, program.end()) and CONDUCT.search(command))
 
 
 def run_id(state):
@@ -398,7 +408,8 @@ def cmd_prompt(event):
         if route == "new" or not rec:  # the note of a paused run stays until this one begins: the release gate reads it
             before = rec["before"] if waiting else {k: v for k, v in rec.items() if k not in ("before", "old", "idle")}
             there = read_state(event) if route == "new" else {}
-            old = run_id(there) or ("" if there and before and not before.get("done") else None)  # "": an unfinished run that cannot be told by its id
+            open_run = before and not before.get("done") and (there or state_there(event, 0))
+            old = run_id(there) or before.get("run") or ("" if open_run else None)  # "": an unfinished run that cannot be told by its id
             rec.clear()
             rec.update(fresh("this run started before the count did" if route == "resume" else None), before=before, old=old)
         elif waiting and (rec["before"] or rec.get("idle")):  # the new run never began (a refused PRD): back to the one before
@@ -467,6 +478,7 @@ def cmd_guard(event):
             return
         if state:
             rec["begun"] = True
+            rec["run"] = run_id(state) or rec.get("run")  # kept, because the file can be unreadable when a `new` is refused
             if "before" in rec:
                 wake(rec)
                 rec.pop("before")
@@ -486,7 +498,7 @@ def cmd_guard(event):
         if OWN.search(f"{given.get('command') or ''}\n{given.get('file_path') or ''}"):
             deny("The token record and the token-budget hooks are not yours to change: only the user raises the cap, with --token-cap.")
             return
-        if tool == "Bash" and NESTED.match(str(given.get("command") or "")):
+        if tool == "Bash" and nested(str(given.get("command") or "")):
             deny("A nested session cannot set the token cap: only the user raises it, with --token-cap in a prompt of their own.")
             return
         bound = limit - (reserve(limit) if tool in STARTS else 0)
