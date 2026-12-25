@@ -7,18 +7,20 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 ### Changed
 
 - **An unattended run no longer ends at a HIGH security finding before the code.** Before Phase 3, a gate at its cap gets one repair round. If the finding is still open, the run goes on and builds the app, and the release stays blocked. `scripts/review-budget.py`, `docs/UNATTENDED.md`.
-  - A CRITICAL still stops the run, and so does a severity in `stop_severities`. The gate `spec_alignment` gets the repair round and then stops as before. Attended runs and the caps from Phase 3 on do not change.
+  - A CRITICAL still stops the run, and so does a severity in `stop_severities`. There is one repair round per gate name and run, and only in the domain `dev` (or none given): the release of another domain is not judged, so such a run stops as before. The gate `spec_alignment` gets the repair round and then stops as before. Attended runs and the caps from Phase 3 on do not change.
   - The finding is an open item with status `blocks_run` as soon as the repair round is given. conductor-dev 1.8.0 already refuses a release with such an item.
 
 ### Added
 
 - **The closing review**, `review-budget.py round --closing`: from Phase 3 on, the only way to close such a finding. At most 2 per gate and 6 per run (`max_closing_rounds_per_gate`, `max_closing_rounds_per_run`). Its history entry holds the commit that was checked out.
 - **The design gate asks for a failing test** for each such finding before Phase 3 starts.
-- A state whose repair round, must-fix or closing count does not match its records is refused.
+- A state whose repair round, must-fix or closing count does not match its records is refused. So is an open must-fix that the gate's own findings call resolved.
+- **A new gate status, `repaired`**, for a gate that had its repair round.
 
 ### Upgrade
 
 - A domain plugin that pins `^0.4.x` does not accept this version: it needs its own release, with the new text of `lib/dispatcher-core.md` §2.5 and a step for the closing review.
+- Stepping back to 0.4.0: its review budget refuses the state of a run that had a repair round (it does not know the status `repaired`) and writes nothing. Finish such a run on 0.5.0.
 
 ## 0.4.0 — 2026-12-25
 

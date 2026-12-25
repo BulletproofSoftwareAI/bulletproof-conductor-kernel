@@ -61,7 +61,8 @@ Subcommands
           Rule D1: at the round cap, ANY open CRITICAL finding stops the run.
           Repair round: at the cap of a gate below Phase 3 (--phase and the state's
           current_phase.number), an unattended run gets one more round for stop-level findings, once
-          per gate: REVISE. Not for a CRITICAL or a severity in stop_severities: those stop the run.
+          per gate name and run, in the domain dev only (or none given): REVISE. Not for a CRITICAL
+          or a severity in stop_severities: those stop the run.
           The findings are "blocks_run" items from that moment (must-fixes: they block the release,
           not the run). Still open after the repair round: CARRY_FORWARD, or STOP at the gate
           spec_alignment. Once given, all this holds in either run mode.
@@ -269,7 +270,9 @@ BUDGET_RANGE = (1, 3600)
 KILL_GRACE_SECONDS = 3
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 SEVERITY_ALIASES = {"crit": "CRITICAL", "med": "MEDIUM", "informational": "INFO"}
-GATE_STATUSES = ("open", "passed", "carried_forward", "stopped")
+# "repaired": a gate that had its repair round, for the rest of the run unless it stops. 0.4.0 refuses the
+# status, so a run that steps back to it stops there instead of closing a must-fix in an ordinary round.
+GATE_STATUSES = ("open", "passed", "carried_forward", "stopped", "repaired")
 ESCALATION_STATUSES = ("pending", "answered", "superseded")
 MUST_FIX_ACTIONS = ("repair_round", "must_fix")  # cap hits that name a must-fix: it blocks the release, not the run
 ANSWERS = ("accept_open_items", "authorize_extra_round", "stop_run")
@@ -642,6 +645,9 @@ def check_budget_block(state, state_path):
         lost |= {k for k, status in items if status == "blocks_run"} - named
     if lost:
         raise UsageError(f"{where}: must-fix {min(lost)} is not in both open_items and the cap hit that records it")
+    repaired = [k.partition(":")[2] for k, g in rb.get("gates", {}).items() if isinstance(g, dict) and "repair_round" in g]
+    if len(repaired) != len(set(repaired)):
+        raise UsageError(f"{where}.gates give one gate a repair round at two phases: {', '.join(sorted(repaired))}")
     for k in auth_count:
         if k not in rb.get("gates", {}):
             raise UsageError(f"{where}.authorizations name gate {k}, which has no record")
@@ -692,6 +698,9 @@ def check_budget_block(state, state_path):
                              f"does not match its {auth_count.get(name, 0)} recorded authorization(s)")
         if g["status"] not in GATE_STATUSES:
             raise UsageError(f"{where}.gates[{name!r}].status is not one of {GATE_STATUSES}: {g['status']!r}")
+        if g["status"] != "stopped" and ("repair_round" in g) != (g["status"] == "repaired"):
+            raise UsageError(f"{where}.gates[{name!r}].status {g['status']!r} does not match its repair_round "
+                             f"({g.get('repair_round')!r})")
         for k in ("history", "findings"):
             if k in g and not isinstance(g[k], list):
                 raise UsageError(f"{where}.gates[{name!r}].{k} is not a JSON list")
@@ -709,6 +718,13 @@ def check_budget_block(state, state_path):
                 if k in e and not _is_count(e[k]):
                     raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not a "
                                      f"whole number: {e[k]!r}")
+        unresolved = [(e["id"], e["severity"]) for e in g.get("findings", []) if not e.get("resolved")]
+        for i in [] if rb.get("stopped") else rb.get("open_items", []):
+            if (f"{i.get('phase')}:{i.get('gate')}" == name and i.get("status") == "blocks_run"
+                    and (i.get("id"), i.get("severity")) not in unresolved):
+                # The release gate believes the history: it would skip this open must-fix.
+                raise UsageError(f"{where}: must-fix {name}:{i.get('id')} is open, but the gate's findings do not "
+                                 f"hold it as unresolved")
 
 
 def _check_digest_fields(entry, where):
@@ -1156,11 +1172,14 @@ def _must_fixes(rb, a):
             and i.get("status") == "blocks_run"]
 
 
-def _repair_due(state, rb, gate, a):
-    """One repair round per gate, in an unattended run, before any code: the gate's own phase and
-    the state's are both below 3."""
-    phase = _state_phase(state)
-    return (_unattended(state) and "repair_round" not in gate
+def _repair_due(state, rb, a):
+    """One repair round per gate name and run, in an unattended run, before any code: the gate's own
+    phase and the state's are both below 3. Only in the domain dev (or none, which means dev): the
+    release of another one is not judged, so nothing would hold back its must-fix."""
+    phase, domain = _state_phase(state), state.get("domain")
+    return (_unattended(state)
+            and (domain is None or (isinstance(domain, str) and domain.strip().lower() in ("", "dev")))
+            and not any("repair_round" in g for k, g in rb["gates"].items() if k.partition(":")[2] == a.gate)
             and float(a.phase) < 3 and phase is not None and phase < 3)
 
 
@@ -1169,6 +1188,12 @@ def _closing_left(cfg, rb, gate):
     return min(cfg["max_closing_rounds_per_gate"] - int(gate.get("closing_rounds") or 0),
                cfg["max_closing_rounds_per_run"]
                - sum(int(g.get("closing_rounds") or 0) for g in rb["gates"].values()))
+
+
+def _until_closed(cfg, rb, gate):
+    """What an open must-fix waits for."""
+    return ("the release stays blocked until a closing review (round --closing, from Phase 3 on) confirms the fix"
+            if _closing_left(cfg, rb, gate) > 0 else "no closing review is left, so the release stays refused")
 
 
 def _check_closing(state, cfg, rb, gate, a):
@@ -1232,7 +1257,9 @@ def cmd_round(a):
         # gate id, say) has its findings read and recorded like a round at the cap, so a new
         # stop-level finding still stops the run and nothing a reviewer reports is dropped, but
         # it never counts as a round: no number of re-reviews runs a gate's count past its ceiling.
-        was_carried = gate.get("status") == "carried_forward"
+        was_carried = gate.get("status") == "carried_forward" or ("repair_round" in gate and any(
+            i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") in ("open", "blocks_run")
+            for i in rb["open_items"]))
         over_cap = (gate.get("status") == "carried_forward"
                     or int(gate.get("rounds_used") or 0) >= cap)
         if a.closing:
@@ -1279,15 +1306,15 @@ def cmd_round(a):
         if over_cap and not a.closing:
             unconfirmed = [i["id"] for i in _must_fixes(rb, a) if _key_of(i) in resolved_keys]
             if unconfirmed:
-                raise UsageError(f"gate {key}: only a closing review (round --closing, from Phase 3 on) closes a "
-                                 f"must-fix: {', '.join(unconfirmed)}")
+                raise UsageError(f"gate {key}: only a closing review closes a must-fix ({', '.join(unconfirmed)}): "
+                                 f"{_until_closed(cfg, rb, gate)}")
         if a.closing:
             # A new HIGH is a must-fix whatever its category: no later review would catch it. An
             # ordinary item the gate already carries keeps its weight.
-            carrying = {_key_of(i) for i in rb["open_items"] if i.get("phase") == a.phase
+            carrying = {(_key_of(i), i.get("severity")) for i in rb["open_items"] if i.get("phase") == a.phase
                         and i.get("gate") == a.gate and i.get("status") == "open"}
             for f in findings:
-                if f["severity"] == "HIGH" and f[DIGEST_FIELD] not in carrying:
+                if f["severity"] == "HIGH" and (f[DIGEST_FIELD], f["severity"]) not in carrying:
                     f["must_fix"] = True
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
         # Stop level sticks to a finding until a round resolves it: the same id and severity
@@ -1341,7 +1368,7 @@ def cmd_round(a):
         escalation = None
         hits_before = len(rb["cap_hits"])
         rounds_left = cap - round_no
-        if a.closing and not any(stop_level(f) for f in findings):
+        if a.closing and not _must_fixes(rb, a) and not any(stop_level(f) for f in findings):
             gate["status"] = "passed"
             decision = "PASS"
             reason = f"closing review {gate['closing_rounds']} of gate {key}: every must-fix is closed"
@@ -1361,8 +1388,7 @@ def cmd_round(a):
                       f"finding (its earlier findings stay open items)")
             outstanding = [i for i in rb["open_items"] if i.get("phase") == a.phase and i.get("gate") == a.gate
                            and i.get("status") in ("open", "blocks_run") and "round" in i]
-            escalation = escalate(rb, a, gate, cap, "over_cap_review", decision, outstanding, reason,
-                                  cfg["max_authorized_extra_rounds"])
+            escalation = escalate(rb, a, gate, cap, "over_cap_review", decision, outstanding, reason, cfg)
         elif not findings:
             gate["status"] = "passed"
             decision, reason = "PASS", f"round {round_no} of {cap}: no blocking finding"
@@ -1380,7 +1406,7 @@ def cmd_round(a):
             critical = [f for f in findings if stop_level(f)]
             action = "stop" if critical else "carry_forward"
             if critical and not any(f["severity"] in cfg["stop_severities"] for f in critical):
-                if _repair_due(state, rb, gate, a):
+                if _repair_due(state, rb, a):
                     action = "repair_round"
                 elif "repair_round" in gate and a.gate != "spec_alignment":  # Phase 3 needs its ALIGNED verdict
                     action = "must_fix"
@@ -1425,8 +1451,8 @@ def cmd_round(a):
                 decision = "REVISE"
             elif action == "must_fix":
                 rounds_left = _closing_left(cfg, rb, gate) if a.closing else 0
-                reason = (f"{len(critical)} must-fix finding(s) still open at gate {key}: {ids}; the run goes on, the "
-                          f"release stays blocked until a closing review confirms the fix")
+                reason = (f"{len(critical)} must-fix finding(s) still open at gate {key}: {ids}; the run goes on; "
+                          f"{_until_closed(cfg, rb, gate)}")
                 decision = "REVISE" if rounds_left > 0 else "CARRY_FORWARD"
             elif critical:
                 reason = (f"review cap of {cap} rounds reached at gate {key} with stop-level (CRITICAL or security-critical) "
@@ -1447,13 +1473,15 @@ def cmd_round(a):
                                    "used": int(gate.get("rounds_used") or 0), "action": action,
                                    "finding_ids": [f["id"] for f in (critical if action in MUST_FIX_ACTIONS
                                                                      else findings)], "reason": reason})
+        if "repair_round" in gate and gate["status"] != "stopped":
+            gate["status"] = "repaired"
         for i in reopened:  # not reached by the cap branch (cannot happen at the cap): keep it open
             i["status"] = "open"
         if decision in ("CARRY_FORWARD", "STOP") and escalation is None:
             residual = [i for i in rb["open_items"] if i.get("phase") == a.phase and i.get("gate") == a.gate
                         and i.get("status") in ("open", "blocks_run") and "round" in i]
             escalation = escalate(rb, a, gate, cap, "over_cap_review" if over_cap else "cap_reached",
-                                  decision, residual, reason, cfg["max_authorized_extra_rounds"])
+                                  decision, residual, reason, cfg)
         write_error = try_save(a.state, state, lock_error)
         if not write_error and (decision in ("CARRY_FORWARD", "STOP") or len(rb["cap_hits"]) > hits_before):
             # Still under the lock: the emitter rewrites the state file, and a round or an
@@ -1481,7 +1509,7 @@ def cmd_round(a):
     return EXIT[decision]
 
 
-def escalate(rb, a, gate, cap, trigger, decision, findings, reason, allowance=0):
+def escalate(rb, a, gate, cap, trigger, decision, findings, reason, cfg):
     """P1: a review loop that reaches its cap, or is run again past it, stops looping (the
     caller never gets REVISE) and is escalated to the operator. Record what the operator must
     decide; `review-budget.py answer` records the answer. A new escalation of the same gate
@@ -1495,7 +1523,7 @@ def escalate(rb, a, gate, cap, trigger, decision, findings, reason, allowance=0)
                     f"({len(ids)} residual finding(s): {shown}). The run ends; the findings are in "
                     f"the open-items report.")
     else:
-        can_extend = "repair_round" not in gate and int(gate.get("extra_rounds") or 0) < allowance
+        can_extend = "repair_round" not in gate and int(gate.get("extra_rounds") or 0) < cfg["max_authorized_extra_rounds"]
         options = [o for o in ANSWERS if can_extend or o != "authorize_extra_round"]
         what = (f"{len(ids)} blocking finding(s) left ({shown})" if ids
                 else "no blocking finding left, but a review ran past the cap")
@@ -1504,7 +1532,7 @@ def escalate(rb, a, gate, cap, trigger, decision, findings, reason, allowance=0)
                        "round, or stop the run?" if can_extend else
                        "No extra round can be authorized for it. Accept them as open items and "
                        "continue, or stop the run?")
-                    + (" A must-fix among them blocks the release until a closing review confirms the fix."
+                    + (f" For a must-fix among them, {_until_closed(cfg, rb, gate)}."
                        if any(f.get("status") == "blocks_run" for f in findings) else ""))
     for e in rb["escalations"]:
         if e.get("phase") == a.phase and e.get("gate") == a.gate and e.get("status") == "pending":

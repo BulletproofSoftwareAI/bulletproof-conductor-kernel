@@ -367,8 +367,10 @@
                   "open",
                   "passed",
                   "carried_forward",
-                  "stopped"
-                ]
+                  "stopped",
+                  "repaired"
+                ],
+                "description": "repaired: the gate had its repair round (see repair_round); it keeps this status unless the run stops. 0.4.0 refuses it, so a run that steps back to 0.4.0 stops there."
               },
               "history": {
                 "type": "array",
@@ -383,7 +385,7 @@
               "repair_round": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "The round at whose end an unattended run got this gate's one repair round (before Phase 3, for stop-level findings that are not CRITICAL). The gate's cap is this number plus one; a cap hit with action repair_round has the same number in used."
+                "description": "The round at whose end an unattended run got this gate's one repair round (one per gate name and run, before Phase 3, for stop-level findings that are not CRITICAL). The gate's cap is this number plus one; a cap hit with action repair_round has the same number in used."
               },
               "closing_rounds": {
                 "type": "integer",

@@ -20,13 +20,17 @@ Start a headless run with `claude --autocompact 150k -p "..."`. The flag is what
 
 A HIGH security finding that was still open when a review gate reached its cap used to end every run. An unattended run now goes on, and the release waits:
 
-1. **Repair round.** Before Phase 3 the gate gets one more round, once. A CRITICAL finding, and any severity the operator lists in `stop_severities`, still stops the run.
+1. **Repair round.** Before Phase 3 the gate gets one more round, once per run, also when it reviews again in another phase. A CRITICAL finding, and any severity the operator lists in `stop_severities`, still stops the run.
 2. **Must-fix.** Still open after that round, the finding stays in the state with the status `blocks_run`, and the run goes on to build the app. The gate `spec_alignment` stops the run instead, because Phase 3 needs its verdict.
 3. **A failing test.** Phase 3 starts only when each must-fix is named in a design rule whose test failed ([`DESIGN-GATE.md`](DESIGN-GATE.md)). If no test can show it, the run ends there.
 4. **Closing review.** On the finished code, the gate's own reviewer checks each must-fix: `review-budget.py round --closing`. There are at most 2 such reviews per gate and 6 per run (`lib/budget-defaults.yaml`). Nothing else closes a must-fix: not an ordinary round, an extra round or an operator's answer.
 5. **Release.** The release is refused as long as a must-fix is open, also when the run breaks off right after the repair round was given.
 
+This holds only in the domain `dev`, or when the state names none. No release gate judges another domain, so there the finding stops the run.
+
 Attended runs, and the caps from Phase 3 on, are unchanged. A repair round or a must-fix that was once given stays when the run is resumed in the other mode. A closing review holds for the commit in its history entry: later commits run the rule's test again, not the review. Changes that were not committed are not named.
+
+Stepping back to 0.4.0: its review budget refuses the state of a run that had a repair round and writes nothing. Finish such a run on 0.5.0.
 
 ## The table
 
