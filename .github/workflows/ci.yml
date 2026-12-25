@@ -94,6 +94,8 @@ jobs:
     if: ${{ !cancelled() }}  # required: it runs what checks docs/, also for documentation alone
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0  # test-review-budget.py runs the 0.4.0 script from its commit
       - name: Install jq
         run: command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y jq; }
       - name: The docs-only fast path skips jobs for documentation only

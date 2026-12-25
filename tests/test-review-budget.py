@@ -1455,7 +1455,7 @@ check(items(state) == {"S1": "blocks_run"} and not budget(state).get("stopped") 
       "repair: granted, the finding blocks the release at once and the run is not stopped", budget(state))
 check(len(EMITTED) == 1, "repair: the grant reaches the audit emitter", EMITTED)
 g = budget(state).get("gates", {}).get("2:post_architect", {})
-check(g.get("repair_round") == 2 and g.get("max_rounds") == 3 and g.get("status") == "open",
+check(g.get("repair_round") == 2 and g.get("max_rounds") == 3 and g.get("status") == "repaired",
       "repair: the gate records it and its cap is one higher", g)
 r = review(state, [S1])
 check(word(r) == "CARRY_FORWARD" and not budget(state).get("stopped") and items(state) == {"S1": "blocks_run"}
@@ -1550,6 +1550,29 @@ state = started(2)
 got = [word(review(state, [S1], phase="3")) for _ in range(3)]
 check(got == ["REVISE", "REVISE", "STOP"], "phase: --phase 3 with the state in Phase 2: no repair round", got)
 
+# One repair round per gate name in a run, however the phase is written
+wrong = []
+for phase in ("2.0", "02", "1", "2.5"):
+    for count in (2, 3):  # right after the grant, and with the must-fix
+        state = started()
+        for _ in range(count):
+            review(state, [S1])
+        got = [word(review(state, [S1], phase=phase)) for _ in range(2)]
+        if got != ["REVISE", "STOP"] or actions(state).count("repair_round") != 1:
+            wrong.append((phase, count, got))
+check(not wrong, "phase: another phase or spelling gets the same gate no second repair round", wrong)
+
+# Only a domain whose release a gate judges: dev, which an absent domain is
+wrong = []
+for domain, want in (("dev", "REVISE"), (" Dev ", "REVISE"), ("", "REVISE"), (None, "REVISE"), ("soc", "STOP"),
+                     (" SOC", "STOP"), ("clue", "STOP"), ("clue-soc", "STOP"), ("devops", "STOP"), (5, "STOP")):
+    state = started()
+    edit(state, lambda st: st.update(domain=domain))
+    got = [word(review(state, [S1])) for _ in range(2)]
+    if got != ["REVISE", want]:
+        wrong.append((domain, got))
+check(not wrong, "domain: a known other domain or an unknown one gets no repair round", wrong)
+
 # A severity the operator listed in stop_severities
 d = tempfile.mkdtemp(prefix="review-budget-test.")
 TMP.append(d)
@@ -1615,7 +1638,8 @@ for findings, resolved, want, status, msg in (
     if want == "REVISE":
         check("ROUNDS-LEFT: 1" in r[1], f"closing: one review is left ({msg})", r[1])
         r = review(state, [], closing=True)
-        check(word(r) == "CARRY_FORWARD" and "blocks_run" in items(state).values(),
+        check(word(r) == "CARRY_FORWARD" and "blocks_run" in items(state).values()
+              and "no closing review is left" in r[1] and "release stays refused" in r[1] and "until" not in r[1],
               f"closing: still open after the last one ({msg})", f"{r} {items(state)}")
         refused(review(state, [], ["S1", "S2", "H1"], closing=True), state, raw(state), f"closing: a third review ({msg})", "2")
 state = must_fix()
@@ -1631,6 +1655,23 @@ state = must_fix([H1, S1])
 r = review(state, [H1], ["S1"], closing=True)
 check(word(r) == "PASS" and items(state) == {"H1": "open", "S1": "resolved"},
       "closing: an ordinary item carried on before does not become a must-fix", f"{r} {items(state)}")
+NO_BACKLOG = {"CONDUCTOR_REVIEW_BACKLOG_SEVERITIES": "none"}
+M1 = dict(H1, id="M1", severity="MEDIUM")
+state = started()
+for _ in range(3):
+    review(state, [S1, M1], **NO_BACKLOG)
+moved(state, 3)
+r = review(state, [dict(M1, severity="HIGH")], ["S1"], closing=True, **NO_BACKLOG)
+got = [(i["id"], i["severity"], i["status"]) for i in budget(state)["open_items"]]
+check(word(r) == "REVISE" and ("M1", "HIGH", "blocks_run") in got,
+      "closing: an open MEDIUM raised to HIGH is a must-fix", f"{r} {got}")
+state = must_fix()
+edit(state, lambda st: st["review_budget"]["gates"]["2:post_architect"]["findings"][0].update(resolved=True))
+own_check, RBM.check_budget_block = RBM.check_budget_block, lambda *a: None
+r = review(state, [], closing=True)
+RBM.check_budget_block = own_check
+check(word(r) != "PASS" and items(state) == {"S1": "blocks_run"},
+      "closing: never PASS with an open must-fix, whatever the history says", f"{r} {items(state)}")
 state = must_fix()
 must_fix(gate="post_ciso", path=state)
 r = review(state, [], ["S1"], gate="post_ciso", closing=True)
@@ -1663,6 +1704,37 @@ review(state, [], ["S1"], closing=True)
 got = [h.get("commit") for h in budget(state)["gates"]["2:post_architect"]["history"] if h.get("closing")]
 check(got == [None, head], "closing: the history holds the reviewed commit, or null outside a git repository", got)
 
+# The run steps back to 0.4.0, which knows no must-fix: it refuses the state and writes nothing
+OLD = "0e51b9c67e"
+OLD_ROOT = tempfile.mkdtemp(prefix="review-budget-test.")
+TMP.append(OLD_ROOT)
+tar = subprocess.run(["git", "-C", ROOT, "archive", OLD, "scripts", "lib", "hooks", "schemas"], stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE)
+if tar.returncode and not os.environ.get("CI"):
+    print("SKIP step back: this checkout does not hold the commit of 0.4.0")
+else:
+    check(tar.returncode == 0, "step back: the commit of 0.4.0 is there (CI: fetch-depth 0)", tar.stderr)
+    subprocess.run(["tar", "-xf", "-", "-C", OLD_ROOT], input=tar.stdout, check=False)
+
+    def old_round(path, findings=(), resolved=()):
+        ff = findings_file(os.path.dirname(path), {"findings": list(findings), "resolved": list(resolved)})
+        r = subprocess.run([sys.executable, os.path.join(OLD_ROOT, "scripts", "review-budget.py"), "round", "--state", path,
+                            "--phase", "2", "--gate", "post_architect", "--reviewer", "critic", "--findings", ff],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env())
+        return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+    state = started()
+    review(state, [S1])
+    check(word(old_round(state, [], ["S1"])) == "PASS", "step back: 0.4.0 goes on with a state without a repair round")
+    for count, closed, msg in ((2, False, "after the grant"), (3, False, "with a must-fix"), (3, True, "with a closed one")):
+        state = started()
+        for _ in range(count):
+            review(state, [S1])
+        if closed:
+            moved(state, 3)
+            review(state, [], ["S1"], closing=True)
+        refused(old_round(state, [], ["S1"]), state, raw(state), f"step back: a 0.4.0 round {msg}", "status is not one of")
+
 # A state that was edited
 
 
@@ -1683,6 +1755,16 @@ for msg, change in (
         ("a cap hit without its repair round", lambda b: b["gates"]["2:post_architect"].pop("repair_round", None)),
         ("a must-fix without a repair round", lambda b: (b["gates"]["2:post_architect"].pop("repair_round", None),
                                                           drop_hits("repair_round")(b))),
+        ("a must-fix its history calls resolved", lambda b: b["gates"]["2:post_architect"]["findings"][0].update(
+            resolved=True, resolved_round=3)),
+        ("a must-fix its history does not have", on_gate(findings=[])),
+        ("a repaired gate with a status 0.4.0 knows", on_gate(status="carried_forward")),
+        ("a repaired status without a repair round", lambda b: b["gates"].update({"2:g": {
+            "rounds_used": 1, "status": "repaired"}})),
+        ("a second repair round of the gate at another phase", lambda b: (
+            b["gates"].update({"1:post_architect": {"rounds_used": 2, "status": "repaired", "repair_round": 2}}),
+            b["cap_hits"].append({"phase": "1", "gate": "post_architect", "action": "repair_round", "used": 2,
+                                  "finding_ids": []}))),
         ("a repair round at another round", on_gate(repair_round=1)),
         ("a repair round that is no number", on_gate(repair_round="2")),
         ("a repair round given twice", lambda b: b["cap_hits"].append(dict(b["cap_hits"][0]))),
@@ -1755,7 +1837,8 @@ check(not missing, "sequences: they reach every decision", missing)
 
 hit = wss["cap_hits"]["items"]["properties"]["action"]["enum"]
 gate_props = wss["gates"]["additionalProperties"]["properties"]
-check({"repair_round", "must_fix"} <= set(hit) and {"repair_round", "closing_rounds"} <= set(gate_props),
+check({"repair_round", "must_fix"} <= set(hit) and {"repair_round", "closing_rounds"} <= set(gate_props)
+      and "repaired" in gate_props["status"]["enum"],
       "schema: the repair round, the must-fix and the closing count are defined")
 
 for d in TMP:
