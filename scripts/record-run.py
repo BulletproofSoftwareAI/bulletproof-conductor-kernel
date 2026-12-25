@@ -929,6 +929,20 @@ def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
     return reasons + _still_judged(state) if reasons else []
 
 
+def _untested_must_fixes(project: Path, state: dict[str, Any]) -> list[str]:
+    """The must-fixes (open items that block the release of a run that goes on) no failing test shows."""
+    budget = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+    if budget.get("stopped"):
+        return []
+    # judge_start has just checked that every rule without already_met has its failing run
+    tested = {f for r in load_design(project)["rules"].values() if not r.get("already_met") for f in r.get("findings", [])}
+    left = [f for f in (f"{i.get('phase')}:{i.get('gate')}:{i.get('id')}" for i in budget.get("open_items") or []
+                        if isinstance(i, dict) and i.get("status") == "blocks_run") if f not in tested]
+    return [f"must-fix without a failing test: {', '.join(left)}. Name each in the `findings` of a rule in "
+            f"{DESIGN_FILE} (not one with already_met) and run `{SELF} design --red`; if no test can show it, an "
+            f"unattended run ends here"] if left else []
+
+
 def _changed(entries: dict[str, Any]) -> list[str]:
     """What differs from the failing run, for the reviewer."""
     named = {text: [rid for rid, e in entries.items() if e.get(key)] for key, text in CHANGED.items()}
@@ -1895,7 +1909,9 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         return refuse("PHASE NOT READABLE (design gate, docs/DESIGN-GATE.md): write current_phase.number as a number")
     if scope == "judge" and pre and (_phase(state) or 0) >= 3 and (turned or (_phase(before) or 0) < 3):
         try:
-            start = judge_start(project, state, fresh=(_phase(before) or 0) < 3)
+            entry = (_phase(before) or 0) < 3
+            # only on entry: a must-fix a closing review finds later must not refuse its own fix
+            start = judge_start(project, state, fresh=entry) or (entry and _untested_must_fixes(project, state))
         except Exception as exc:
             start = [_unjudged(exc)]
         if start:

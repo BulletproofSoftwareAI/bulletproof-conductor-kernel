@@ -23,16 +23,21 @@ the behaviour of scripts/review-budget.py:
  13. The finding identity field is id_digest, which gitleaks' default rules do not report as a
      secret (0.2.14 wrote id_key: 87 generic-api-key findings refused a release candidate); a
      0.2.14 state holding id_key still loads, resolves and carries by it, and is rewritten.
+ 14. An unattended run gets one repair round per gate before Phase 3; what is still open then
+     blocks the release, not the run, until a closing review of the same gate resolves it.
 
 Every case works on a temp copy of a state file; nothing outside temp dirs is written.
 Usage: python3 tests/test-review-budget.py      Exit 0 = all pass.
 """
 
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -1337,6 +1342,727 @@ for where, props in (("gates.*.findings", wss["gates"]["additionalProperties"]["
     check(props.get("id_digest", {}).get("type") == "string"
           and "Deprecated" in props.get("id_key", {}).get("description", ""),
           f"schema: {where} defines id_digest and marks id_key deprecated")
+
+# 14. One repair round, must-fixes and the closing review (0.5.0) ---------------------------
+# These cases call the script's main() in this process: the table and the generated sequences need
+# hundreds of rounds. The audit emitter is replaced by a counter.
+spec = importlib.util.spec_from_file_location("review_budget_in_process", SCRIPT)
+RBM = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(RBM)
+EMITTED = []
+RBM.run_emitter = lambda path, *a, **k: EMITTED.append(path)
+S1 = {"id": "S1", "severity": "HIGH", "category": "security", "title": "token in the log"}
+S2 = {"id": "S2", "severity": "HIGH", "category": "auth", "title": "no owner check"}
+H1 = {"id": "H1", "severity": "HIGH", "category": "design", "title": "no error table"}
+C1 = {"id": "C1", "severity": "CRITICAL", "category": "design", "title": "loses data"}
+WORDS = {0: "PASS", 2: "REFUSED", 10: "REVISE", 11: "CARRY_FORWARD", 20: "STOP"}
+
+
+def edit(path, change):
+    st = state_of(path)
+    change(st)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+
+
+def moved(path, phase=None, mode=None):
+    def change(st):
+        if phase is not None:
+            st["current_phase"] = {"number": phase}
+        if mode is not None:
+            st["run_mode"] = {"mode": mode}
+    edit(path, change)
+
+
+def started(phase=2, mode="unattended"):
+    path = project()[1]
+    moved(path, phase, mode)
+    return path
+
+
+def call(args, **env):
+    """(exit code, stdout, stderr) of main(args), run in this process."""
+    out, err, kept = io.StringIO(), io.StringIO(), dict(os.environ)
+    os.environ.clear()
+    os.environ.update({k: v for k, v in clean_env(**env).items() if k != "CONDUCTOR_UNATTENDED" or k in env})
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = RBM.main(args)
+            except SystemExit as e:
+                rc = e.code
+    finally:
+        os.environ.clear()
+        os.environ.update(kept)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def review(path, findings=(), resolved=(), phase="2", gate="post_architect", closing=False, who="critic", **env):
+    ff = findings_file(os.path.dirname(path), {"findings": list(findings), "resolved": list(resolved)})
+    return call(["round", "--state", path, "--phase", phase, "--gate", gate, "--reviewer", f"conductor-kernel:{who}",
+                 "--findings", ff] + (["--closing"] if closing else []), **env)
+
+
+def word(result):
+    """The decision; REFUSED only when no decision line was printed."""
+    rc, out, _ = result
+    first = out.splitlines()[0] if out else "REVIEW-BUDGET: REFUSED"
+    return WORDS.get(rc) if first == f"REVIEW-BUDGET: {WORDS.get(rc)}" else f"?{rc} {first}"
+
+
+def budget(path):
+    return state_of(path).get("review_budget") or {}
+
+
+def items(path, gate="post_architect"):
+    return {i["id"]: i["status"] for i in budget(path).get("open_items", []) if i["gate"] == gate}
+
+
+def actions(path):
+    return [h["action"] for h in budget(path).get("cap_hits", [])]
+
+
+def refused(result, path, before, msg, needle=""):
+    with open(path, "rb") as f:
+        same = f.read() == before
+    check(word(result) == "REFUSED" and same and needle in result[2], msg + " is refused, nothing written",
+          f"{word(result)} same={same} err={result[2]}")
+
+
+def raw(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def must_fix(findings=(S1,), gate="post_architect", path=None, phase=3):
+    """A run with a must-fix at the gate: three reviews that report it, then the given phase."""
+    path = path or started()
+    moved(path, 2, "unattended")
+    for _ in range(3):
+        review(path, findings, gate=gate)
+    moved(path, phase)
+    return path
+
+
+# The run that ended without an app on 0.4.0
+state = started()
+got = [word(review(state, [S1]))]
+EMITTED.clear()
+r = review(state, [S1])
+got.append(word(r))
+check(got == ["REVISE", "REVISE"] and "ROUNDS-LEFT: 1" in r[1], "repair: an unattended run gets one repair round", got)
+check(items(state) == {"S1": "blocks_run"} and not budget(state).get("stopped") and actions(state) == ["repair_round"],
+      "repair: granted, the finding blocks the release at once and the run is not stopped", budget(state))
+check(len(EMITTED) == 1, "repair: the grant reaches the audit emitter", EMITTED)
+g = budget(state).get("gates", {}).get("2:post_architect", {})
+check(g.get("repair_round") == 2 and g.get("max_rounds") == 3 and g.get("status") == "repaired",
+      "repair: the gate records it and its cap is one higher", g)
+r = review(state, [S1])
+check(word(r) == "CARRY_FORWARD" and not budget(state).get("stopped") and items(state) == {"S1": "blocks_run"}
+      and actions(state) == ["repair_round", "must_fix"], "repair: still open, the run goes on and the item blocks", r)
+check("OPTIONS: accept_open_items, stop_run" in r[1], "must-fix: no extra round is offered", r[1])
+check(len(budget(state).get("open_items", [])) == 1, "must-fix: the third review updates the item, it adds none")
+
+for resolved, findings, want, status, msg in (
+        (["S1"], [], "PASS", {"S1": "resolved"}, "a confirmed fix closes the gate"),
+        ([], [], "CARRY_FORWARD", {"S1": "blocks_run"}, "a review that leaves it out closes nothing"),
+        (["S1"], [H1], "CARRY_FORWARD", {"S1": "resolved", "H1": "open"}, "an ordinary HIGH left is carried on"),
+        (["S1"], [S2], "CARRY_FORWARD", {"S1": "resolved", "S2": "blocks_run"}, "a new one is a must-fix")):
+    state = started()
+    review(state, [S1])
+    review(state, [S1])
+    r = review(state, findings, resolved)
+    check(word(r) == want and items(state) == status, f"third review: {msg}", f"{r} {items(state)}")
+    i = budget(state).get("open_items", [{}])[0]
+    if resolved:
+        e = budget(state)["gates"]["2:post_architect"]["findings"][0]
+        check(i.get("resolved_round") == e.get("resolved_round") == 3, f"third review: item and history agree ({msg})", i)
+state = started()
+review(state, [S1])
+review(state, [S1])
+r = review(state, [S1], ["S1"])
+check(word(r) == "CARRY_FORWARD" and [i["status"] for i in budget(state)["open_items"]].count("blocks_run") == 1,
+      "third review: resolved and reported in one file stays open", budget(state).get("open_items"))
+
+# The table: only an unattended gate below Phase 3 with a stop-level finding that is not CRITICAL is repaired
+wrong = []
+for finding, level in ((C1, "CRITICAL"), (S1, "stop"), (H1, "plain"), (None, "none")):
+    for mode in ("attended", "unattended"):
+        for phase in (1, 2, 2.5, 3, 4):
+            for gate in ("post_architect", "post_ciso", "spec_alignment"):
+                state = started(phase, mode)
+                cap = 2 if phase < 3 else 3
+                got = [word(review(state, [finding] if finding else [], phase=str(phase), gate=gate)) for _ in range(cap + 1)]
+                repaired = level == "stop" and mode == "unattended" and phase < 3
+                want = {"CRITICAL": ["STOP", "STOP"], "plain": ["CARRY_FORWARD"] * 2, "none": ["PASS"] * 2,
+                        "stop": ["STOP", "STOP"]}[level]
+                if repaired:
+                    want = ["REVISE", "STOP" if gate == "spec_alignment" else "CARRY_FORWARD"]
+                if got[cap - 1:] != want or ("repair_round" in actions(state)) != repaired:
+                    wrong.append((level, mode, phase, gate, got))
+check(not wrong, "table: severity x mode x phase x gate, 120 cases", wrong[:4])
+state = started(2, "attended")
+got = [word(review(state, [S1], CONDUCTOR_UNATTENDED="1")) for _ in range(3)]
+check(got == ["REVISE", "REVISE", "CARRY_FORWARD"], "table: CONDUCTOR_UNATTENDED=1 is an unattended run", got)
+
+# CRITICAL at every point after the grant
+for name, before_it, closing in (("third review", 2, False), ("ordinary review after it", 3, False),
+                                 ("first closing review", 3, True)):
+    for worst in (C1, {"id": "C2", "title": "no severity given"}):
+        state = started()
+        for _ in range(before_it):
+            review(state, [S1])
+        moved(state, 3 if closing else 2)
+        r = review(state, [S1, worst], closing=closing)
+        check(word(r) == "STOP" and (budget(state).get("stopped") or {}).get("reason"), f"CRITICAL: {name}: STOP", r)
+state = must_fix()
+got = [word(review(state, [S1], closing=True)), word(review(state, [C1], ["S1"], closing=True))]
+check(got == ["REVISE", "STOP"], "CRITICAL: second closing review: STOP", got)
+state = started()
+review(state, [S1])
+check(word(review(state, [S1, C1])) == "STOP" and "repair_round" not in actions(state), "CRITICAL: beside a HIGH: no repair")
+
+# Kept in the state
+wrong = []
+for modes in (("unattended", "attended", "attended"), ("unattended", "attended", "unattended")):
+    state = started()
+    review(state, [S1])
+    got = [word(review(state, [S1]))]
+    for step, mode in enumerate(modes):
+        moved(state, 3 if step else None, mode)
+        got.append(word(review(state, [S1], closing=step > 0)))
+    if got != ["REVISE", "CARRY_FORWARD", "REVISE", "CARRY_FORWARD"]:
+        wrong.append((modes, got))
+check(not wrong, "mode: a change of the run mode after the grant changes no decision", wrong)
+state = started()
+review(state, [S1])
+review(state, [S1])
+got = word(review(state, [S1], CONDUCTOR_REVIEW_MAX_ROUNDS="9"))
+check(got == "CARRY_FORWARD", "mode: a higher cap set later adds no round to a repaired gate", got)
+
+# Where the phase comes from
+for number, msg in ((3, "in Phase 3"), (None, "without a phase"), ("later", "with a phase that is no number")):
+    state = started()
+    edit(state, lambda st: st.update(current_phase={"number": number} if number else {}))
+    got = [word(review(state, [S1])) for _ in range(2)]
+    check(got == ["REVISE", "STOP"], f"phase: --phase 2 with the state {msg}: no repair round", got)
+state = started(2)
+got = [word(review(state, [S1], phase="3")) for _ in range(3)]
+check(got == ["REVISE", "REVISE", "STOP"], "phase: --phase 3 with the state in Phase 2: no repair round", got)
+
+# One repair round per gate name in a run, however the phase is written
+wrong = []
+for phase in ("2.0", "02", "1", "2.5"):
+    for count in (2, 3):  # right after the grant, and with the must-fix
+        state = started()
+        for _ in range(count):
+            review(state, [S1])
+        got = [word(review(state, [S1], phase=phase)) for _ in range(2)]
+        if got != ["REVISE", "STOP"] or actions(state).count("repair_round") != 1:
+            wrong.append((phase, count, got))
+check(not wrong, "phase: another phase or spelling gets the same gate no second repair round", wrong)
+
+# Only a domain whose release a gate judges: dev, which an absent domain is
+wrong = []
+for domain, want in (("dev", "REVISE"), (" Dev ", "REVISE"), ("", "REVISE"), (None, "REVISE"), ("soc", "STOP"),
+                     (" SOC", "STOP"), ("clue", "STOP"), ("clue-soc", "STOP"), ("devops", "STOP"), (5, "STOP")):
+    state = started()
+    edit(state, lambda st: st.update(domain=domain))
+    got = [word(review(state, [S1])) for _ in range(2)]
+    if got != ["REVISE", want]:
+        wrong.append((domain, got))
+check(not wrong, "domain: a known other domain or an unknown one gets no repair round", wrong)
+
+# A severity the operator listed in stop_severities
+d = tempfile.mkdtemp(prefix="review-budget-test.")
+TMP.append(d)
+with open(DEFAULTS, encoding="utf-8") as f:
+    text = f.read()
+strict = os.path.join(d, "budget-defaults.yaml")
+with open(strict, "w", encoding="utf-8") as f:
+    f.write(text.replace("  stop_severities: [CRITICAL]", "  stop_severities: [CRITICAL, HIGH]"))
+for name, lax in (("from the start", 0), ("after the grant", 2), ("after the must-fix", 3)):
+    state = started()
+    for _ in range(lax):
+        review(state, [S1])
+    RBM.DEFAULTS_FILE = strict
+    got = [word(review(state, [S1])) for _ in range(1 if lax else 2)]
+    RBM.DEFAULTS_FILE = DEFAULTS
+    check(got[-1] == "STOP", f"stop_severities: HIGH listed there {name} stops the run", got)
+
+# A gate that was carried forward or passed at its cap, then a stop-level finding
+state = started()
+review(state, [H1])
+got = [word(review(state, [H1])), word(review(state, [S1]))]
+check(got == ["CARRY_FORWARD", "REVISE"] and items(state) == {"H1": "reopened", "S1": "blocks_run"},
+      "carried gate: a new stop-level finding gets the repair round, the other item is reviewed with it",
+      f"{got} {items(state)}")
+r = review(state, [], ["S1"])
+check(word(r) == "CARRY_FORWARD" and items(state) == {"H1": "open", "S1": "resolved"},
+      "carried gate: an item the third review does not resolve stays open", f"{r} {items(state)}")
+state = started()
+got = [word(review(state, f, r)) for f, r in (([], []), ([], []), ([S1], []), ([], ["S1"]), ([S1], []))]
+check(got == ["PASS", "PASS", "REVISE", "PASS", "CARRY_FORWARD"] and actions(state).count("repair_round") == 1,
+      "passed gate: one repair round, never a second", got)
+
+# A validation that timed out at a repaired gate leaves an open item no review reported
+for resolved, want, msg in (["S1"], "PASS", "passes"), ([], "CARRY_FORWARD", "with an open must-fix does not"):
+    state = started()
+    review(state, [S1])
+    review(state, [S1])
+    review(state, [], resolved)
+    out = rb(["run", "--state", state, "--phase", "2", "--gate", "post_architect", "--label", "slow", "--budget", "1",
+              "--", sys.executable, "-c", "import time; time.sleep(30)"])
+    r = review(state)
+    check([i["status"] for i in budget(state)["open_items"]][1:] == ["open"] and word(r) == want
+          and ("ESCALATE" in r[1]) == (want != "PASS"),
+          f"repaired gate: an empty review after a timed-out validation {msg}", f"{out} {r}")
+
+# An ordinary round, or an extra round, on a gate with a must-fix
+state = must_fix(phase=2)
+before = raw(state)
+refused(review(state, [], ["S1"]), state, before, "must-fix: resolved by an ordinary round", "--closing")
+got = [word(review(state, f)) for f in ([S1], [], [S2], [dict(S1, category="design")])]
+check(got == ["CARRY_FORWARD"] * 4 and items(state) == {"S1": "blocks_run", "S2": "blocks_run"}
+      and not budget(state).get("stopped"), "must-fix: an ordinary round closes nothing and stops nothing", got)
+moved(state, mode="attended")
+review(state, [S1])
+esc = (budget(state).get("escalations") or [{}])[-1]
+answer = ["answer", "--state", state, "--escalation", str(esc.get("id")), "--operator-verbatim", "one more",
+          "--question", "q?", "--decision"]
+refused(call(answer + ["authorize_extra_round"]), state, raw(state), "must-fix: an extra round", "does not offer")
+edit(state, lambda st: st["review_budget"]["escalations"][-1]["options"].append("authorize_extra_round"))
+refused(call(answer + ["authorize_extra_round"]), state, raw(state), "must-fix: an extra round written into the options",
+        "repair round")
+check(call(answer + ["accept_open_items"])[0] == 0 and items(state).get("S1") == "blocks_run",
+      "must-fix: the operator's acceptance does not lift the block", items(state))
+
+# The closing review
+for findings, resolved, want, status, msg in (
+        ([], ["S1"], "PASS", {"S1": "resolved"}, "resolved: closed"),
+        ([S1], [], "REVISE", {"S1": "blocks_run"}, "reported again: open"),
+        ([], [], "REVISE", {"S1": "blocks_run"}, "neither: open"),
+        ([], ["s1", "S1 ", "2:post_architect:S1"], "REVISE", {"S1": "blocks_run"}, "another spelling of the id: open"),
+        ([S2], ["S1"], "REVISE", {"S1": "resolved", "S2": "blocks_run"}, "a new HIGH is a must-fix"),
+        ([H1], ["S1"], "REVISE", {"S1": "resolved", "H1": "blocks_run"}, "a new HIGH outside security too")):
+    state = must_fix()
+    r = review(state, findings, resolved, closing=True)
+    check(word(r) == want and items(state) == status, f"closing: {msg}", f"{r} {items(state)}")
+    if want == "REVISE":
+        check("ROUNDS-LEFT: 1" in r[1], f"closing: one review is left ({msg})", r[1])
+        r = review(state, [], closing=True)
+        check(word(r) == "CARRY_FORWARD" and "blocks_run" in items(state).values()
+              and "no closing review is left" in r[1] and "release stays refused" in r[1] and "until" not in r[1],
+              f"closing: still open after the last one ({msg})", f"{r} {items(state)}")
+        refused(review(state, [], ["S1", "S2", "H1"], closing=True), state, raw(state), f"closing: a third review ({msg})", "2")
+state = must_fix()
+r = review(state, [S1], ["S1"], closing=True)
+check(word(r) == "REVISE" and "blocks_run" in [i["status"] for i in budget(state)["open_items"]],
+      "closing: resolved and reported in one file stays open", r)
+r = review(state, [], ["S1"], closing=True)
+check(word(r) == "PASS" and set(i["status"] for i in budget(state)["open_items"]) == {"resolved"},
+      "closing: the second review closes it", r)
+refused(review(state, [], closing=True), state, raw(state), "closing: a gate whose must-fixes are all closed", "must-fix")
+
+state = must_fix([H1, S1])
+r = review(state, [H1], ["S1"], closing=True)
+check(word(r) == "PASS" and items(state) == {"H1": "open", "S1": "resolved"},
+      "closing: an ordinary item carried on before does not become a must-fix", f"{r} {items(state)}")
+NO_BACKLOG = {"CONDUCTOR_REVIEW_BACKLOG_SEVERITIES": "none"}
+M1 = dict(H1, id="M1", severity="MEDIUM")
+state = started()
+for _ in range(3):
+    review(state, [S1, M1], **NO_BACKLOG)
+moved(state, 3)
+r = review(state, [dict(M1, severity="HIGH")], ["S1"], closing=True, **NO_BACKLOG)
+got = [(i["id"], i["severity"], i["status"]) for i in budget(state)["open_items"]]
+check(word(r) == "REVISE" and ("M1", "HIGH", "blocks_run") in got,
+      "closing: an open MEDIUM raised to HIGH is a must-fix", f"{r} {got}")
+state = must_fix()
+edit(state, lambda st: st["review_budget"]["gates"]["2:post_architect"]["findings"][0].update(resolved=True))
+own_check, RBM.check_budget_block = RBM.check_budget_block, lambda *a: None
+r = review(state, [], closing=True)
+RBM.check_budget_block = own_check
+check(word(r) != "PASS" and items(state) == {"S1": "blocks_run"},
+      "closing: never PASS with an open must-fix, whatever the history says", f"{r} {items(state)}")
+state = must_fix()
+must_fix(gate="post_ciso", path=state)
+r = review(state, [], ["S1"], gate="post_ciso", closing=True)
+check(word(r) == "PASS" and items(state) == {"S1": "blocks_run"} and items(state, "post_ciso") == {"S1": "resolved"},
+      "closing: the same id at another gate stays open", budget(state).get("open_items"))
+refused(review(state, [], ["S1"], gate="post_qa", closing=True), state, raw(state), "closing: a gate without a must-fix", "must-fix")
+moved(state, 2)
+refused(review(state, [], ["S1"], closing=True), state, raw(state), "closing: the state in Phase 2", "Phase 3")
+state = started()
+review(state, [S1])
+review(state, [S1])
+moved(state, 3)
+refused(review(state, [], ["S1"], closing=True), state, raw(state), "closing: the repair round not reviewed yet", "repair round")
+
+state = started()
+for gate in ("g1", "g2", "g3", "g4"):
+    must_fix(gate=gate, path=state)
+got = [word(review(state, [S1], gate=gate, closing=True)) for gate in ("g1", "g1", "g2", "g2", "g3", "g4")]
+check(got == ["REVISE", "CARRY_FORWARD", "REVISE", "CARRY_FORWARD", "REVISE", "CARRY_FORWARD"],
+      "closing: six reviews per run; the sixth promises no other", got)
+refused(review(state, [], ["S1"], gate="g3", closing=True), state, raw(state), "closing: the seventh review of the run", "6")
+
+state = must_fix()
+d = os.path.dirname(state)
+review(state, [S1], closing=True)
+for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]):
+    subprocess.run(["git", "-C", d] + args, check=True, stdout=subprocess.DEVNULL)
+head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], check=True, stdout=subprocess.PIPE).stdout.decode().strip()
+review(state, [], ["S1"], closing=True)
+got = [h.get("commit") for h in budget(state)["gates"]["2:post_architect"]["history"] if h.get("closing")]
+check(got == [None, head], "closing: the history holds the reviewed commit, or null outside a git repository", got)
+
+# What a reader of the state needs without working it out from times: was the item a must-fix, and which review closed it
+
+
+def facts(path, gate="post_architect"):
+    """(id, severity, status, was a must-fix, number of the history entry that closed it) of each open item."""
+    return [(i["id"], i["severity"], i["status"], i.get("was_must_fix"), i.get("closed_by_entry"))
+            for i in budget(path).get("open_items", []) if i["gate"] == gate]
+
+
+def entry_of(path, number, gate="post_architect"):
+    return budget(path)["gates"][f"2:{gate}"]["history"][number - 1]
+
+
+state = started()
+for _ in range(2):
+    review(state, [S1, H1])
+check(facts(state) == [("S1", "HIGH", "blocks_run", True, None)], "facts: the repair round marks its must-fix", facts(state))
+review(state, [H1], ["S1"])
+check(facts(state) == [("S1", "HIGH", "resolved", True, 3), ("H1", "HIGH", "open", None, None)],
+      "facts: closed by the review of the repair round; an ordinary finding has no mark", facts(state))
+state = must_fix()
+review(state, [S1])
+review(state, [S2], ["S1"], closing=True)
+check(facts(state) == [("S1", "HIGH", "resolved", True, 5), ("S2", "HIGH", "blocks_run", True, None)]
+      and entry_of(state, 5).get("closing") == 1, "facts: closed by a closing review after an ordinary one; its new HIGH is marked", facts(state))
+review(state, [], ["S2"], closing=True)
+check(facts(state)[1] == ("S2", "HIGH", "resolved", True, 6), "facts: the next closing review has the next number", facts(state))
+D2 = dict(S2, category="design")
+state = started()
+for findings, resolved in (([S1], []), ([S1, D2], []), ([S2], ["S1", "S2"])):
+    review(state, findings, resolved)
+moved(state, 4)
+review(state, [], ["S2"], closing=True)
+check(facts(state) == [("S1", "HIGH", "resolved", True, 3), ("S2", "HIGH", "resolved", True, 4)],
+      "facts: a design finding that comes back as a security finding is closed by the closing review", facts(state))
+state = started()
+for findings, resolved in (([S1], []), ([S1, D2], []), ([D2], ["S1", "S2"])):
+    review(state, findings, resolved)
+check(facts(state)[1] == ("S2", "HIGH", "open", None, None), "facts: still a design finding: no mark", facts(state))
+moved(state, 4)
+review(state, [S2])
+check(facts(state)[1] == ("S2", "HIGH", "blocks_run", True, None), "facts: an ordinary review that makes it a must-fix marks it", facts(state))
+review(state, [], ["S2"], closing=True)
+check(facts(state)[1] == ("S2", "HIGH", "resolved", True, 5), "facts: and the closing review closes it", facts(state))
+state = started(mode="attended")
+review(state, [H1])
+review(state, [H1])
+review(state, [H1])
+esc = budget(state)["escalations"][-1]["id"]
+r = call(["answer", "--state", state, "--escalation", esc, "--operator-verbatim", "one more", "--question", "q?",
+          "--decision", "authorize_extra_round"])
+got = word(review(state, [], ["H1"]))
+check(r[0] == 0 and got == "PASS" and facts(state) == [("H1", "HIGH", "resolved", None, 4)]
+      and entry_of(state, 4).get("resolved") == ["H1"], "facts: the operator's extra round, after a review past the cap", f"{r} {got} {facts(state)}")
+state = started()
+for _ in range(2):
+    review(state, [dict(H1, was_must_fix=True, closed_by_entry=1)])
+check(facts(state) == [("H1", "HIGH", "open", None, None)], "facts: a reviewer cannot set them", facts(state))
+state = started()
+edit(state, lambda st: st.update(tier="MAJOR"))
+rc = rb(["run", "--state", state, "--phase", "2", "--gate", "post_architect", "--label", "agy", "--budget", "1", "--", "sleep", "20"])[0]
+check(rc == 124 and [f[2:] for f in facts(state)] == [("blocks_run", None, None)] and budget(state).get("stopped"),
+      "facts: a timed-out validation that stops the run is no must-fix", f"{rc} {facts(state)}")
+
+# The run steps back to 0.4.0, which knows no must-fix: it refuses the state and writes nothing
+OLD = "0e51b9c67e"
+OLD_ROOT = tempfile.mkdtemp(prefix="review-budget-test.")
+TMP.append(OLD_ROOT)
+tar = subprocess.run(["git", "-C", ROOT, "archive", OLD, "scripts", "lib", "hooks", "schemas"], stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE)
+if tar.returncode and not os.environ.get("CI"):
+    print("SKIP step back: this checkout does not hold the commit of 0.4.0")
+else:
+    check(tar.returncode == 0, "step back: the commit of 0.4.0 is there (CI: fetch-depth 0)", tar.stderr)
+    subprocess.run(["tar", "-xf", "-", "-C", OLD_ROOT], input=tar.stdout, check=False)
+
+    def old_round(path, findings=(), resolved=()):
+        ff = findings_file(os.path.dirname(path), {"findings": list(findings), "resolved": list(resolved)})
+        r = subprocess.run([sys.executable, os.path.join(OLD_ROOT, "scripts", "review-budget.py"), "round", "--state", path,
+                            "--phase", "2", "--gate", "post_architect", "--reviewer", "critic", "--findings", ff],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env())
+        return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+    state = started()
+    review(state, [S1])
+    check(word(old_round(state, [], ["S1"])) == "PASS", "step back: 0.4.0 goes on with a state without a repair round")
+    for count, closed, msg in ((2, False, "after the grant"), (3, False, "with a must-fix"), (3, True, "with a closed one")):
+        state = started()
+        for _ in range(count):
+            review(state, [S1])
+        if closed:
+            moved(state, 3)
+            review(state, [], ["S1"], closing=True)
+        refused(old_round(state, [], ["S1"]), state, raw(state), f"step back: a 0.4.0 round {msg}", "status is not one of")
+    state = started()
+    for findings in ([S1], [S1], [S1, C1]):
+        review(state, findings)
+    r = old_round(state, [], ["S1", "C1"])
+    check(word(r) == "STOP" and budget(state).get("stopped") and set(items(state).values()) == {"blocks_run"},
+          "step back: 0.4.0 keeps a run stopped that stopped after its repair round", f"{r} {items(state)}")
+
+# A state that was edited
+
+
+def drop_hits(*names):
+    return lambda b: b.update(cap_hits=[h for h in b["cap_hits"] if h["action"] not in names])
+
+
+def on_gate(**values):
+    return lambda b: b["gates"]["2:post_architect"].update(values)
+
+
+for msg, change in (
+        ("a repair round without its cap hit", drop_hits("repair_round")),
+        ("a must-fix without any cap hit", drop_hits("repair_round", "must_fix")),
+        ("a must-fix no cap hit names", lambda b: b["open_items"][0].update(id="S9")),
+        ("a cap hit without its must-fix", lambda b: b.update(open_items=[])),
+        ("a must-fix set to open", lambda b: b["open_items"][0].update(status="open")),
+        ("a cap hit without its repair round", lambda b: b["gates"]["2:post_architect"].pop("repair_round", None)),
+        ("a must-fix without a repair round", lambda b: (b["gates"]["2:post_architect"].pop("repair_round", None),
+                                                          drop_hits("repair_round")(b))),
+        ("a must-fix its history calls resolved", lambda b: b["gates"]["2:post_architect"]["findings"][0].update(
+            resolved=True, resolved_round=3)),
+        ("a must-fix its history does not have", on_gate(findings=[])),
+        ("a repaired gate with a status 0.4.0 knows", on_gate(status="carried_forward")),
+        ("a repaired status without a repair round", lambda b: b["gates"].update({"2:g": {
+            "rounds_used": 1, "status": "repaired"}})),
+        ("a second repair round of the gate at another phase", lambda b: (
+            b["gates"].update({"1:post_architect": {"rounds_used": 2, "status": "repaired", "repair_round": 2}}),
+            b["cap_hits"].append({"phase": "1", "gate": "post_architect", "action": "repair_round", "used": 2,
+                                  "finding_ids": []}))),
+        ("a repair round at another round", on_gate(repair_round=1)),
+        ("a repair round that is no number", on_gate(repair_round="2")),
+        ("a repair round given twice", lambda b: b["cap_hits"].append(dict(b["cap_hits"][0]))),
+        *((f"a closing entry given as {v!r}", lambda b, v=v: b["open_items"][0].update(closed_by_entry=v))
+          for v in (0, -1, 5, "1", 1.0, True, None)),
+        *((f"a must-fix mark given as {v!r}", lambda b, v=v: b["open_items"][0].update(was_must_fix=v))
+          for v in (False, 1, "true", None)),
+        ("a closing count below the history", on_gate(closing_rounds=0)),
+        ("a closing count above the history", on_gate(closing_rounds=2)),
+        ("a closing count that is no number", on_gate(closing_rounds="1")),
+        ("a closing entry taken out of the history", lambda b: b["gates"]["2:post_architect"]["history"].pop())):
+    state = must_fix()
+    review(state, [S1], closing=True)
+    check(word(review(state, [S1])) == "CARRY_FORWARD", f"edited: {msg}: allowed before the edit")
+    edit(state, lambda st: st["review_budget"]["gates"]["2:post_architect"]["history"].pop())  # that ordinary review
+    edit(state, lambda st: change(st["review_budget"]))
+    refused(review(state, [S1]), state, raw(state), f"edited: {msg}")
+
+# A state of 0.4.0, or of an earlier build of 0.5.0, has neither fact and is no error
+state = must_fix()
+review(state, [S2], ["S1"], closing=True)
+edit(state, lambda st: [i.pop(k, None) for i in st["review_budget"]["open_items"] for k in ("was_must_fix", "closed_by_entry")])
+check(word(review(state, [], ["S2"], closing=True)) == "PASS" and facts(state) == [
+    ("S1", "HIGH", "resolved", None, None), ("S2", "HIGH", "resolved", None, 5)], "facts: a state without them is read as before", facts(state))
+
+# A must-fix the gate's findings already had as resolved: a review past the cap confirmed it, which closes no item.
+def unheld(path):
+    """Must-fixes of a run that goes on without an unresolved stop-level entry in their gate's findings."""
+    b = budget(path)
+    return [] if b.get("stopped") else [
+        i["id"] for i in b.get("open_items", []) if i["status"] == "blocks_run" and not any(
+            e["id_digest"] == i["id_digest"] and e["severity"] == i["severity"] and not e["resolved"] and e["stop_level"]
+            for e in b["gates"][f"{i['phase']}:{i['gate']}"]["findings"])]
+
+
+state = started()
+said = [word(review(state, found, done, who=who)) for who, found, done in (
+    ("critic", [D2], []), ("critic", [D2], []), ("critic", [], ["S2"]), ("ciso", [S1], []), ("ciso", [], ["S1"]))]
+check(said == ["REVISE", "CARRY_FORWARD", "CARRY_FORWARD", "REVISE", "CARRY_FORWARD"]
+      and facts(state) == [("S2", "HIGH", "blocks_run", True, None), ("S1", "HIGH", "resolved", True, 5)],
+      "held: the review of the repair round makes a carried finding a must-fix", (said, facts(state)))
+check(unheld(state) == [], "held: the gate's findings hold it as unresolved again", budget(state)["gates"])
+r = review(state, [], ["S1"], who="ciso")
+check(word(r) == "CARRY_FORWARD", "held: the next ordinary review is recorded", r)
+before = raw(state)
+r = review(state, [], ["S2"], who="ciso")
+refused(r, state, before, "held: an ordinary review that calls it resolved", "only a closing review closes a must-fix (S2)")
+moved(state, 4)
+r = review(state, [], [], closing=True, who="ciso")
+check(word(r) == "REVISE" and items(state)["S2"] == "blocks_run", "held: a closing review that does not name it leaves it open", r)
+r = review(state, [], ["S1", "S2"], closing=True, who="ciso")
+b = budget(state)
+check(word(r) == "PASS" and set(items(state).values()) == {"resolved"} and b["stopped"] is None
+      and all(e["resolved"] for e in b["gates"]["2:post_architect"]["findings"]),
+      "held: a closing review closes it, and nothing is left that holds back the release", (r, b.get("open_items")))
+# A run resumed unattended: a review that does not name the carried design finding makes it a must-fix. The next one
+# reports it as design again, or not at all: it stays a must-fix until a closing review resolves it.
+for says, found in (("reported as design again", [D2]), ("not named", [])):
+    state = started(mode="attended")
+    said = [word(review(state, [D2])) for _ in range(2)]
+    said.append(call(["answer", "--state", state, "--escalation", budget(state)["escalations"][-1]["id"], "--operator-verbatim", "one more",
+                      "--question", "q?", "--decision", "authorize_extra_round"])[0])
+    moved(state, mode="unattended")
+    said.append(word(review(state, who="ciso")))
+    check(said == ["REVISE", "CARRY_FORWARD", 0, "REVISE"] and items(state) == {"S2": "blocks_run"} and unheld(state) == [],
+          f"kept: the gate's findings hold the new must-fix at stop level ({says})", (said, budget(state)))
+    weak = raw(state)
+    r = review(state, found)
+    check(word(r) == "CARRY_FORWARD" and items(state) == {"S2": "blocks_run"} and unheld(state) == [], f"kept: {says}", (r, facts(state)))
+    r = review(state, found)
+    check(word(r) == "CARRY_FORWARD" and items(state) == {"S2": "blocks_run"}, f"kept: {says}, past the cap", (r, facts(state)))
+    moved(state, 4)
+    r = review(state, [], ["S2"], closing=True, who="ciso")
+    check(word(r) == "PASS" and items(state) == {"S2": "resolved"} and all(
+        e["resolved"] for e in budget(state)["gates"]["2:post_architect"]["findings"]), f"kept: the closing review closes it ({says})", r)
+    # The state as an earlier build wrote it, with the entry below stop level.
+    with open(state, "wb") as f:
+        f.write(weak)
+    edit(state, lambda st: st["review_budget"]["gates"]["2:post_architect"]["findings"][0].update(stop_level=False))
+    r = review(state, found)
+    check(word(r) == "CARRY_FORWARD" and items(state) == {"S2": "blocks_run"} and unheld(state) == [],
+          f"kept: also when the state has the entry below stop level ({says})", (r, facts(state)))
+    # The review itself lowers no must-fix, whatever the findings say.
+    edit(state, lambda st: st["review_budget"]["gates"]["2:post_architect"]["findings"][0].update(stop_level=False))
+    hold, RBM._hold_must_fixes = getattr(RBM, "_hold_must_fixes", None), lambda *a: None
+    review(state, [D2])
+    RBM._hold_must_fixes = hold
+    check(items(state) == {"S2": "blocks_run"}, f"kept: a new report never lowers a must-fix ({says})", facts(state))
+# Two reviewers with fixed seeds, attended and unattended by turns, with the operator's answers. After every call: the
+# script reads its own state, a must-fix changes only to resolved by a review that may close it, no PASS while one is open.
+broken, repairs, closed, answers = [], 0, 0, set()
+for seed in range(150):
+    rnd = random.Random(1000 + seed)
+    state = started(mode=rnd.choice(("unattended", "attended")))
+    for step in range(16):
+        if step == 9:
+            moved(state, 4)
+        if rnd.random() < 0.25:
+            moved(state, mode=rnd.choice(("attended", "unattended")))
+        old = budget(state)
+        pending = [e for e in old.get("escalations", []) if e["status"] == "pending"]
+        gate, closing, done = rnd.choice(("post_architect", "post_architect", "post_architect", "post_ciso")), False, []
+        if pending and rnd.random() < 0.4:
+            decision = rnd.choice(("authorize_extra_round",) * 6 + ("accept_open_items",) * 3 + ("stop_run",))
+            r = call(["answer", "--state", state, "--escalation", pending[-1]["id"], "--operator-verbatim", f"words {step}", "--question", "q?",
+                      "--decision", decision])
+            answers |= {decision} if r[0] == 0 else set()
+        else:
+            who, closing = rnd.choice(("critic", "critic", "critic", "ciso")), step >= 9 and rnd.random() < 0.6
+            found = [dict(f, category="security" if who == "ciso" else "design") for f in (S1, S2, H1)
+                     if rnd.random() < (0.35 if step < 9 else 0.1)]
+            done = [i for i in ("S1", "S2", "H1") if rnd.random() < 0.4]
+            r = review(state, found, done, gate=gate, who=who, closing=closing)
+            closed += word(r) == "PASS" and closing
+        new, why = budget(state), []
+        try:
+            RBM.check_budget_block(state_of(state), state)
+        except RBM.UsageError as e:
+            why.append(str(e)[-150:])
+        used = [b.get("gates", {}).get(f"2:{gate}", {}).get("rounds_used", 0) for b in (old, new)]
+        for was, now_ in zip(old.get("open_items", []), new.get("open_items", [])):
+            if was["status"] == "blocks_run" != now_["status"] and not (
+                    now_["status"] == "resolved" and was["gate"] == gate and was["id"] in done and (closing or used[1] > used[0])):
+                why.append(f"{was['id']}: from blocks_run to {now_['status']}")
+        if "REVIEW-BUDGET: PASS" in r[1] and "blocks_run" in items(state, gate).values():
+            why.append("PASS with an open must-fix")
+        if unheld(state):
+            why.append(f"not held at stop level: {unheld(state)}")
+        if why:
+            broken.append((seed, step, why))
+            break
+        if new.get("stopped"):
+            break
+    repairs += any("repair_round" in g for g in budget(state).get("gates", {}).values())
+check(not broken, "held: 150 generated runs with two reviewers keep every must-fix and never write a state the script refuses",
+      (len(broken), broken[:4]))
+check(repairs > 20 and closed > 5 and len(answers) == 3, "held: they reach repair rounds, closing reviews and every answer", (repairs, closed, answers))
+
+# Generated sequences with fixed seeds
+broken, seen_words = [], set()
+for seed in range(60):
+    rnd = random.Random(seed)
+    state = started()
+    for step in range(16):
+        if rnd.random() < 0.15:
+            moved(state, mode=rnd.choice(("attended", "unattended")))
+        if step == 9:
+            moved(state, 3)
+        gate = rnd.choice(("post_architect", "post_architect", "post_ciso", "spec_alignment" if seed % 3 == 0 else "post_ciso"))
+        findings = [f for f, p in ((S1, .45), (S2, .2), (H1, .2), (C1, .02)) if rnd.random() < p]
+        findings = [dict(f, category=rnd.choice((f["category"], f["category"], "design"))) for f in findings]
+        resolved = [i for i in ("S1", "S2", "H1", "C1") if rnd.random() < 0.3]
+        closing = rnd.random() < (0.6 if step >= 9 else 0.05)
+        old, before = budget(state), raw(state)
+        r = review(state, findings, resolved, gate=gate, closing=closing)
+        new, said = budget(state), word(r)
+        seen_words.add(("closing " if closing else "") + said)
+        why = []
+        try:
+            RBM.check_budget_block(state_of(state), state)
+        except RBM.UsageError as e:
+            why.append(f"own check: {e}")
+        if said not in WORDS.values() or (said == "REFUSED" and raw(state) != before):
+            why.append("no decision, or a refusal that wrote")
+        for was, now_ in zip(old.get("open_items", []), new.get("open_items", [])):
+            if was["status"] == "blocks_run" and now_["status"] != "blocks_run" and not (
+                    now_["status"] == "resolved" and was["gate"] == gate and was["id"] in resolved):
+                why.append(f"{was['gate']}:{was['id']} closed without its gate")
+            if was["status"] == "blocks_run" and now_["status"] == "resolved" and not closing \
+                    and new["gates"][f"2:{gate}"]["rounds_used"] == old["gates"][f"2:{gate}"]["rounds_used"]:
+                why.append(f"{was['id']} closed by an ordinary round")
+        for n, i in enumerate(new.get("open_items", [])):
+            was = old["open_items"][n] if n < len(old.get("open_items", [])) else {}
+            if i.get("was_must_fix") != (True if was.get("was_must_fix") or i["status"] == "blocks_run" and not new.get("stopped") else None) \
+                    and not new.get("stopped"):
+                why.append(f"{i['id']}: wrong must-fix mark")
+            want = was.get("closed_by_entry")
+            if i["status"] == "resolved" and was.get("status") != "resolved":
+                want = len(new["gates"][f"2:{gate}"]["history"])
+                if i["id"] not in new["gates"][f"2:{gate}"]["history"][-1].get("resolved", []):
+                    why.append(f"{i['id']}: closed by a review that does not list it")
+            if i.get("closed_by_entry") != want:
+                why.append(f"{i['id']}: closed by entry {i.get('closed_by_entry')}, not {want}")
+        if len(new.get("open_items", [])) < len(old.get("open_items", [])):
+            why.append("an open item is gone")
+        blocking = [i for i in new.get("open_items", []) if i["gate"] == gate and i["status"] == "blocks_run"]
+        if said == "PASS" and blocking:
+            why.append("PASS with a must-fix")
+        if any(i["severity"] == "CRITICAL" for i in new.get("open_items", [])) != (
+                bool(new.get("stopped")) and "C1" in new["stopped"]["finding_ids"]):
+            why.append("a CRITICAL open item without a stop")
+        if new.get("stopped") and not new["stopped"]["reason"]:
+            why.append("stopped without a reason")
+        granted = [h["gate"] for h in new.get("cap_hits", []) if h["action"] == "repair_round"]
+        counts = [g.get("closing_rounds", 0) for g in new.get("gates", {}).values()]
+        if len(granted) != len(set(granted)) or max(counts, default=0) > 2 or sum(counts) > 6:
+            why.append(f"too many rounds: {granted} {counts}")
+        if why:
+            broken.append((seed, step, gate, said, why))
+            break
+        if new.get("stopped"):
+            break
+check(not broken, "sequences: 60 generated runs keep every rule after every step", broken[:3])
+missing = {"PASS", "REVISE", "CARRY_FORWARD", "STOP", "REFUSED", "closing PASS", "closing REVISE", "closing CARRY_FORWARD",
+           "closing REFUSED"} - seen_words
+check(not missing, "sequences: they reach every decision", missing)
+
+hit = wss["cap_hits"]["items"]["properties"]["action"]["enum"]
+gate_props = wss["gates"]["additionalProperties"]["properties"]
+check({"repair_round", "must_fix"} <= set(hit) and {"repair_round", "closing_rounds"} <= set(gate_props)
+      and "repaired" in gate_props["status"]["enum"],
+      "schema: the repair round, the must-fix and the closing count are defined")
+item_props = wss["open_items"]["items"]["properties"]
+check(item_props.get("was_must_fix", {}).get("const") is True and item_props.get("closed_by_entry", {}).get("type") == "integer"
+      and item_props["closed_by_entry"].get("minimum") == 1, "schema: the mark of a must-fix and the entry that closed it are defined")
 
 for d in TMP:
     os.chmod(d, 0o700)

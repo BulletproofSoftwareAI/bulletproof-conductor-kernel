@@ -321,7 +321,7 @@
       "anchor": "# escalated to the operator (review_budget.escalations); an operator answer",
       "asks": "A decision when a review gate reaches its round cap (accept the open items, authorize one more round, or stop).",
       "unattended": "default",
-      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
+      "behaviour": "The decision line stands: CARRY_FORWARD continues the phase with the findings as open items (unless the phase exit needs the reviewer's passing verdict: then the run ends at that exit), STOP ends the run. Before Phase 3 a stop-level finding that is not CRITICAL gets one repair round per gate first; still open, it does not stop the run but blocks the release until a closing review confirms the fix. No answer is recorded (review-budget.py answer refuses in an unattended run), so no extra round is authorized; the escalation stays pending and the final report lists it."
     },
     {
       "id": "scope-freeze-classification",

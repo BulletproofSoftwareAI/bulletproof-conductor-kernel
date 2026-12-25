@@ -166,12 +166,19 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.5.0** — an unattended run with a HIGH security finding still open builds the app, and the release waits:
+
+- Before Phase 3, a review gate at its cap gets one repair round. A finding still open then blocks the release, not the run. A CRITICAL still stops the run.
+- Only a closing review on the finished code, `review-budget.py round --closing`, closes such a finding. See `docs/UNATTENDED.md`.
+
+A domain plugin that pins `^0.4.x` does not accept this version: it needs its own release. The 0.4.x line keeps getting security fixes until a conductor-dev release that accepts 0.5.0 is out. See `CHANGELOG.md`.
+
 **v0.4.0** — a run shows a token estimate first, counts its tokens per phase, and pauses at a cap:
 
 - Every run now has a cap by default (a STANDARD run 120M tokens). At the cap the run saves its state and pauses. It is not failed, no gate is skipped, and `resume --token-cap <n>` goes on.
 - `--token-cap 60M` or `CONDUCTOR_TOKEN_CAP` sets another cap; `--token-cap none` turns it off. See `docs/TOKEN-BUDGET.md`.
 
-A domain plugin that pins `^0.3.x` does not accept this version: it needs its own release. The 0.3.x line keeps getting security fixes until a conductor-dev release that accepts 0.4.0 is out. See `CHANGELOG.md`.
+A domain plugin that pins `^0.3.x` does not accept v0.4.0 or later: it needs its own release. See `CHANGELOG.md`.
 
 **v0.3.1** — a fix release: a guard that reads commands no longer refuses the Gemini validation. Since v0.3.0, runs that passed before can be refused:
 

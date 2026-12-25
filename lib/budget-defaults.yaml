@@ -54,7 +54,9 @@ review_budget:
   # stop-level (below), in which case the run stops with that reason. Both are
   # escalated to the operator (review_budget.escalations); an operator answer
   # (review-budget.py answer --decision authorize_extra_round) gives a
-  # carried-forward gate exactly one more round, and nothing else raises the cap of a
+  # carried-forward gate exactly one more round. Before Phase 3 an unattended run gets one
+  # repair round per gate for stop-level findings that are not CRITICAL (docs/UNATTENDED.md).
+  # Nothing else raises the cap of a
   # given phase and gate id (a gate is identified by the --phase and --gate strings).
   # Env overrides (settings.json "env" block or the shell):
   #   CONDUCTOR_REVIEW_MAX_ROUNDS            every phase
@@ -76,6 +78,12 @@ review_budget:
   # Extra review rounds the operator may authorize per gate, one per answer (0-5).
   # 0 turns the authorize_extra_round answer off.
   max_authorized_extra_rounds: 1
+
+  # Closing reviews (review-budget.py round --closing): the reviews on the code that can close a
+  # must-fix, a stop-level finding an unattended run carried past its repair round (0-20 each).
+  # With none left the must-fix stays open and blocks the release.
+  max_closing_rounds_per_gate: 2
+  max_closing_rounds_per_run: 6
 
   # Findings with these severities never cause a re-dispatch: review-budget.py round
   # records them in review_budget.backlog, they never cost a re-dispatch, and they
