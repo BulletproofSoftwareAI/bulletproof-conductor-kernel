@@ -60,6 +60,19 @@ printf 'echo from-the-other-kernel\n' >"$T/other/scripts/agy-print.sh"
 prompt; CONDUCTOR_KERNEL_ROOT="$T/other" run "$T/good" "$T/plain" conductor-builder "$T/prompt.txt"
 if [ "$RC" -eq 0 ] && has '^from-the-other-kernel$'; then ok "CONDUCTOR_KERNEL_ROOT names the kernel whose helpers run"; else bad "CONDUCTOR_KERNEL_ROOT names the kernel" "rc=$RC out=$OUT"; fi
 
+for SIG in TERM INT HUP; do
+    prompt; printf 'done\n' >"$T/prompt.txt.claims"; rm -f "$T/started"
+    fake waits "touch '$T/started'; exec sleep 5"
+    # Through python: a shell starts a background command with SIGINT ignored.
+    AGY_BIN="$T/waits" python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("bash", ["bash"] + sys.argv[1:])' "$SCRIPT" "$T/plain" conductor-builder "$T/prompt.txt" >/dev/null 2>&1 &
+    PID=$!
+    for _ in $(seq 100); do [ -e "$T/started" ] && break; sleep 0.1; done
+    kill -"$SIG" "$PID"; wait "$PID" 2>/dev/null; RC=$?
+    if [ "$RC" -gt 128 ] && [ ! -e "$T/prompt.txt" ] && [ ! -e "$T/prompt.txt.claims" ]; then ok "SIG$SIG to the script alone: both files are removed"; else bad "SIG$SIG to the script alone" "rc=$RC $(ls "$T")"; fi
+done
+
 HITS="$(grep -n 'CONDUCTOR_KERNEL_ROOT' "$ROOT"/agents/*.md | cut -c1-120)"
 if [ -z "$HITS" ]; then ok "no agent needs CONDUCTOR_KERNEL_ROOT"; else bad "no agent needs CONDUCTOR_KERNEL_ROOT" "$HITS"; fi
 HITS="$(grep -nE '^[[:space:]]*(KERNEL=|(bash|sh|python3)[[:space:]]+"?\$\{?(KERNEL|CONDUCTOR_KERNEL_ROOT))' "$ROOT"/agents/*.md | cut -c1-120)"

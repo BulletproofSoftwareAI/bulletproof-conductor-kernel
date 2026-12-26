@@ -169,7 +169,7 @@ Extract from the response:
 - `summary`: Gemini's assessment text
 - `raw_response`: full Gemini output (for audit trail)
 
-If parsing fails (Gemini didn't follow format), set verdict to PARTIAL and include the raw response for human review. The Claude reviewer's answer always has the form: when `REVIEWER: claude` and you find no verdict, that is an ERROR.
+If parsing fails (Gemini didn't follow format), set verdict to PARTIAL and include the raw response for human review. The Claude reviewer's answer always has the form: when `REVIEWER: claude` and you find no verdict, that is an ERROR. The script has already turned a Claude PASS that names an issue into a FAIL, and one below 100% without an issue into an ERROR.
 
 ### Step 4: Return Structured Result
 

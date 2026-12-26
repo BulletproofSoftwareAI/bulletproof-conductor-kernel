@@ -13,8 +13,9 @@
 # When the project has a conductor-state.json,
 # scripts/review-budget.py runs the helper, ends it at its wall-clock budget and records a budget hit
 # in that file under the gate "gemini-<agent>", <agent> being the part of the name after the
-# last colon. Both files are removed however the script ends, once all three arguments
-# are given: they can hold the evidence of the review.
+# last colon. Once all three arguments are given, both files are removed when the script ends,
+# also when SIGTERM, SIGINT or SIGHUP stops it, but not after SIGKILL: they can hold the
+# evidence of the review.
 #
 # Output: the helper's own (the answer or a VERDICT: ERROR block), then the lines REVIEWER: and
 #         INDEPENDENCE:, and a last line AGY_EXIT=<status>, whoever validated.
@@ -31,8 +32,25 @@ set -u
 
 PROMPT_FILE=""
 REVIEWER=""
-finish() { # finish STATUS
+CHILD=""
+clean() {
     if [ -n "$PROMPT_FILE" ]; then rm -f -- "$PROMPT_FILE" "$PROMPT_FILE.claims"; fi
+}
+# shellcheck disable=SC2329  # the traps call it
+stopped() { # stopped STATUS: clean up, end the helper too
+    clean
+    if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null; fi
+    exit "$1"
+}
+run() { # in the background, because bash runs no trap while it waits for a foreground command
+    "$@" &
+    CHILD=$!
+    wait "$CHILD"
+    RC=$?
+    CHILD=""
+}
+finish() { # finish STATUS
+    clean
     case "$REVIEWER" in
         claude) printf 'REVIEWER: claude\nINDEPENDENCE: same model family as the builder\n' ;;
         agy)
@@ -55,6 +73,10 @@ fi
 PROJECT_ROOT="$1"
 AGENT_SHORT="${2##*:}"
 PROMPT_FILE="$3"
+trap clean EXIT
+trap 'stopped 143' TERM
+trap 'stopped 130' INT
+trap 'stopped 129' HUP
 case "$AGENT_SHORT" in
     '' | *[!A-Za-z0-9._-]*)
         printf 'VERDICT: ERROR\nSUMMARY: not an agent name (letters, digits, dot, dash and underscore)\n'
@@ -101,12 +123,10 @@ STATE="$PROJECT_ROOT/conductor-state.json"
 if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
     PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
     case "$PHASE" in '' | *[!0-9.]*) PHASE=0 ;; esac
-    python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
+    run python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
         --gate "gemini-$AGENT_SHORT" --label gemini-validator -- \
         "${COMMAND[@]}"
-    RC=$?
 else
-    "${COMMAND[@]}"
-    RC=$?
+    run "${COMMAND[@]}"
 fi
 finish "$RC"

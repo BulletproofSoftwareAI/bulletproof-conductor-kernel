@@ -866,8 +866,9 @@ UNDERLYING:
   Claude process validates instead and nothing goes to Google.
   SECURITY.md declares this data-flow explicitly.
   (AS SHIPPED: no data_classification parameter is read or checked, and no audit
-  event is emitted. Any failure — agy missing, kernel not found, call failed — is
-  reported as VERDICT: ERROR, with agy-print.sh exiting 2 or 3.)
+  event is emitted. agy missing is no failure: Claude validates then. Any
+  failure — an installed agy that fails, no agy and no signed-in claude, kernel
+  not found, no usable answer — is reported as VERDICT: ERROR, exit 2 or 3.)
 
 PRE-DISPATCH CHECK (RC-10):
   IF data_classification == "regulated" AND operator_override != true:

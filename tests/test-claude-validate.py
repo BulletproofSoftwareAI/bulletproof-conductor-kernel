@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -32,15 +33,22 @@ box = os.environ["FAKE_BOX"]
 mode = os.environ.get("FAKE_MODE", "answer")
 if sys.argv[1:] == ["auth", "status"]:
     kind = os.environ.get("FAKE_SIGN_IN", "claude.ai")
-    print(json.dumps({"loggedIn": kind != "none", "authMethod": kind}))
+    print(json.dumps({"loggedIn": kind != "none", "authMethod": kind, "apiKeySource": json.loads(os.environ.get("FAKE_KEY_SOURCE", "null"))}))
     sys.exit(kind == "none")
 json.dump({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": sorted(os.environ), "cwd": os.listdir(".")},
           open(os.path.join(box, "call.json"), "w"))
-if mode == "slow":
-    open(os.path.join(box, "pid"), "w").write(str(os.getpid()))
+if mode in ("slow", "detached"):
+    if mode == "detached":
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        open(os.path.join(box, "left"), "w").write(str(left.pid))
+    with open(os.path.join(box, "new"), "w") as f:
+        f.write(str(os.getpid()))
+    os.rename(f.name, os.path.join(box, "pid"))
     time.sleep(60)
 if mode == "garbage":
     print("VERDICT: PASS"); sys.exit(0)
+if mode == "deep":
+    print("[" * 200000); sys.exit(0)
 if mode == "silent":
     sys.exit(0)
 reply = {"type": "result", "subtype": "success", "is_error": False, "session_id": "review-1", "result": "x",
@@ -79,12 +87,15 @@ class Reviewer(unittest.TestCase):
     def agy(self, body='printf "VERDICT: PASS\\nSUMMARY: from gemini\\n"'):
         self.program("agy", f'#!{shutil.which("bash")}\nfor a; do last="$a"; done; printf "%s" "$last" >"$FAKE_BOX/agy-prompt"\n{body}\n')
 
-    def run_it(self, answer=None, **env):
+    def command(self, answer=None, **env):
         base = {"PATH": str(self.t / "bin"), "HOME": str(self.t / "home"), "FAKE_BOX": str(self.t / "box"), "LANG": "en_US.UTF-8",
                 "TMPDIR": str(self.t), "XDG_CACHE_HOME": str(self.t / "cache"), "CONDUCTOR_VALIDATION_BUDGET_SECONDS": "20",
                 "FAKE_ANSWER": json.dumps(GOOD if answer is None else answer)}
-        r = subprocess.run([shutil.which("bash"), str(SCRIPT), str(self.t / "project"), "conductor-builder", str(self.prompt)],
-                           env={**base, **env}, capture_output=True, text=True, timeout=60)
+        return {"args": [shutil.which("bash"), str(SCRIPT), str(self.t / "project"), "conductor-builder", str(self.prompt)],
+                "env": {**base, **env}}
+
+    def run_it(self, answer=None, **env):
+        r = subprocess.run(**self.command(answer, **env), capture_output=True, encoding="utf-8", timeout=60)
         self.lines = r.stdout.splitlines()
         self.assertEqual(self.lines[-1], f"AGY_EXIT={r.returncode}", r.stdout + r.stderr)
         self.assertFalse(self.prompt.exists(), "the prompt file is still there")
@@ -119,6 +130,41 @@ class Reviewer(unittest.TestCase):
         self.run_it({**FAILED, "verdict": "PASS"})
         self.assertEqual(self.lines[0], "VERDICT: FAIL")
 
+    def test_a_pass_with_a_named_issue_is_a_fail(self):
+        self.claude()
+        again = [{"item": "a", "result": "RESOLVED", "reason": "x"}]
+        for name, more in (("full", {}), ("nothing done", {"completion_pct": 0}), ("findings", {"checks": again})):
+            with self.subTest(name):
+                self.prompt.write_text("TASK: x")
+                r = self.run_it({**GOOD, "issues": ["calc.py:2 is a stub"], **more})
+                self.assertEqual((r.returncode, self.lines[0]), (0, "VERDICT: FAIL"), r.stdout)
+                self.assertIn("- calc.py:2 is a stub", self.lines)
+                self.assertIn("counted as FAIL", r.stdout)
+
+    def test_a_pass_below_100_percent_without_a_reason_is_an_error(self):
+        self.claude()
+        for pct in (0, 99):
+            with self.subTest(pct):
+                self.prompt.write_text("TASK: x")
+                self.blocked(self.run_it({**GOOD, "completion_pct": pct}), f"PASS at {pct}%")
+
+    def test_a_pass_may_have_remarks_outside_the_issues(self):
+        self.claude()
+        for issues in ([], ["None."], ["", " none "]):
+            with self.subTest(issues):
+                self.prompt.write_text("TASK: x")
+                self.run_it({**GOOD, "issues": issues, "summary": "A longer name would read better."})
+                self.assertEqual(self.lines[0], "VERDICT: PASS")
+                self.assertEqual(self.lines[self.lines.index("ISSUES:") + 1:][:2], ["- none", ""])
+
+    def test_partial_and_fail_stay_what_they_are(self):
+        self.claude()
+        for verdict in ("PARTIAL", "FAIL"):
+            with self.subTest(verdict):
+                self.prompt.write_text("TASK: x")
+                self.run_it({**FAILED, "verdict": verdict})
+                self.assertEqual(self.lines[0], f"VERDICT: {verdict}")
+
     def test_findings_checked_again(self):
         self.claude()
         checks = [{"item": "a", "result": "RESOLVED", "reason": "x"}, {"item": "b", "result": "REGRESSED", "reason": "y"}]
@@ -129,7 +175,8 @@ class Reviewer(unittest.TestCase):
 
     def test_every_missing_verdict_is_an_error(self):
         self.claude()
-        for mode, words in (("garbage", "no readable answer"), ("silent", "no readable answer"), ("exit9", "exit 9"),
+        for mode, words in (("garbage", "no readable answer"), ("silent", "no readable answer"),
+                            ("deep", "no readable answer"), ("exit9", "exit 9"),
                             ("is_error", "Credit limit")):
             with self.subTest(mode):
                 self.prompt.write_text("TASK: x")
@@ -171,6 +218,101 @@ class Reviewer(unittest.TestCase):
                 self.prompt.write_text("TASK: x")
                 self.blocked(self.run_it(FAKE_SIGN_IN=kind), "not signed in with a Claude subscription", "claude auth login")
                 self.assertFalse((self.t / "box" / "call.json").exists(), "it was asked all the same")
+
+    def test_a_stored_key_beside_the_sign_in_is_refused(self):
+        self.claude()
+        for source in ("/login managed key", "something new", True):
+            for kind in ("claude.ai", "oauth_token"):
+                with self.subTest((source, kind)):
+                    self.prompt.write_text("TASK: x")
+                    self.blocked(self.run_it(FAKE_SIGN_IN=kind, FAKE_KEY_SOURCE=json.dumps(source)), "API key", "metered")
+                    self.assertFalse((self.t / "box" / "call.json").exists(), "it was asked all the same")
+        self.prompt.write_text("TASK: x")
+        self.run_it(FAKE_KEY_SOURCE='""')
+        self.assertEqual(self.lines[0], "VERDICT: PASS")
+
+    def test_any_alphabet_under_any_locale(self):
+        self.claude()
+        for state in (False, True):  # without and with the budget runner
+            with self.subTest(state):
+                if state:
+                    (self.t / "project" / "conductor-state.json").write_text(json.dumps({"current_phase": {"number": 3}, "tier": "MINOR"}))
+                self.prompt.write_text("TASK: x")
+                r = self.run_it({**GOOD, "summary": "\u4e2d\u6587"}, PYTHONIOENCODING="latin-1")
+                self.assertEqual((r.returncode, self.lines[0]), (0, "VERDICT: PASS"), r.stdout + r.stderr)
+                self.assertIn("SUMMARY: \u4e2d\u6587", self.lines)
+
+    def test_a_fault_of_its_own_is_an_error(self):
+        self.claude()
+        (self.t / "tempfile.py").write_text("def __getattr__(name):\n    raise OSError('no place')\n")
+        self.blocked(self.run_it(PYTHONPATH=str(self.t)), "OSError")
+
+    def folders(self):
+        return sorted(p.name for p in self.t.glob("claude-validate.*"))
+
+    def test_a_detached_process_does_not_hold_the_time_out(self):
+        self.claude()
+        began = time.monotonic()
+        r = self.run_it(FAKE_MODE="detached", CONDUCTOR_VALIDATION_BUDGET_SECONDS="2")
+        took = time.monotonic() - began
+        try:
+            os.kill(int((self.t / "box" / "left").read_text()), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.blocked(r, "killed after 2 s")
+        self.assertLess(took, 15)
+        self.assertEqual(self.folders(), [])
+
+    def test_a_signal_leaves_no_file_folder_or_process(self):
+        self.claude()
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            for group in (True, False):
+                with self.subTest((number, group)):
+                    self.prompt.write_text("TASK: x")
+                    claims = Path(f"{self.prompt}.claims")
+                    claims.write_text("done")
+                    pid = self.t / "box" / "pid"
+                    pid.unlink(missing_ok=True)
+                    p = subprocess.Popen(**self.command(FAKE_MODE="slow"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         start_new_session=True)
+                    self.addCleanup(self.end, p)
+                    self.until(pid.exists)
+                    (os.killpg if group else os.kill)(p.pid, number)
+                    self.assertEqual(p.wait(20), 128 + number)
+                    self.assertEqual((self.prompt.exists(), claims.exists()), (False, False))
+                    self.until(lambda: not self.folders())
+                    self.until(lambda: not self.runs(int(pid.read_text())))
+
+    def test_a_stop_by_the_runner_leaves_no_folder(self):
+        self.claude()
+        (self.t / "project" / "conductor-state.json").write_text(json.dumps({"current_phase": {"number": 3}, "tier": "STANDARD"}))
+        for _ in range(3):  # whether the runner or the script itself is first differs from time to time
+            self.prompt.write_text("TASK: x")
+            self.run_it(FAKE_MODE="slow", CONDUCTOR_VALIDATION_BUDGET_SECONDS="2")
+            self.assertEqual(self.folders(), [])
+
+    @staticmethod
+    def end(process):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        process.wait()
+
+    @staticmethod
+    def runs(pid):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+    def until(self, true):
+        for _ in range(100):
+            if true():
+                return
+            time.sleep(0.1)
+        self.fail("still not so after 10 s")
 
     def test_neither_program(self):
         self.blocked(self.run_it(), "claude program was not found")

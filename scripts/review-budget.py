@@ -1919,6 +1919,9 @@ def cmd_run(a):
     # to turn that verdict into a timeout.
     self_reported = rc != 0 and bool(BUDGET_LINE_RE.search(stdout))
     hit = timed_out or self_reported
+    for stream in (sys.stdout, sys.stderr):  # the validator's text was read as UTF-8 and can hold any letter
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if not hit:  # nothing to record
         stop_signals_act()
 

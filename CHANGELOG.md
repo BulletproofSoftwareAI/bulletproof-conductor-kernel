@@ -10,6 +10,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **Every validation names its reviewer**: `validator`, `validator_model` and `independence`. For Claude the report says "same model family as the builder".
 - **`CONDUCTOR_VALIDATOR`** (`agy` or `claude`) chooses the reviewer. An installed `agy` that fails is still an ERROR and never replaced by itself; the message names this setting.
 - The Claude reviewer's tokens count toward the run's token cap.
+- A Claude PASS that names an issue counts as FAIL, and one below 100% without an issue as ERROR. An API key stored beside the subscription sign-in is refused.
 
 ### Changed
 
