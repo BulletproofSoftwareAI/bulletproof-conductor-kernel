@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -199,6 +200,11 @@ def dispatch(p, prompt="MODE: implement-only\nPLAN: docs/plans/add.md\nBuild it.
                    "tool_input": {"subagent_type": agent, "prompt": prompt}}, "--dispatch")
 
 
+def printed(text):
+    """The commands of the kernel's scripts that a message prints, each between backticks."""
+    return re.findall(r"`(python3 [^`]*)`", text)
+
+
 def test_red():
     with tempfile.TemporaryDirectory() as t:
         p = project(t)
@@ -237,6 +243,23 @@ def test_red():
             code, out, err = design(p, "--red")
             check(f"red: a reference proposed before stays ({msg})", get(p, "BRD-tracker.json")["requirements"] == old, out + err)
         put(p, "conductor-state.json", state())
+        put(p, "BRD-tracker.json", {"requirements": [{"id": "REQ-1", **both}, {"id": "REQ-2"}]})
+        for damaged in ("not json", "{\"requirements\": 1}"):
+            put(p, ".conductor/runs/design-refs.json", damaged)
+            code, out, err = design(p, "--red")
+            check(f"red: a damaged list of references says what to do ({damaged})",
+                  code == 0 and "delete .conductor/runs/design-refs.json" in out and "BRD-tracker.json" in out, out + err)
+        (p / ".conductor/runs/design-refs.json").unlink()
+        code, out, err = design(p, "--red")
+        check("red: with that file deleted the next run is whole again",
+              code == 0 and "no unconfirmed legal_refs" not in out and (p / ".conductor/runs/design-refs.json").is_file(), out + err)
+        # a reference of an earlier run that a rule of this run names too, and then drops, is this run's to take out
+        write_design(p, [{**r, "legal_refs": ["law:Art.6"]} if r["id"] == "SEC-1" else r for r in RULES])
+        design(p, "--red")
+        write_design(p, RULES)
+        code, out, err = design(p, "--red")
+        check("red: an earlier run's reference goes once a rule of this run named and dropped it",
+              "law:Art.6" not in get(p, "BRD-tracker.json")["requirements"][0]["legal_refs"], out + err)
         odd = [{"id": "REQ-1", "legal_refs": ["law:Art.17.1", "law:Art.6"], "legal_refs_proposed": ["law:Art.6 "]},
                {"id": "REQ-2", "legal_refs": "law:Art.6", "legal_refs_proposed": None}]
         put(p, "BRD-tracker.json", {"requirements": odd})
@@ -507,7 +530,16 @@ def test_lost_rounds():
         check("lost rounds: Phase 3 is denied when the phase history shows them", dec == "deny" and "review_budget" in why, why)
         dec, why, _, _ = write_hook(p, state(3, phase_history=planned, review_budget={}))
         check("lost rounds: also with an empty block", dec == "deny" and "review_budget" in why, why)
-        check("lost rounds: the message names the way out", "round --phase 2 --gate" in why, why)
+        check("lost rounds: the message names the earlier copy, then the way out",
+              0 < why.find("earlier copy of the state file") < why.find("--phase 2 --gate"), why)
+        cmds = printed(why)
+        put(p, "found.json", [])
+        put(p, "conductor-state.json", state(2, phase_history=planned))
+        ran = sh("bash", "-c", cmds[0].replace("<gate>", "post_ciso").replace("<agent>", "ciso").replace(
+            "<file>", str(p / "found.json"))) if len(cmds) == 1 else (None, "", why)
+        late = get(p, "conductor-state.json")
+        check("lost rounds: the command of the refusal runs, then Phase 3 starts",
+              ran[0] == 0 and write_hook(p, {**late, "current_phase": {"number": 3}})[0] is None, ran)
         for bad in ("x", {"2:g": 1}):
             dec, why, _, _ = write_hook(p, state(3, phase_history=planned, review_budget={"gates": bad}))
             check(f"lost rounds: damaged gates ({bad!r}) are no proof of rounds", dec == "deny" and "review_budget.gates" in why, why)
@@ -536,6 +568,19 @@ def test_lost_rounds():
         design(p, "--red")
         dec, why, _, _ = write_hook(p, state(3))
         check("lost rounds: Phase 3 is denied when a recorded test names a finding", dec == "deny" and named in why, why)
+        cmds = [c for c in printed(why) if c.endswith("--red")]
+        kept = get(p, "conductor-state.json")
+        (p / "conductor-state.json").unlink()
+        dec, late, _, _ = write_hook(p, state(3))
+        check("lost rounds: a first state file that says Phase 3 is not told the way out of Phase 2",
+              dec == "deny" and "earlier copy" in late and "another id" not in late, late)
+        put(p, "conductor-state.json", kept)
+        write_design(p, [{**RULES[0], "id": "SEC-9"}, *RULES[1:]])
+        ran = sh("bash", "-c", cmds[0]) if cmds else (None, "", why)
+        check("lost rounds: while the run is in Phase 2 the refusal names the way out, and it works",
+              "another id" in why and ran[0] == 0 and write_hook(p, state(3))[0] is None, ran)
+        write_design(p, [{**RULES[0], "findings": [named]}, *RULES[1:]])
+        design(p, "--red")
         put(p, "conductor-state.json", must_fix_state(3, "resolved"))
         put(p, "src/app.py", CODE)
         design(p, "--green")
@@ -544,6 +589,11 @@ def test_lost_rounds():
         put(p, "conductor-state.json", state(3))
         code, out, err = gate(p)
         check("lost rounds: they do not back pre_release", code == 1 and "review_budget" in out + err, (code, out, err))
+        check("lost rounds: from Phase 3 on only the earlier copy or a new run is named",
+              "earlier copy" in out and "another id" not in out, out)
+        put(p, "conductor-state.json", {**state(3), "review_budget": None})
+        out = gate(p)[1]
+        check("lost rounds: null is told the same", "earlier copy" in out and "is null" in out, out)
         put(p, "conductor-state.json", must_fix_state(3, "resolved"))
         check("lost rounds: the block put back, pre_release is backed", gate(p)[0] == 0, gate(p))
 

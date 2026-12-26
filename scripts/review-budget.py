@@ -233,6 +233,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -535,7 +536,7 @@ def _is_count(v):
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 
-def check_budget_block(state, state_path):
+def _check_block(state, state_path):
     """Raise UsageError unless review_budget is absent or the shape this script writes.
 
     A corrupt block is a state error (exit 2), never repaired here: replacing a gate entry or
@@ -545,7 +546,7 @@ def check_budget_block(state, state_path):
     rb = state["review_budget"]
     where = f"{state_path}: review_budget"
     if not isinstance(rb, dict):
-        raise UsageError(f"{where} is not a JSON object")
+        raise UsageError(f"{where} is {'null' if rb is None else 'not a JSON object'}")
     for key, kind, name in (("gates", dict, "object"), ("open_items", list, "list"),
                             ("cap_hits", list, "list"), ("escalations", list, "list"),
                             ("authorizations", list, "list"), ("backlog", list, "list")):
@@ -747,28 +748,73 @@ def check_budget_block(state, state_path):
                                  f"open_items has no open must-fix for it")
 
 
-REVIEWED_TIERS = ("STANDARD", "MAJOR", "CRITICAL")  # tiers whose Phase 2 ends with reviews
 PUT_BACK = ("put review_budget back from an earlier copy of the state file (git history, for example) and never write "
             "one by hand; without such a copy, start a new run (docs/UNATTENDED.md)")
-HISTORY_SHOWS = "the phase history says that Phase 2, which ends with reviews, was completed"
-REVIEW_NOW = ("if these reviews were never recorded (a run raised to a higher tier, or one without a working review "
-              "budget), have a reviewer review the Phase 2 design now and record it: review-budget.py round --phase 2 "
-              "--gate <gate> --reviewer <agent> --findings <file>. If they were recorded, ")
+NULL_OUT = "take the key review_budget out of the state file"
+
+
+def _command(script, args):
+    """A kernel command as a message prints it: it runs as it stands, from any folder."""
+    return f"`python3 {shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), script))} {args}`"
+
+
+def _reviewed_tier(state):
+    """Whether Phase 2 ends with reviews in the state's tier, read as record-run.py reads it (_tier_of): `tier`, else
+    governance.conductor_tier; an unknown or absent one counts as MAJOR."""
+    tier = state.get("tier")
+    if (tier is None or tier is False) and isinstance(state.get("governance"), dict):
+        tier = state["governance"].get("conductor_tier")
+    return not (isinstance(tier, str) and tier.replace("\x00", "").rstrip("\n") in ("MINOR", "TRIVIAL"))
+
+
+def _run_names(state):
+    return [state[k] for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
+            if isinstance(state.get(k), str) and state[k]]  # as record-run.py names the run of a record
+
+
+def _left_of_reviews(rb):
+    """The gate that a part of the block without its gates still names; a validation that ran out of time is no review."""
+    part = {k: [e for e in rb.get(k) or [] if isinstance(e, dict)] if isinstance(rb.get(k) or [], list) else []
+            for k in ("cap_hits", "escalations", "backlog", "open_items")}
+    timed = [h for h in part["cap_hits"] if h.get("kind") == "validation_time"]
+    ids = [i for h in timed if isinstance(h.get("finding_ids"), list) for i in h["finding_ids"]]
+    stop = rb.get("stopped") if not any(h.get("action") == "stop" for h in timed) else None
+    left = [*[h for h in part["cap_hits"] if h not in timed], *part["escalations"], *part["backlog"],
+            *[i for i in part["open_items"] if i.get("id") not in ids], *([stop] if isinstance(stop, dict) else [])]
+    return f"{left[0].get('phase')}:{left[0].get('gate')}" if left else None
+
+
+def _audit_copy_has_rounds(project, run):
+    """Whether the audit emitter's copy of an earlier state is of this run and holds review rounds."""
+    try:
+        with open(os.path.join(project, ".conductor-cache", "prior_state.json"), encoding="utf-8") as f:
+            kept = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return False  # it is there only with an audit sink, and backs nothing
+    rb = kept.get("review_budget") if isinstance(kept, dict) else None
+    return isinstance(rb, dict) and bool(rb.get("gates")) and _run_names(kept)[:1] != [] and _run_names(kept)[0] in run
 
 
 def lost_rounds(state, project):
-    """What shows that the run had review rounds although its review_budget holds no gate; None when nothing does.
+    """(what shows that the run had review rounds although its review_budget holds no gate, the way out besides an
+    earlier copy: "review", "finding" or ""); (None, "") when nothing does.
 
-    A run before its first review has no block either, so the block cannot say that it was taken out. Two other
-    records can: the phase history (Phase 2 was completed, in the domain dev and a tier with reviews) and a recorded
-    design test of this run that names a finding. The second comes first, because it is no gap in the records: a
-    finding was there. A state without an id and start time cannot tell its record from an older run's, so there the
-    record says nothing. They catch mistakes, not a forged state. record-run.py asks through lost_message."""
+    A run before its first review has no block either, so the block cannot say that it was taken out. Other records
+    can: what is left of the block, the audit emitter's copy of an earlier state, a recorded design test of this run
+    that names a finding, and the phase history (Phase 2 was completed, in the domain dev and a tier with reviews).
+    The history comes last, because it alone also fits a run whose reviews were never recorded. A state without an id
+    and start time cannot tell its files from an older run's, so there they say nothing. These records catch mistakes,
+    not a forged state. record-run.py asks through lost_message."""
     rb = state.get("review_budget")
-    if isinstance(rb, dict) and rb.get("gates"):
-        return None
-    run = [state[k] for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
-           if isinstance(state.get(k), str) and state[k]]  # as record-run.py names the run of a record
+    rb = rb if isinstance(rb, dict) else {}
+    if rb.get("gates"):
+        return None, ""
+    left = _left_of_reviews(rb)
+    if left:
+        return f"what is left of it names the review gate {left}", ""
+    run = _run_names(state)
+    if run and _audit_copy_has_rounds(project, run):
+        return ".conductor-cache/prior_state.json, the audit copy of an earlier state of this run, holds some", ""
     try:
         record = {}
         if run:
@@ -777,35 +823,61 @@ def lost_rounds(state, project):
     except FileNotFoundError:
         record = {}
     except (OSError, ValueError, RecursionError):
-        return ".conductor/runs/design-red.json, which can show one, cannot be read"
+        return ".conductor/runs/design-red.json, which can show one, cannot be read", ""
     rules = record.get("rules") if isinstance(record, dict) else None
     for r in rules.values() if isinstance(rules, dict) else []:
         if isinstance(r, dict) and r.get("workflow") in run and isinstance(r.get("findings"), list) and r["findings"]:
-            return f"a recorded design test names the review finding {r['findings'][0]}"
+            return f"a recorded design test names the review finding {r['findings'][0]}", "finding"
     domain, history = state.get("domain"), state.get("phase_history")
-    if state.get("tier") in REVIEWED_TIERS and (domain is None or str(domain).strip().lower() in ("", "dev")):
+    if _reviewed_tier(state) and (domain is None or str(domain).strip().lower() in ("", "dev")):
         for h in history if isinstance(history, list) else []:
             if (isinstance(h, dict) and h.get("completed_at") and PHASE_RE.match(str(h.get("phase")))
                     and 2 <= float(h["phase"]) < 3):
-                return HISTORY_SHOWS
-    return None
+                return "the phase history says that Phase 2, which ends with reviews, was completed", "review"
+    return None, ""
 
 
-def lost_message(state, project):
-    """What lost_rounds finds, with the way out of it; None when nothing is lost."""
-    why = lost_rounds(state, project)
-    return why and (f"review_budget holds no review round, but {why}: "
-                    f"{REVIEW_NOW if why == HISTORY_SHOWS else ''}{PUT_BACK}")
+def lost_message(state, state_path, phase):
+    """What lost_rounds finds, with the way out of it; None when nothing is lost. An earlier copy comes first: the
+    other ways are for a run that lost nothing. `phase` is the one the run is in, None when it names none."""
+    path = os.path.abspath(state_path)
+    why, way = lost_rounds(state, os.path.dirname(path))
+    if not why:
+        return None
+    other = ""
+    if way == "review":
+        other = (". Only if no review of this run was ever recorded (a run raised to a higher tier, or one without a "
+                 f"working review budget): {NULL_OUT + ', ' if state.get('review_budget', {}) is None else ''}have a "
+                 "reviewer review the Phase 2 design now and record it with " + _command(
+                     "review-budget.py", f"round --state {shlex.quote(path)} --phase 2 --gate <gate> --reviewer <agent> "
+                                         "--findings <file>"))
+    elif way == "finding" and (phase or 0) < 3:
+        other = (". Only if no review was recorded yet and the rule named the finding too early: give the rule another "
+                 "id, take the finding out of its `findings` and, still in Phase 2, run " + _command(
+                     "record-run.py", f"design --project {shlex.quote(os.path.dirname(path))} --red"))
+    return f"review_budget holds no review round, but {why}: {PUT_BACK}{other}"
+
+
+def check_budget_block(state, state_path):
+    """_check_block, and what to do about the damage it finds."""
+    try:
+        _check_block(state, state_path)
+    except UsageError as e:
+        if state["review_budget"] is not None:
+            raise UsageError(f"{e}: {PUT_BACK}")
+        raise UsageError(f"{e}: " + (lost_message(state, state_path, _state_phase(state)) or
+                                     f"no review of this run is recorded yet: {NULL_OUT}, the first review round "
+                                     "writes it"))
 
 
 def _check_lost_rounds(state, state_path, phase=None):
     """Raise UsageError when the review rounds were taken out of the state: it would read as a run without
     findings, and its gates would get fresh rounds. A round of Phase 2 (`phase`) may be recorded when only the
-    phase history shows the loss: it is the review that is missing."""
-    project = os.path.dirname(os.path.abspath(state_path))
-    if phase is not None and 2 <= float(phase) < 3 and lost_rounds(state, project) == HISTORY_SHOWS:
+    phase history shows the loss: the review that is missing may never have been recorded."""
+    if (phase is not None and 2 <= float(phase) < 3
+            and lost_rounds(state, os.path.dirname(os.path.abspath(state_path)))[1] == "review"):
         return
-    why = lost_message(state, project)
+    why = lost_message(state, state_path, _state_phase(state))
     if why:
         raise UsageError(f"{state_path}: nothing is recorded: {why}")
 
@@ -2190,7 +2262,7 @@ def cmd_report(a):
     rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
     items, hits, stopped = rb.get("open_items") or [], rb.get("cap_hits") or [], rb.get("stopped")
     escalations, auths = rb.get("escalations") or [], rb.get("authorizations") or []
-    lost = lost_message(state, os.path.dirname(os.path.abspath(a.state)))
+    lost = lost_message(state, a.state, _state_phase(state))
     if a.format == "json":
         print(json.dumps({**({"missing": lost} if lost else {}), "stopped": stopped, "open_items": items, "cap_hits": hits,
                           "escalations": escalations, "authorizations": auths,

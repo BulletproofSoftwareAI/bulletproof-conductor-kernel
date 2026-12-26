@@ -616,7 +616,7 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any], now=None) -> tup
         try:
             rec = json.loads(rec_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            reasons.append(f"no recorded run of `{name}` (run scripts/record-run.py record)")
+            reasons.append(f"no recorded run of `{name}` (run `{SELF} record`)")
             continue
         except (OSError, ValueError, RecursionError) as exc:
             reasons.append(f"the recorded run of `{name}` cannot be read: {type(exc).__name__}")
@@ -627,7 +627,7 @@ def judge_gate(project: Path, gate: str, gates: dict[str, Any], now=None) -> tup
         if rec.get("argv") != checks[name]["argv"] or rec.get("kind") != "command" or rec.get("declared") is not True \
                 or rec.get("timeout_s") != checks[name]["timeout_s"]:
             reasons.append(f"the recorded run of `{name}` is not a run of the declared check (record it with "
-                           f"`record-run.py record`, not `exec`)")
+                           f"`{SELF} record`, not `exec`)")
             continue
         try:
             out = (runs / f"{name}.out").read_bytes()
@@ -933,10 +933,17 @@ def _lost_rounds(project: Path, state: dict[str, Any]) -> list[str]:
     """Without its review rounds a run reads as one without findings; review-budget.py says when they are lost."""
     module = _load_module(KERNEL_ROOT / "scripts" / "review-budget.py", "review_budget")
     try:
-        module.check_budget_block(state, "the state file")  # a damaged block is no proof that it holds rounds
+        path, disk = _run_state(project)
+    except RunError:
+        path, disk = None, {}
+    path = os.path.abspath(path or project / STATE_FILES[0])
+    try:
+        module.check_budget_block(state, path)  # a damaged block is no proof that it holds rounds
     except module.UsageError as exc:
-        return [f"{exc}: {module.PUT_BACK}"]
-    why = module.lost_message(state, str(project))
+        return [str(exc)]
+    # a write that enters Phase 3 has not landed: the run is still in the phase on disk
+    same = bool(disk) and _identity(disk) in (_identities(state) or [""])
+    why = module.lost_message(state, path, _phase(disk if same else state))
     return [why] if why else []
 
 
@@ -1336,7 +1343,7 @@ def _judge_dispatch(path: Path, prompt: str) -> tuple[list[str], str, str]:
             same = False
         if not same:
             reasons.append(f"the plan {plan} is not accepted as it is now: read it, then run "
-                           f"`{SELF} accept-plan --plan {plan}`")
+                           f"`{SELF} accept-plan --plan {shlex.quote(plan)}`")
     if reasons and finished:
         reasons.append("the state says the workflow is finished, but its design was never recorded passing, so it is "
                        "judged like a running one: finish it, or start a new workflow")
@@ -1461,7 +1468,12 @@ def _named_refs(project: Path, rules: dict[str, dict[str, Any]], state: dict[str
     if not _identities(state):
         return {}
     with _locked(project):
-        kept = _load_record(project, "design-refs.json", "requirements")
+        try:
+            kept = _load_record(project, "design-refs.json", "requirements")
+        except RunError as exc:
+            raise RunError(f"{exc}: delete .conductor/runs/design-refs.json and run `{SELF} design --red` again. What the "
+                           "rules had named until then is lost with it: a person takes an unconfirmed reference that no "
+                           "rule names any more out of both lists in BRD-tracker.json") from None
         named = {q: list(e["legal_refs"]) for q, e in kept.items()
                  if _same_run(e, state) and isinstance(e.get("legal_refs"), list)}
         for rule in rules.values():
@@ -1478,8 +1490,8 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]], state: d
 
     A copied reference also goes into legal_refs_proposed: an agent chose it. A person confirms it by taking it out
     of that list; it stays in legal_refs, so a later run does not propose it again. An unconfirmed reference that a
-    rule of this workflow named for the requirement and none names any more is taken out of both lists; a confirmed
-    one, and one that an earlier workflow proposed, is never taken out."""
+    rule of this workflow named for the requirement and none names any more is taken out of both lists, also when an
+    earlier workflow had proposed it first; a confirmed one, and one that only an earlier workflow named, never is."""
     path = project / "BRD-tracker.json"
     try:
         tracker = json.loads(path.read_text(encoding="utf-8"))
@@ -1557,8 +1569,8 @@ def cmd_design(args: argparse.Namespace) -> int:
             if had:
                 problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} passes on the code, but the rule has a "
                                 f"failing run from before it, with the test {red[rid].get('test')!r}: put the rule and "
-                                "its test back as they were (name, text, kind and findings count) and run `design "
-                                f"--green`, or {TAKE_OUT}")
+                                f"its test back as they were (name, text, kind and findings count) and run `{SELF} "
+                                f"design --green`, or {TAKE_OUT}")
             elif entry["result"] != ("passed" if passes else "failed"):
                 hint = "" if want or entry["result"] != "passed" else \
                     ("; it must fail before the code: if the code that meets it was written in this run, "
@@ -1812,7 +1824,7 @@ def _hook(args: argparse.Namespace) -> int:
         target = Path(file_path)
         if pre:
             return refuse(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
-                          f"written by scripts/record-run.py only. Record a run with `scripts/record-run.py record`.")
+                          f"written by scripts/record-run.py only. Record a run with `{SELF} record`.")
         aside = target.with_name(f"{target.name}.tampered-{int(time.time())}")
         fate = f"the written file was moved to {aside.name} and does not count"
         try:
@@ -1822,8 +1834,7 @@ def _hook(args: argparse.Namespace) -> int:
             fate = (f"the written file could not be moved aside ({exc.strerror or type(exc).__name__}): delete it, or "
                     f"it may be taken for a recorded run")
         return _block(f"CODE GATE BOOKKEEPING REFUSED (W4-9): {target.name} under {gates_cfg['runs_dir']} is "
-                      f"written by scripts/record-run.py only; {fate}. Record a run with `scripts/record-run.py "
-                      f"record`.")
+                      f"written by scripts/record-run.py only; {fate}. Record a run with `{SELF} record`.")
     real = Path(file_path).resolve()
     canon = {n.casefold(): n for n in STATE_FILES}  # case-insensitive file systems: one file, two spellings
     target = canon.get(real.name.casefold())

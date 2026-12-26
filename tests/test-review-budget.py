@@ -39,6 +39,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -2198,7 +2199,7 @@ for msg, state in (("by the phase history", without_block(PLANNED)), ("by a desi
     refused(call(["backlog", "check", "--state", state]), state, before, f"gone: backlog check, shown {msg}", "review_budget")
     r = review(state, [], phase="3", gate="post_qa")
     refused(r, state, before, f"gone: a round, shown {msg}", "earlier copy of the state file")
-    check(("round --phase 2 --gate" in r[2]) == (msg != "by a design record"), f"gone: the way out is named when it is open, shown {msg}", r[2])
+    check(("--phase 2 --gate" in r[2]) == (msg != "by a design record"), f"gone: the way out is named when it is open, shown {msg}", r[2])
     r = call(["report", "--state", state])
     check(r[0] == 0 and "None: no review gate" not in r[1] and "review rounds are missing" in r[1], f"gone: the report says so, shown {msg}", r)
     r = json.loads(call(["report", "--state", state, "--format", "json"])[1])
@@ -2232,6 +2233,117 @@ for red in ({"rules": {"SEC-1": {"workflow": "", "findings": ["2:g:S1"]}}}, "not
     check(got == [0, "PASS"], "gone: a design record says nothing about a run without an identity", got)
 state = without_block(red="not json")
 refused(call(["backlog", "check", "--state", state]), state, raw(state), "gone: a design record that cannot be read", "design-red.json")
+
+
+def printed(text):
+    """The commands of these scripts that a message prints, each between backticks."""
+    return re.findall(r"`(python3 [^`]*)`", text)
+
+
+def run_printed(command, folder, findings=()):
+    """Run a printed command in a shell, in another folder than the project, with its placeholders filled in."""
+    ff = findings_file(folder, {"findings": list(findings), "resolved": []})
+    for name, value in (("<gate>", "post_architect"), ("<agent>", "conductor-kernel:critic"), ("<file>", shlex.quote(ff))):
+        command = command.replace(name, value)
+    r = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True, timeout=60, env=clean_env())
+    return r.returncode, r.stdout, r.stderr
+
+
+# The command a refusal prints runs as it stands, also for a project whose path has a space
+for source in ("the refused round", "the refused backlog check", "the report", "the JSON report"):
+    old = without_block(PLANNED, current_phase={"number": 4})
+    folder = os.path.join(os.path.dirname(old), "my project")
+    os.mkdir(folder)
+    state = shutil.move(old, os.path.join(folder, "conductor-state.json"))
+    text = {"the refused round": lambda: review(state, [], phase="4", gate="post_qa")[2],
+            "the refused backlog check": lambda: call(["backlog", "check", "--state", state])[2],
+            "the report": lambda: call(["report", "--state", state])[1],
+            "the JSON report": lambda: json.loads(call(["report", "--state", state, "--format", "json"])[1])["missing"]}[source]()
+    cmds = printed(text)
+    r = run_printed(cmds[0], folder) if len(cmds) == 1 else ("no command", text)
+    check(r[0] == 0 and "REVIEW-BUDGET: PASS" in r[1] and call(["backlog", "check", "--state", state])[0] == 0,
+          f"command: the one of {source} runs and the run goes on", r)
+    check(0 < text.find("earlier copy of the state file") < text.find("--phase 2 --gate") and "Only if no review" in text,
+          f"command: {source} names the earlier copy first, a new round only for a run that never recorded one", text)
+# A finding named before the first review: the way out is named only while it is open
+for phase, open_ in ((2, True), (3, False), (4, False)):
+    state = without_block(red=RED, current_phase={"number": phase})
+    text = call(["backlog", "check", "--state", state])[2]
+    check(("another id" in text and any(" design " in c and c.endswith("--red") for c in printed(text))) == open_
+          and "earlier copy of the state file" in text and "--phase 2 --gate" not in text,
+          f"way out: a finding named too early, {'named' if open_ else 'not named'} in Phase {phase}", text)
+# Other records of the run that held a review: no fresh round, whatever the phase history says
+ROUND = {"gates": {"3:security_impl": {"rounds_used": 1, "status": "stopped"}}, "stopped": {"reason": "S1 (CRITICAL)"}}
+CAP = {"kind": "review_rounds", "phase": "3", "gate": "security_impl", "action": "carry_forward", "finding_ids": ["S1"]}
+
+
+def snapshot(path, kept):
+    os.makedirs(os.path.join(os.path.dirname(path), ".conductor-cache"), exist_ok=True)
+    with open(os.path.join(os.path.dirname(path), ".conductor-cache", "prior_state.json"), "w", encoding="utf-8") as f:
+        f.write(kept if isinstance(kept, str) else json.dumps(kept))
+    return path
+
+
+for msg, state in (("the audit copy of its state", snapshot(without_block(PLANNED), {"workflow_id": "wf-1", "review_budget": ROUND})),
+                   ("that copy, without a phase history", snapshot(without_block(), {"workflow_id": "wf-1", "review_budget": ROUND})),
+                   ("a cap hit left in the block", without_block(PLANNED, left={"cap_hits": [CAP]})),
+                   ("a cap hit, without a phase history", without_block(left={"cap_hits": [CAP]})),
+                   ("a carried finding left in the block", without_block(PLANNED, left={"open_items": [
+                       {"id": "S1", "phase": "3", "gate": "security_impl", "status": "open"}]}))):
+    r = review(state, [])
+    refused(r, state, raw(state), f"proof: a fresh Phase 2 round against {msg}", "earlier copy of the state file")
+    check("--phase 2 --gate" not in r[2], f"proof: no fresh round is offered against {msg}", r[2])
+for msg, state in (("the audit copy of another run", snapshot(without_block(), {"workflow_id": "wf-0", "review_budget": ROUND})),
+                   ("an audit copy without a review", snapshot(without_block(), {"workflow_id": "wf-1"})),
+                   ("an unreadable audit copy", snapshot(without_block(), "not json")),
+                   ("a validation that ran out of time", without_block(left={
+                       "open_items": [{"id": "V-1", "phase": "2", "gate": "g", "status": "open"}],
+                       "cap_hits": [{"kind": "validation_time", "phase": "2", "gate": "g", "action": "carry_forward", "finding_ids": ["V-1"]}]}))):
+    r = review(state, [])
+    check(word(r) == "PASS", f"proof: {msg} is none", r)
+state = must_fix()
+edit(state, lambda st: st["review_budget"].pop("gates"))
+r = review(state, [])
+refused(r, state, raw(state), "proof: a must-fix left without its gate", "earlier copy of the state file")
+state = started(phase=3)
+got = [word(review(state, [dict(S1, severity="CRITICAL")], phase="3", gate="security_impl")) for _ in range(3)]
+check("STOP" in got, "proof: control, the CRITICAL stopped the run", got)
+edit(state, lambda st: (st["review_budget"].pop("gates"), st["review_budget"].update(stopped=None)))
+r2 = review(state, [])
+refused(r2, state, raw(state), "proof: a CRITICAL that stopped the run, its stop taken out", "earlier copy of the state file")
+# The tier is read as record-run.py reads it: a missing or unknown one is not a reason to look away
+spec = importlib.util.spec_from_file_location("record_run_tier", os.path.join(ROOT, "scripts", "record-run.py"))
+RR = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(RR)
+for values in ({"tier": "standard"}, {"tier": None}, {"tier": "HUGE"}, {"tier": 3}, {"tier": "STANDARD\n"}, {"tier": "MINOR\n"},
+               {"tier": "TRIVIAL"}, {"tier": "minor"}, {"tier": None, "governance": {"conductor_tier": "MINOR"}},
+               {"tier": False, "governance": {"conductor_tier": "MAJOR"}}, {"tier": "", "governance": {"conductor_tier": "MINOR"}},
+               {"tier": None, "governance": "MINOR"}):
+    state = without_block(PLANNED, **values)
+    reviewed = RR._tier_of(state_of(state)) in RR.BLOCKING_TIERS
+    r = call(["backlog", "check", "--state", state])
+    check(r[0] == (2 if reviewed else 0), f"tier: {values} is judged as the design gate judges it", (reviewed, r))
+state = without_block(PLANNED)
+edit(state, lambda st: st.pop("tier"))
+refused(call(["backlog", "check", "--state", state]), state, raw(state), "tier: a state without one", "phase history")
+# review_budget: null
+state = without_block(PLANNED[:1])
+edit(state, lambda st: st.update(review_budget=None))
+r = review(state, [])
+refused(r, state, raw(state), "null: before the first review", "take the key review_budget out of the state file")
+check("earlier copy" not in r[2], "null: before the first review no earlier copy is asked for", r[2])
+edit(state, lambda st: st.pop("review_budget"))
+check(word(review(state, [])) == "PASS", "null: the advice helps before the first review")
+state = without_block(PLANNED)
+edit(state, lambda st: st.update(review_budget=None))
+r = review(state, [])
+refused(r, state, raw(state), "null: after the reviews", "earlier copy of the state file")
+check(0 < r[2].find("earlier copy") < r[2].find("take the key review_budget out of the state file") < r[2].find("--phase 2 --gate"),
+      "null: after the reviews the earlier copy comes first", r[2])
+edit(state, lambda st: st.pop("review_budget"))
+cmds = printed(r[2])
+r = run_printed(cmds[0], os.path.dirname(state)) if cmds else ("no command", r[2])
+check(r[0] == 0, "null: then the printed command runs", r)
 
 hit = wss["cap_hits"]["items"]["properties"]["action"]["enum"]
 gate_props = wss["gates"]["additionalProperties"]["properties"]
