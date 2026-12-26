@@ -505,6 +505,11 @@
                 "const": true,
                 "description": "The item is or was a must-fix: a repair round or a must_fix cap hit gave it the status blocks_run. It stays when the item is closed. Not set on an item that stopped the run, a timed-out validation included."
               },
+              "must_fix_entry": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many entries the gate's history had when the item became a must-fix. A reviewer that reports it only in a later entry did not raise it and cannot close it."
+              },
               "closed_by_entry": {
                 "type": "integer",
                 "minimum": 1,

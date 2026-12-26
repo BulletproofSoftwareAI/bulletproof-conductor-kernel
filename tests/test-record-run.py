@@ -11,6 +11,7 @@ Run: python3 tests/test-record-run.py
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,9 @@ def test_done_check_and_controls():
               and "no recorded run of `test`" in out and "CODE GATE REFUSED" in err, f"rc={rc} out={out}")
         rc, out, _ = hook(p)
         check("the refused status is not remembered: the next write is refused too", rc == 2, f"rc={rc}")
+        told = re.search(r"no recorded run of `test` \(run `(python3 [^`]*)`", gate(p)[1])
+        rc, out, _ = sh("bash", "-c", told[1], cwd=p) if told else (None, gate(p)[1], "")
+        check("the command that refusal names runs in the project", rc == 0 and "RECORDED test: passed" in out, out)
         rc, out, _ = record(p)
         check("record: a passing check is recorded", rc == 0 and "RECORDED test: passed (exit 0)" in out, out)
         rec = json.loads((p / ".conductor" / "runs" / "test.json").read_text())
@@ -320,6 +324,7 @@ def test_review_round_1():
         (runs / "test.json").write_text(json.dumps(rec))
         payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(runs / "test.json")}})
         rc, out, err = sh(sys.executable, str(RECORDER), "hook", stdin=payload)
+        check("the refusal of an edited run record names a command that runs", f"`{rr.SELF} record`" in err, err)
         check("a run record edited with a tool is refused and set aside", rc == 2 and "BOOKKEEPING REFUSED" in err
               and not (runs / "test.json").exists() and any(runs.glob("test.json.tampered-*")), f"rc={rc} {err}")
         write_state(p, {"post_implementation": "pass"})
@@ -401,6 +406,8 @@ def test_review_round_2():
         check("control: with a passing recorded run the Write is allowed", rc == 0 and out.strip() == "", out)
         rc, out, _ = pre_hook(p, {"file_path": str(p / ".conductor" / "runs" / "test.json"), "content": "{}"})
         check("PreToolUse: a Write to a run record is denied", '"deny"' in out and "BOOKKEEPING" in out, out)
+        check("PreToolUse: and the command it names runs", f"`{rr.SELF} record`" in json.loads(out)["hookSpecificOutput"][
+            "permissionDecisionReason"], out)
     reg = json.loads((ROOT / "hooks" / "hooks.json").read_text())
     pre_cmds = [h["command"] for m in reg["hooks"].get("PreToolUse", []) for h in m["hooks"]]
     check("hooks.json registers the launcher on PreToolUse with --pre",
@@ -412,6 +419,7 @@ def test_review_round_2():
            *argv)
         rc, out, _ = gate(p)
         check("a run recorded by exec does not back a gate", rc == 1 and "not a run of the declared check" in out, out)
+        check("and the message names a command that runs", f"`{rr.SELF} record`" in out, out)
     with tempfile.TemporaryDirectory() as tmp:  # a change during the run refuses, even when reverted
         changer = {"test": {"argv": [sys.executable, "-c", "open('src/app.py', 'a').write('# fixed\\n')"]}}
         p = project(tmp, extra_checks=changer)
