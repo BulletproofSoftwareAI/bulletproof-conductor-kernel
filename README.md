@@ -169,8 +169,9 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 **v0.6.0** — the independent validation works without Google's `agy`, and a lost stop is noticed:
 
 - Where `agy` is not installed, a separate Claude process checks the work with the existing subscription sign-in. It is of the same model family as the builder, and the report says so. `CONDUCTOR_VALIDATOR` chooses the reviewer.
-- A state file that lost a stop, review rounds or open items is refused, and `review-budget.py restore` puts them back. Only the reviewer that raised a must-fix can close it.
-- A reference to a law that an agent chose is marked as proposed until a person confirms it.
+- If the state file of a run loses its stop, or a run that is not stopped loses review rounds or open items, `review-budget.py` refuses it, and `restore` puts them back. This needs an unchanged run id and start time and the mark in `.conductor/runs/`; `docs/UNATTENDED.md` says what is not covered.
+- Only the reviewer that raised a must-fix can close it.
+- A reference to a law that `record-run.py design --red` copies to a requirement is marked as proposed until a person confirms it.
 
 A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release. The 0.5.x line keeps getting security fixes until a conductor-dev release that accepts 0.6.0 is out. See `CHANGELOG.md`.
 

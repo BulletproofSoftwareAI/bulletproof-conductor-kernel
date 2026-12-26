@@ -9,7 +9,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **The independent validation works without Google's `agy`.** Where `agy` is not installed, `gemini-validator` lets a separate Claude process check the work, with the existing Claude subscription sign-in. It has no tools, gets the criteria and the evidence but not the builder's own report, and nothing goes to Google. No answer, a time-out, an unusable answer or a missing sign-in is `VERDICT: ERROR`, with the same consequences per tier as before. `scripts/claude-validate.py`.
 - **Every validation names its reviewer**: `validator`, `validator_model` and `independence`. For Claude the report says "same model family as the builder".
 - **`CONDUCTOR_VALIDATOR`** (`agy` or `claude`) chooses the reviewer. An installed `agy` that fails is still an ERROR and never replaced by itself; the message names this setting.
-- The Claude reviewer's tokens count toward the run's token cap.
+- The Claude reviewer's tokens count toward the run's token cap. If it is stopped at its time limit, its use is unknown, and the token report says so.
 - A Claude PASS that names an issue counts as FAIL, and one below 100% without an issue as ERROR. An answer that gives a field twice is an ERROR. An API key or another provider in the environment is left unused; one that Claude Code reports from its settings or its stored sign-in is refused. Hooks and a gateway in administrator-managed settings still apply, see `SECURITY.md`.
 
 ### Changed
@@ -21,7 +21,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 - **Only the reviewer that raised a must-fix can close it.** `review-budget.py round --closing` accepted any reviewer. It now refuses another one, names the right one and uses up no closing review. A reviewer that reports the finding only after it became a must-fix does not count. If that agent is not available, a person installs or enables its plugin and resumes the run. The 2 closing reviews per gate now hold for each reviewer that raised a must-fix there, so three of them can finish; the 6 per run are unchanged.
 - **A must-fix can no longer be hidden behind a closed item with the same id.** A state whose gate holds an unresolved must-fix without an open item is refused.
-- **A state file that is written anew, or an older copy of it, no longer loses a stop, review rounds or open items unnoticed.** `review-budget.py` keeps a mark of each run beside the state, `.conductor/runs/review-rounds.json`. If the state holds less than the mark, its commands and the design gate refuse it. The new `review-budget.py restore` puts the block back; a stopped run stays stopped. Not covered: a state without an id and start time, a rewrite that changes or drops them, and somebody who edits both files on purpose. See `docs/UNATTENDED.md`.
+- **A state file that is written anew, or an older copy of it, no longer loses a stop, review rounds or open items unnoticed.** `review-budget.py` keeps a mark of each run beside the state, `.conductor/runs/review-rounds.json`. If the state of a run that is not marked as stopped holds less than the mark, the commands that decide or record something and the design gate refuse it, and `report` says so. The new `review-budget.py restore` puts the block back; a stopped run stays stopped. Not covered: review rounds or open items that a stopped run loses (it stays stopped), a state without an id and start time, a rewrite that changes or drops them, and somebody who edits both files on purpose. See `docs/UNATTENDED.md`.
 - **Without that mark, a run whose review rounds were taken out of the state no longer passes as one without findings.** If a completed Phase 2, a recorded design test, what is left of the block or the audit copy of an earlier state shows that there were reviews, `review-budget.py` and the design gate refuse the state and say how to put it right: an earlier copy of the state file first. A missing or unknown tier counts as MAJOR here, as in the design gate. A run that completed Phase 2 without recording a review, such as a MINOR run raised to STANDARD, is refused until a Phase 2 review is recorded; the message prints the command. If only the phase history is left, and no mark, a run that lost its rounds looks the same and can record that review too. The checks catch mistakes, not a forged state file. See `docs/UNATTENDED.md`.
 - **The phase gate hook works when it inherits bash's POSIX mode.** With bash before 5.1, such as the one of macOS, it failed on every state write without giving a reason.
 - The commands that refusals of `review-budget.py` and `record-run.py` print now run: they hold the path of the script and the state file or, for `record-run.py design`, the project they need. A path that holds a line break is not covered.
@@ -29,12 +29,12 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - `review-budget.py round` refuses a phase, gate or reviewer name that ends in a line break.
 - A single damaged entry in the list of legal references a run named is reported like a damaged list, and `design --red` keeps a requirement's `legal_refs` when it is plain text instead of a list.
 - A stopped run names a finding once, with its highest severity, when it came back as CRITICAL.
-- **Correction to the 0.5.0 notes on stepping back to 0.4.0:** 0.4.0 accepts the state of a stopped run only if the gate that stopped it is the one that had the repair round. If another gate stopped it, 0.4.0 refuses the state.
+- **Correction to the 0.5.0 notes on stepping back to 0.4.0:** 0.4.0 accepts the state of a stopped run only if the gate that stopped it is the one that had the repair round and no other gate had one. If another gate stopped it, 0.4.0 refuses the state.
 
 ### Upgrade
 
 - A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release.
-- A computer without `agy` now sends the material of a validation to Claude, through the sign-in Claude Code already uses. Before, the validation ended in `VERDICT: ERROR` there.
+- A computer without `agy` now sends the material of a validation to Claude, if Claude Code is signed in with a Claude subscription. Before, nothing was sent and the validation ended in `VERDICT: ERROR`. To keep that, start Claude Code with `CONDUCTOR_VALIDATOR=agy`.
 
 ## 0.5.0 — 2026-12-25
 
