@@ -235,6 +235,7 @@ Python 3.8+, standard library only.
 """
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -516,7 +517,8 @@ def _one_line(text):
 
 def _lock(state_path):
     cache = os.path.join(os.path.dirname(os.path.abspath(state_path)), ".conductor-cache")
-    os.makedirs(cache, exist_ok=True)
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(cache)  # not makedirs: the folder of a state file that is not there stays away
     fd = os.open(os.path.join(cache, "review-budget.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd
@@ -635,6 +637,8 @@ def _check_block(state, state_path):
         _check_digest_fields(entry, f"{where}.open_items entry {n}")
         if entry.get("was_must_fix", True) is not True:
             raise UsageError(f"{where}.open_items entry {n}: was_must_fix is not true: {entry['was_must_fix']!r}")
+        if not isinstance(entry.get("severity"), (str, type(None))):
+            raise UsageError(f"{where}.open_items entry {n}: severity is not a string: {entry['severity']!r}")
         for k in [k for k in ("must_fix_entry", "closed_by_entry") if k in entry]:
             g = rb.get("gates", {}).get(f"{entry.get('phase')}:{entry.get('gate')}")
             history = g.get("history") if isinstance(g, dict) else None
@@ -789,7 +793,8 @@ def _read_mark(project, state):
     """(the review budget the mark holds, None), (None, why it cannot be read), or (None, None): no mark of this run.
 
     It is this run's when workflow_id and initiated_at agree, as far as both name them; when they share neither, the
-    first other name decides. So a new run that keeps the project's workflow_id is another one."""
+    first other name decides. So a new run that keeps the project's workflow_id is another one. A mark of this run is
+    held to the shape the state is held to: a damaged one must not read as a run without reviews."""
     try:
         with open(os.path.join(project, MARK), encoding="utf-8") as f:
             mark = json.load(f)
@@ -798,11 +803,18 @@ def _read_mark(project, state):
     except (OSError, ValueError, RecursionError) as e:
         return None, type(e).__name__
     run, block = (mark.get("run"), mark.get("review_budget")) if isinstance(mark, dict) else (None, None)
-    if not isinstance(run, dict) or not isinstance(block, dict):
-        return None, "not a mark this script wrote"
-    shared = [k for k in RUN_KEYS if run.get(k) and isinstance(state.get(k), str) and state[k]]
+    named = [k for k in RUN_KEYS if k in run] if isinstance(run, dict) else []
+    if not named or not all(isinstance(run[k], str) and run[k] for k in named):
+        return None, "it names no run"
+    shared = [k for k in named if isinstance(state.get(k), str) and state[k]]
     same = [k for k in shared if k in RUN_KEYS[:2]] or shared[:1]
-    return (block if same and all(run[k] == state[k] for k in same) else None), None
+    if not same or any(run[k] != state[k] for k in same):
+        return None, None
+    try:
+        _check_block({"review_budget": block}, MARK)
+    except (UsageError, TypeError) as e:
+        return None, str(e)
+    return (block, None) if "gates" in block else (None, "its review_budget has no gates")
 
 
 def _write_mark(state_path, state):
@@ -843,6 +855,12 @@ def _more(a, b):
         has, left = count(a, key), count(b, key)
         if has[0] > left[0] or has[1] > left[1]:
             return f"more reviews of the gate {key}"
+    # An item that is closed stays in the list, so one that is not there was lost; its status may differ
+    held, left = ([(f"{i.get('phase')}:{i.get('gate')}", _key_of(i), i.get("id")) for i in block.get("open_items") or []
+                   if isinstance(i, dict)] if isinstance(block.get("open_items"), list) else [] for block in (a, b))
+    for item in held:
+        if held.count(item) > left.count(item):
+            return f"the open item {item[2]} of the gate {item[0]}"
     return None
 
 
@@ -1327,7 +1345,7 @@ def _once(findings):
     worst, rank = {}, {s: n for n, s in enumerate(SEVERITIES)}
     for f in findings:
         k = _key_of(f)
-        if k not in worst or rank.get(f.get("severity"), 0) < rank.get(worst[k].get("severity"), 0):
+        if k not in worst or rank.get(str(f.get("severity")), 0) < rank.get(str(worst[k].get("severity")), 0):
             worst[k] = f
     return list(worst.values())
 

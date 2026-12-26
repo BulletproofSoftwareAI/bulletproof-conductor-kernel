@@ -2362,6 +2362,10 @@ def marked(path):
         return None
 
 
+def items_of(block):
+    return [(i.get("id"), i.get("status")) for i in block["open_items"]]
+
+
 def named_run(phase=2, mode="unattended", **values):
     path = started(phase, mode)
     edit(path, lambda st: st.update({**MARKED, **values}))
@@ -2529,7 +2533,16 @@ check(os.path.exists(mark_file(state)) and ".conductor/" not in r.stdout, "mark:
 
 # A mark that cannot be read or written
 for msg, spoil in (("no JSON", "not json"), ("nested too deeply", "[" * 200000), ("another form", '{"format": 1}'),
-                   ("a review budget of another form", json.dumps({"run": MARKED, "review_budget": []}))):
+                   ("a review budget of another form", json.dumps({"run": MARKED, "review_budget": []})),
+                   *((name, json.dumps({"run": {**MARKED, **run} if run != {} else {}, "review_budget": block})) for name, run, block in (
+                       ("no name of a run", {}, {"gates": {}}), ("an id that is a number", {"workflow_id": 5}, {"gates": {}}),
+                       ("an id that is empty", {"workflow_id": ""}, {"gates": {}}), ("a start time that is a list", {"initiated_at": []}, {"gates": {}}),
+                       ("an empty review budget", MARKED, {}), ("gates that are a list", MARKED, {"gates": []}),
+                       ("a gate that is text", MARKED, {"gates": {"2:g": "x"}}),
+                       ("a gate without its rounds", MARKED, {"gates": {"2:g": {"status": "open"}}}),
+                       ("a stop without a reason", MARKED, {"gates": {}, "stopped": {}}),
+                       ("open items that are text", MARKED, {"gates": {}, "open_items": "x"}),
+                       ("a severity that is a list", MARKED, {"gates": {}, "open_items": [{"id": "A", "severity": []}]})))):
     state = named_run()
     review(state, [H1])
     os.makedirs(os.path.dirname(mark_file(state)), exist_ok=True)
@@ -2568,6 +2581,62 @@ TMP.append(other)
 os.symlink(other, os.path.join(os.path.dirname(state), ".conductor"))
 r = review(state, [H1])
 check(word(r) == "REVISE" and "WARNING" in r[2] and os.listdir(other) == [], "mark: nothing is written through a linked folder", r)
+
+# A mark of another run says nothing here, whatever it holds
+for msg, run, block in (("whole", {"workflow_id": "wf-9"}, {"gates": {}}), ("damaged", {"workflow_id": "wf-9"}, {}),
+                        ("only a start time of its own", {"initiated_at": "2026-12-01T00:00:00Z"}, {"gates": {}})):
+    state = named_run()
+    os.makedirs(os.path.dirname(mark_file(state)))
+    with open(mark_file(state), "w", encoding="utf-8") as f:
+        json.dump({"run": {**MARKED, **run}, "review_budget": block}, f)
+    r = review(state, [])
+    check(word(r) == "PASS" and "review-rounds.json" not in r[2] and marked(state) == budget(state), f"mark: of another run ({msg})", r)
+
+# An open item of a validation that ran out of time goes with the block too
+LATE = ["run", "--phase", "2", "--gate", "g", "--label", "v", "--budget", "1", "--", "sleep", "5"]
+for msg, rounds, change in (("the block is gone", 0, drop("review_budget")), ("the block is gone, after a round", 1, drop("review_budget")),
+                            ("the open items are gone", 1, lambda st: st["review_budget"].update(open_items=[], cap_hits=[])),
+                            ("one of two is gone", 1, lambda st: [st["review_budget"][k].pop() for k in ("open_items", "cap_hits")])):
+    state = named_run(tier="STANDARD")
+    for _ in range(rounds):
+        review(state, [])
+    for _ in range(2 if "two" in msg else 1):
+        r = rb(LATE[:1] + ["--state", state] + LATE[1:])
+    held = len(budget(state)["open_items"])
+    check(r[0] == 124 and "STOP" not in r[1] and held and marked(state) == budget(state), f"item: control, {msg}", r)
+    edit(state, change)
+    before = raw(state)
+    r = review(state, [])
+    refused(r, state, before, f"item: {msg}", "review-rounds.json")
+    back(state, r[2], f"item: {msg}", "PASS")
+    check(len(budget(state)["open_items"]) == held, f"item: {msg}: it is open again", budget(state))
+state = named_run()
+for _ in range(3):
+    review(state, [S1])
+with open(mark_file(state), "rb") as f:
+    behind = f.read()
+moved(state, 4)
+review(state, resolved=["S1"], closing=True, findings=[])
+with open(mark_file(state), "wb") as f:
+    f.write(behind)
+r = call(["backlog", "check", "--state", state])
+check(r[0] == 0 and items(state) == {"S1": "resolved"} and items_of(marked(state)) != items_of(budget(state)),
+      "item: one that was closed since the mark is not missed", r)
+
+# Damage that gave a traceback, and a report that made a folder
+for wrong in ({}, []):
+    state = named_run()
+    for _ in range(3):
+        review(state, [S1])
+    edit(state, lambda st: st["review_budget"]["open_items"][0].update(severity=wrong))
+    refused(rb(["backlog", "check", "--state", state]), state, raw(state), f"severity: an open item with {wrong!r}", "open_items entry 1")
+    edit(state, lambda st: st["review_budget"].update(stopped={"reason": "x"}))
+    r = rb(["report", "--state", state])
+    check(r[0] == 0 and "Traceback" not in r[2], f"severity: the report of an open item with {wrong!r}", r)
+nowhere = os.path.join(os.path.dirname(state), "nowhere")
+for args in (["report"], ["backlog", "check"], ["restore"]):
+    r = call(args + ["--state", os.path.join(nowhere, "conductor-state.json")])
+    check(r[0] == 2 and "Traceback" not in r[2] and not os.path.exists(nowhere), f"folder: {args[0]} does not make a missing one", r)
 
 # The process ends between the two writes (or before, or after them)
 REPLACE = os.replace
