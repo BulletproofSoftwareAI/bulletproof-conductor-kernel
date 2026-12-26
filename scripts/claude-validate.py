@@ -16,8 +16,8 @@ Exit:   0  a verdict was printed
 
 Subscription only: the existing Claude Code sign-in is used. Every ANTHROPIC_ variable and every
 switch to another provider is removed from its environment, and a sign-in of any other kind than
-a claude.ai account or its token is refused, and so is an API key stored beside it, so a call can
-never reach a metered API key.
+a claude.ai account or its token is refused, and so is an API key or another provider beside it,
+so a call can never reach a metered API key.
 
 CONDUCTOR_VALIDATION_BUDGET_SECONDS is the time limit (default 300, from 1 to 3600).
 """
@@ -34,6 +34,7 @@ import time
 
 MAX_BYTES = 524288  # as agy-print.sh
 SIGN_INS = ("claude.ai", "oauth_token")  # what `claude auth status` calls a subscription; "api_key" is metered
+METERED = ("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "AWS_BEARER_TOKEN_BEDROCK")  # beside every ANTHROPIC_ and CLAUDE_CODE_USE_
 DONE = {"PASS", "RESOLVED"}
 FINDINGS = {"RESOLVED", "UNRESOLVED", "REGRESSED"}
 RESULTS = ["PASS", "FAIL", "RESOLVED", "UNRESOLVED", "REGRESSED"]
@@ -205,7 +206,7 @@ def main(argv):
     program = shutil.which("claude") or shutil.which(os.path.expanduser("~/.local/bin/claude"))
     if not program:
         error("the claude program was not found")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and k not in METERED}
     mark = f"MATERIAL-{secrets.token_hex(16)}"
     data = f"<<<{mark}\n".encode() + material + (
         f"\n{mark}>>>\nThe material ends here. Judge it by its criteria, as your instructions say.\n").encode()
@@ -223,14 +224,18 @@ def main(argv):
             try:
                 status = json.loads(out)
                 kind, key = status.get("authMethod") if status.get("loggedIn") is True else "none", status.get("apiKeySource")
+                provider = status.get("apiProvider")
             except (ValueError, AttributeError, RecursionError):
-                kind, key = "unreadable", None
+                kind, key, provider = "unreadable", None, None
             if kind not in SIGN_INS:
                 error("Claude Code is not signed in with a Claude subscription (claude auth status: "
                       f"{line(kind, 40)}); sign in with: claude auth login")
             if key not in (None, ""):
                 error(f"Claude Code also has an API key (claude auth status: {line(key, 40)}), and a call could be metered; "
                       "remove that key, then sign in with: claude auth login")
+            if provider not in (None, "", "firstParty"):  # firstParty: Anthropic itself; an older claude does not name it
+                error(f"Claude Code uses another provider (claude auth status: {line(provider, 40)}), and a call would be metered; "
+                      "remove that setting, then sign in with: claude auth login")
             asked = True
             code, out, err = finish(call(command, stdin=subprocess.PIPE, cwd=folder, env=env), data, deadline)
         except subprocess.TimeoutExpired:
@@ -241,8 +246,18 @@ def main(argv):
             error(f"claude could not be started ({e.strerror})")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+    twice = []
+
+    def once(pairs):
+        seen = {}
+        for name, value in pairs:
+            if name in seen:
+                twice.append(name)
+            seen[name] = value
+        return seen
+
     try:
-        reply = json.loads(out)
+        reply = json.loads(out, object_pairs_hook=once)
     except (ValueError, RecursionError):
         reply = None
     if not isinstance(reply, dict):
@@ -252,6 +267,8 @@ def main(argv):
         model = line(", ".join(sorted(reply["modelUsage"])), 200)
     if code != 0 or reply.get("is_error") is not False or reply.get("subtype") != "success":
         error(f"claude ended with exit {code}: {reply.get('result') or err.strip()[-300:] or 'no readable answer'}")
+    if twice:
+        error(f"its answer contradicts itself: it gives {line(twice[0], 40)!r} twice")
     answer = checked(reply.get("structured_output"))
     if answer is None:
         error("its answer does not have the asked form")

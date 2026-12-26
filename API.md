@@ -868,7 +868,10 @@ UNDERLYING:
   (AS SHIPPED: no data_classification parameter is read or checked, and no audit
   event is emitted. agy missing is no failure: Claude validates then. Any
   failure — an installed agy that fails, no agy and no signed-in claude, kernel
-  not found, no usable answer — is reported as VERDICT: ERROR, exit 2 or 3.)
+  not found, no usable answer — is VERDICT: ERROR, exit 2 or 3. In a project with
+  a conductor-state.json a time-out exits 124 with a REVIEW-BUDGET: line, and a
+  helper that a signal ended 128+N; 125 is a helper's own 124 or 125. A time-out
+  without that file exits 3.)
 
 PRE-DISPATCH CHECK (RC-10):
   IF data_classification == "regulated" AND operator_override != true:

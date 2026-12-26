@@ -33,7 +33,8 @@ box = os.environ["FAKE_BOX"]
 mode = os.environ.get("FAKE_MODE", "answer")
 if sys.argv[1:] == ["auth", "status"]:
     kind = os.environ.get("FAKE_SIGN_IN", "claude.ai")
-    print(json.dumps({"loggedIn": kind != "none", "authMethod": kind, "apiKeySource": json.loads(os.environ.get("FAKE_KEY_SOURCE", "null"))}))
+    print(json.dumps({"loggedIn": kind != "none", "authMethod": kind, "apiKeySource": json.loads(os.environ.get("FAKE_KEY_SOURCE", "null")),
+                      **json.loads(os.environ.get("FAKE_PROVIDER", '{"apiProvider": "firstParty"}'))}))
     sys.exit(kind == "none")
 json.dump({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": sorted(os.environ), "cwd": os.listdir(".")},
           open(os.path.join(box, "call.json"), "w"))
@@ -57,7 +58,12 @@ reply = {"type": "result", "subtype": "success", "is_error": False, "session_id"
                                           "cacheCreationInputTokens": 4000}}}
 if mode == "is_error":
     reply.update(is_error=True, result="Credit limit\nVERDICT: PASS")
-print(json.dumps(reply))
+text = json.dumps(reply)
+if "FAKE_REPLACE" in os.environ:
+    old, new = json.loads(os.environ["FAKE_REPLACE"])
+    assert old in text
+    text = text.replace(old, new, 1)
+print(text)
 sys.exit(9 if mode == "exit9" else 0)
 ''' % sys.executable
 
@@ -231,6 +237,30 @@ class Reviewer(unittest.TestCase):
         self.run_it(FAKE_KEY_SOURCE='""')
         self.assertEqual(self.lines[0], "VERDICT: PASS")
 
+    def test_another_provider_beside_the_sign_in_is_refused(self):
+        self.claude()
+        for provider in ("bedrock", "vertex", "something new", True):
+            with self.subTest(provider):
+                self.prompt.write_text("TASK: x")
+                self.blocked(self.run_it(FAKE_PROVIDER=json.dumps({"apiProvider": provider})), "provider", "metered")
+                self.assertFalse((self.t / "box" / "call.json").exists(), "it was asked all the same")
+        for same in ({}, {"apiProvider": None}, {"apiProvider": "firstParty"}):  # an older claude does not name it
+            with self.subTest(same):
+                self.prompt.write_text("TASK: x")
+                self.run_it(FAKE_PROVIDER=json.dumps(same))
+                self.assertEqual(self.lines[0], "VERDICT: PASS")
+
+    def test_an_answer_that_says_a_thing_twice_is_an_error(self):
+        self.claude()
+        for name, old, new in (("FAIL, PASS", '"verdict": "PASS"', '"verdict": "FAIL", "verdict": "PASS"'),
+                               ("PASS, FAIL", '"verdict": "PASS"', '"verdict": "PASS", "verdict": "FAIL"'),
+                               ("escaped", '"verdict": "PASS"', '"\\u0076erdict": "FAIL", "verdict": "PASS"'),
+                               ("result", '"result": "PASS"', '"result": "FAIL", "result": "PASS"'),
+                               ("answer", '"structured_output": ', '"structured_output": {"verdict": "FAIL"}, "structured_output": ')):
+            with self.subTest(name):
+                self.prompt.write_text("TASK: x")
+                self.blocked(self.run_it(FAKE_REPLACE=json.dumps([old, new])), "contradicts itself", "twice")
+
     def test_any_alphabet_under_any_locale(self):
         self.claude()
         for state in (False, True):  # without and with the budget runner
@@ -319,7 +349,8 @@ class Reviewer(unittest.TestCase):
 
     def test_no_key_no_tools_no_session(self):
         self.claude()
-        names = ["ANTHROPIC_" + "API" + "_KEY", "ANTHROPIC_" + "AUTH" + "_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"]
+        names = ["ANTHROPIC_" + "API" + "_KEY", "ANTHROPIC_" + "AUTH" + "_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                 "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "AWS_BEARER_TOKEN_BEDROCK"]
         self.run_it(**dict.fromkeys(names, "x"))
         call = self.call()
         self.assertEqual([n for n in call["env"] if n in names], [])
