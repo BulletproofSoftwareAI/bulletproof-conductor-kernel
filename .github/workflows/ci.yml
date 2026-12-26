@@ -116,6 +116,10 @@ jobs:
       - name: Gemini validation script, and how the agents call the helpers
         if: needs.changes.outputs.code != 'false'
         run: tests/test-gemini-validate.sh
+
+      - name: Second reviewer (a separate Claude, agy and claude are fakes)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-claude-validate.py
       - name: Review rounds are capped and external validations are time-boxed
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-budget.py

@@ -19,7 +19,7 @@ The kernel does **not** expose any slash command of its own. Domain plugins cons
 Most multi-agent Claude Code setups end up reinventing the same five things:
 
 1. **Dispatch contract** — how one agent calls another and how retries work. Per-dispatch budget defaults are *specified* (`lib/budget-defaults.yaml`, `API.md §6`) but no shipped script reads or enforces them yet.
-2. **Validation loop** — how a second model checks a first model's output before accepting it (`gemini-validator`, which needs the `agy` Antigravity CLI; dispatch is instructed by the domain command, not hook-enforced).
+2. **Validation loop** — how a second model checks a first model's output before accepting it (`gemini-validator`: Gemini through the `agy` Antigravity CLI or, where that is not installed, a separate Claude process, which is of the same model family as the builder; dispatch is instructed by the domain command, not hook-enforced).
 3. **Audit trail** — how every action is recorded so security and compliance teams can reconstruct what happened.
 4. **State machine** — how a workflow's progress is persisted across the inevitable conversation restart.
 5. **Gate enforcement** — how a workflow is stopped from advancing past a phase whose gates have not passed (the kernel's PostToolUse hook blocks at the STANDARD/MAJOR/CRITICAL tiers). Human approval before destructive actions is a domain-plugin / governance-plugin concern; the kernel ships no hook for it. See **Known issues** in [`CHANGELOG.md`](CHANGELOG.md).
@@ -166,12 +166,21 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.6.0** — the independent validation works without Google's `agy`, and a lost stop is noticed:
+
+- Where `agy` is not installed, a separate Claude process checks the work with the existing subscription sign-in. It is of the same model family as the builder, and the report says so. `CONDUCTOR_VALIDATOR` chooses the reviewer.
+- If the state file of a run loses its stop, or a run that is not stopped loses review rounds or open items, `review-budget.py` refuses it, and `restore` puts them back. This needs an unchanged run id and start time and the mark in `.conductor/runs/`; `docs/UNATTENDED.md` says what is not covered.
+- Only the reviewer that raised a must-fix can close it.
+- A reference to a law that `record-run.py design --red` copies to a requirement is marked as proposed until a person confirms it.
+
+A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release. The 0.5.x line keeps getting security fixes until a conductor-dev release that accepts 0.6.0 is out. See `CHANGELOG.md`.
+
 **v0.5.0** — an unattended run with a HIGH security finding still open builds the app, and the release waits:
 
 - Before Phase 3, a review gate at its cap gets one repair round. A finding still open then blocks the release, not the run. A CRITICAL still stops the run.
 - Only a closing review on the finished code, `review-budget.py round --closing`, closes such a finding. See `docs/UNATTENDED.md`.
 
-A domain plugin that pins `^0.4.x` does not accept this version: it needs its own release. The 0.4.x line keeps getting security fixes until a conductor-dev release that accepts 0.5.0 is out. See `CHANGELOG.md`.
+A domain plugin that pins `^0.4.x` does not accept this version: it needs its own release. See `CHANGELOG.md`.
 
 **v0.4.0** — a run shows a token estimate first, counts its tokens per phase, and pauses at a cap:
 

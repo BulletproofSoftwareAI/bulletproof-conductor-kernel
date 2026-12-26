@@ -246,6 +246,9 @@
       "items": {
         "type": "object",
         "properties": {
+          "validator": { "type": "string", "description": "The program that validated: agy or claude (gemini-cli in older records)." },
+          "validator_model": { "type": "string", "description": "The model as the reviewer reported it; agy reports none." },
+          "independence": { "type": "string", "description": "What the reviewer has in common with the builder. For claude: same model family as the builder." },
           "dispatch_mode": {
             "type": "string",
             "enum": ["task", "code-mode"],

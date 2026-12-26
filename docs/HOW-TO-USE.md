@@ -129,8 +129,9 @@ kernel.gemini_validate(output, expectation, target_agent) -> PASS | FAIL | PARTI
   model call.
 - `gemini_validate` means dispatching `conductor-kernel:gemini-validator`, which
   sends the output to Google's Gemini service through the `agy` CLI
-  (`scripts/agy-print.sh`). If `agy` or the kernel cannot be found, or the call
-  fails, the verdict is `VERDICT: ERROR`. **No data-classification check exists**:
+  (`scripts/agy-print.sh`) or, where `agy` is not installed, to a separate Claude
+  process (`scripts/claude-validate.py`). If the reviewer or the kernel cannot be
+  found, or the call fails, the verdict is `VERDICT: ERROR`. **No data-classification check exists**:
   do not dispatch it on content you may not send to Google. This is the single
   largest data-egress surface in the kernel — treat it deliberately.
 

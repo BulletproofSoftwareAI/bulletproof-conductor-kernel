@@ -115,7 +115,7 @@ On blocking tiers a hook refuses an implementer without an accepted, unchanged p
 
 After every dispatch of an agent that produces file artifacts (architect, implementer, devops, database, documentation, refactoring and remediation agents, and any agent added later), run independent Gemini validation before proceeding. Agents do not grade their own homework. Reviewer dispatches are not validated again (see Exceptions): their findings are already checked by the loop they feed, and validating every review doubled the review cost without catching what the reviewer missed. This protocol is the contract documented at `kernel.gemini_validate` (API.md §6).
 
-**Per RC-10 / F-17**, every invocation is specified to declare a `data_classification` (`public` | `internal` | `confidential` | `regulated`) and to refuse `regulated` without an explicit `operator_override`. No shipped code checks it: `conductor-kernel:gemini-validator` sends what it receives to Google's Gemini service through `agy`. Do not dispatch it on content you may not send to Google.
+**Per RC-10 / F-17**, every invocation is specified to declare a `data_classification` (`public` | `internal` | `confidential` | `regulated`) and to refuse `regulated` without an explicit `operator_override`. No shipped code checks it: `conductor-kernel:gemini-validator` sends what it receives to Google's Gemini service through `agy`, or, where `agy` is not installed, to a separate Claude process. Do not dispatch it on content you may not send to Google.
 
 #### Dispatch flow (for every producing agent):
 
@@ -207,7 +207,8 @@ FOR each issue in gemini_validation.issues[]:
 - `conductor-kernel:gemini-validator` itself (no recursive validation).
 - Reviewer dispatches, an enumerated allowlist: `conductor-kernel:critic` (every mode, spec-alignment included), `conductor-kernel:ciso`, `conductor-kernel:completeness-validator`, and the domain's QA agent in review mode, code reviewer and multi-model review agent. Every agent not on this list that produces file artifacts is validated.
 - Agents that produce no file artifacts (pure advisory/status agents).
-- When `agy` is unavailable, validation is not skipped: the validator returns `VERDICT: ERROR` and the ERROR row above applies (TRIVIAL/MINOR log and proceed; STANDARD and above pause or block).
+- Where `agy` is not installed, validation is not skipped: a separate Claude process validates. If the chosen reviewer fails, the validator returns `VERDICT: ERROR` and the ERROR row above applies (TRIVIAL/MINOR log and proceed; STANDARD and above pause or block). A failing `agy` is never replaced by itself; the operator chooses with `CONDUCTOR_VALIDATOR=claude`.
+- Record `validator`, `validator_model` and `independence` as the validator returns them, and name them in the final report. For Claude that is "same model family as the builder".
 
 The Gemini half of a domain's dual-model adversarial review is not this protocol and is not affected by the allowlist.
 

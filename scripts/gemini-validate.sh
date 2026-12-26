@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
-# gemini-validate.sh: one Gemini validation of an agent's work, under the validation budget.
+# gemini-validate.sh: one independent validation of an agent's work, under the validation budget.
 #
 # Usage:  gemini-validate.sh <project_root> <agent_name> <prompt-file>
 #
-# Runs scripts/agy-print.sh on the prompt file. When the project has a conductor-state.json,
-# scripts/review-budget.py runs it, ends it at its wall-clock budget and records a budget hit
-# in that file under the gate "gemini-<agent>", <agent> being the part of the name after the
-# last colon. The prompt file is removed however the script ends, once all three arguments
-# are given: it can hold the evidence of the review.
+# Who validates: Google's Gemini through agy (scripts/agy-print.sh). Where agy is not installed,
+# a separate Claude process (scripts/claude-validate.py). An agy that is installed but fails is
+# an ERROR and never a reason to change over. CONDUCTOR_VALIDATOR=claude or =agy chooses one.
 #
-# Output: agy-print.sh's own (Gemini's answer or a VERDICT: ERROR block), then a last line
-#         AGY_EXIT=<status>. The script ends with the same status:
+# <prompt-file>.claims, when there, holds what the builder said about its own work. agy gets it
+# behind the prompt. The Claude reviewer, of the builder's own model family, never gets it.
+#
+# When the project has a conductor-state.json,
+# scripts/review-budget.py runs the helper, ends it at its wall-clock budget and records a budget hit
+# in that file under the gate "gemini-<agent>", <agent> being the part of the name after the
+# last colon. Once all three arguments are given, both files are removed when the script ends,
+# also when SIGTERM, SIGINT or SIGHUP stops it, but not after SIGKILL: they can hold the
+# evidence of the review.
+#
+# Output: the helper's own (the answer or a VERDICT: ERROR block), then the lines REVIEWER: and
+#         INDEPENDENCE:, and a last line AGY_EXIT=<status>, whoever validated.
+#         The script ends with the same status:
 #         0 answered, 2 usage or state error, 3 no usable answer, 124 budget hit,
 #         125 and 128+N as agents/gemini-validator.md says.
 #
@@ -22,8 +31,36 @@
 set -u
 
 PROMPT_FILE=""
+REVIEWER=""
+CHILD=""
+clean() {
+    if [ -n "$PROMPT_FILE" ]; then rm -f -- "$PROMPT_FILE" "$PROMPT_FILE.claims"; fi
+}
+# shellcheck disable=SC2329  # the traps call it
+stopped() { # stopped STATUS: clean up, end the helper too
+    clean
+    if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null; fi
+    exit "$1"
+}
+run() { # in the background, because bash runs no trap while it waits for a foreground command
+    "$@" &
+    CHILD=$!
+    wait "$CHILD"
+    RC=$?
+    CHILD=""
+}
 finish() { # finish STATUS
-    if [ -n "$PROMPT_FILE" ]; then rm -f -- "$PROMPT_FILE"; fi
+    clean
+    case "$REVIEWER" in
+        claude) printf 'REVIEWER: claude\nINDEPENDENCE: same model family as the builder\n' ;;
+        agy)
+            printf 'REVIEWER: agy\nREVIEWER_MODEL: not reported by agy\nINDEPENDENCE: another program than the builder\n'
+            case "$1" in
+                0 | 2) ;;
+                *) printf 'gemini-validate.sh: agy gave no answer. To let a separate Claude validate instead, start Claude Code with CONDUCTOR_VALIDATOR=claude\n' >&2 ;;
+            esac
+            ;;
+    esac
     printf 'AGY_EXIT=%s\n' "$1"
     exit "$1"
 }
@@ -36,6 +73,10 @@ fi
 PROJECT_ROOT="$1"
 AGENT_SHORT="${2##*:}"
 PROMPT_FILE="$3"
+trap clean EXIT
+trap 'stopped 143' TERM
+trap 'stopped 130' INT
+trap 'stopped 129' HUP
 case "$AGENT_SHORT" in
     '' | *[!A-Za-z0-9._-]*)
         printf 'VERDICT: ERROR\nSUMMARY: not an agent name (letters, digits, dot, dash and underscore)\n'
@@ -45,8 +86,36 @@ esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KERNEL="${CONDUCTOR_KERNEL_ROOT:-${HERE%/scripts}}"
-if [ ! -f "$KERNEL/scripts/agy-print.sh" ]; then
-    printf 'VERDICT: ERROR\nSUMMARY: agy-print.sh not found under %s\n' "$KERNEL"
+
+# Installed is: AGY_BIN is set, or there is an agy where agy-print.sh looks, working or not.
+case "${CONDUCTOR_VALIDATOR:-}" in
+    agy | claude) REVIEWER="$CONDUCTOR_VALIDATOR" ;;
+    '')
+        REVIEWER=claude
+        if [ -n "${AGY_BIN:-}" ] || type -P agy >/dev/null 2>&1 || [ -e "$HOME/.local/bin/agy" ] || [ -L "$HOME/.local/bin/agy" ]; then
+            REVIEWER=agy
+        fi
+        ;;
+    *)
+        printf 'VERDICT: ERROR\nSUMMARY: CONDUCTOR_VALIDATOR must be agy or claude, or not set\n'
+        finish 2
+        ;;
+esac
+if [ "$REVIEWER" = claude ]; then
+    HELPER="$KERNEL/scripts/claude-validate.py"
+    COMMAND=(python3 "$HELPER" "$PROJECT_ROOT" "$PROMPT_FILE")
+else
+    HELPER="$KERNEL/scripts/agy-print.sh"
+    COMMAND=(bash "$HELPER" "$PROMPT_FILE")
+    if [ -s "$PROMPT_FILE.claims" ] && [ -f "$PROMPT_FILE" ]; then
+        if ! { printf '\n\nAGENT SELF-REPORT (what the agent says about its own work, not evidence):\n' && cat -- "$PROMPT_FILE.claims"; } >>"$PROMPT_FILE"; then
+            printf 'VERDICT: ERROR\nSUMMARY: the self-report could not be added to the prompt\n'
+            finish 3
+        fi
+    fi
+fi
+if [ ! -f "$HELPER" ]; then
+    printf 'VERDICT: ERROR\nSUMMARY: %s not found under %s\n' "${HELPER##*/}" "$KERNEL"
     finish 3
 fi
 
@@ -54,12 +123,10 @@ STATE="$PROJECT_ROOT/conductor-state.json"
 if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
     PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
     case "$PHASE" in '' | *[!0-9.]*) PHASE=0 ;; esac
-    python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
+    run python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE" \
         --gate "gemini-$AGENT_SHORT" --label gemini-validator -- \
-        bash "$KERNEL/scripts/agy-print.sh" "$PROMPT_FILE"
-    RC=$?
+        "${COMMAND[@]}"
 else
-    bash "$KERNEL/scripts/agy-print.sh" "$PROMPT_FILE"
-    RC=$?
+    run "${COMMAND[@]}"
 fi
 finish "$RC"

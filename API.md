@@ -1,6 +1,6 @@
 # conductor-kernel — Public API Contract
 
-**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.5.0.
+**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.6.0.
 **OSS Posture**: This document is the canonical public-facing contract for the open-source release of `conductor-kernel`. Read the implementation status below before relying on any part of it.
 
 > **Implementation status — read this first.** Large parts of this contract are
@@ -105,7 +105,8 @@ conductor-kernel/
 │   ├── verify-agent-tools.sh             # exit-gate test (§13.5 / RC-12)
 │   ├── ci-dispatcher-diff.sh             # drift detector for §9 duplication (RC-16 hash gate); not run by CI
 │   ├── agy-print.sh                      # the only path to Gemini (agy CLI)
-│   ├── gemini-validate.sh                # one Gemini validation under the budget (gemini-validator)
+│   ├── gemini-validate.sh                # one validation under the budget (gemini-validator): agy, or Claude without agy
+│   ├── claude-validate.py                # the separate Claude reviewer: no tools, subscription sign-in only
 │   ├── review-budget.py                  # review-round caps, validation wall-clock budget, open items
 │   ├── lib/paths.sh                      # shared path resolution (audit DB, fallback, state dir)
 │   └── …                                 # maintainer instruments, code-mode and skill-promotion tooling
@@ -137,7 +138,7 @@ All agents are addressed as **`conductor-kernel:<name>`** via Claude Code's qual
 | Qualified name | Purpose | Invariants |
 |---|---|---|
 | `conductor-kernel:critic` | Skeptical validator at checkpoints. Emits structured gap analysis. | No domain assumptions. Does not touch BRD-tracker. Operates on `{claim, evidence}` pairs. |
-| `conductor-kernel:gemini-validator` | Independent second-opinion verifier via Gemini. | Requires the `agy` (Antigravity) CLI on PATH, called through `scripts/agy-print.sh`. PASS/FAIL/PARTIAL/ERROR verdicts only; any failure is `VERDICT: ERROR`. No domain logic. |
+| `conductor-kernel:gemini-validator` | Independent second-opinion verifier via Gemini, or via a separate Claude process. | Uses the `agy` (Antigravity) CLI through `scripts/agy-print.sh` when it is installed, else `claude -p` through `scripts/claude-validate.py` (same model family as the builder, and reported as such). `CONDUCTOR_VALIDATOR` chooses one. PASS/FAIL/PARTIAL/ERROR verdicts only; any failure is `VERDICT: ERROR`. No domain logic. |
 | `conductor-kernel:completeness-validator` | Exhaustive artifact validation against spec checklists. | Reads spec/state files only. Writes no code. |
 | `conductor-kernel:checkpoint` | Durable state persistence and resume points. | Writes only to the working-directory state file + governance audit. No project file edits. |
 | `conductor-kernel:event-router` | Event taxonomy, routing rules, DLQ semantics. | Stateless dispatcher; routing rules loaded from caller-supplied config. |
@@ -833,7 +834,7 @@ ERRORS:
 
 ### `kernel.gemini_validate(output, expectation, target_agent, data_classification?) → verdict` — REQ-KER-016 (RC-10 / F-17)
 
-**RC-10 invariant**: `gemini_validate` transmits the validated output to Google's Gemini API. The kernel must surface data-classification at the call boundary so callers cannot accidentally egress regulated data to a third-party processor without a deliberate override.
+**RC-10 invariant**: `gemini_validate` transmits the validated output to Google's Gemini API (when `agy` is the reviewer). The kernel must surface data-classification at the call boundary so callers cannot accidentally egress regulated data to a third-party processor without a deliberate override.
 
 ```
 INPUT:
@@ -861,10 +862,16 @@ OUTPUT (verdict):
 UNDERLYING:
   Dispatch conductor-kernel:gemini-validator, which calls the `agy` CLI through
   scripts/agy-print.sh — egresses the prompt content to Google's Gemini service.
+  Where agy is not installed, or with CONDUCTOR_VALIDATOR=claude, a separate
+  Claude process validates instead and nothing goes to Google.
   SECURITY.md declares this data-flow explicitly.
   (AS SHIPPED: no data_classification parameter is read or checked, and no audit
-  event is emitted. Any failure — agy missing, kernel not found, call failed — is
-  reported as VERDICT: ERROR, with agy-print.sh exiting 2 or 3.)
+  event is emitted. agy missing is no failure: Claude validates then. Any
+  failure — an installed agy that fails, no agy and no signed-in claude, kernel
+  not found, no usable answer — is VERDICT: ERROR, exit 2 or 3. In a project with
+  a conductor-state.json a time-out exits 124 with a REVIEW-BUDGET: line, and a
+  helper that a signal ended 128+N; 125 is a helper's own 124 or 125. A time-out
+  without that file exits 3.)
 
 PRE-DISPATCH CHECK (RC-10):
   IF data_classification == "regulated" AND operator_override != true:
@@ -884,7 +891,7 @@ STATE WRITE:
   Appends to state.gemini_validations[]
 
 ERRORS (specified; no code returns these — failures surface as VERDICT: ERROR):
-  KER-GV-001 agy CLI not on PATH
+  KER-GV-001 agy CLI not usable, or no agy and no signed-in claude
   KER-GV-002 Gemini timeout
   KER-GV-003 unparseable response (verdict = ERROR)
   KER-GV-004 regulated_data_egress_refused (RC-10: data_classification=="regulated" without operator_override)
@@ -1296,7 +1303,7 @@ This is the load-bearing failure mode: kernel installation is mandatory for doma
 
 ### 8.3 Version Negotiation
 
-Kernel's `plugin.json` declares its current version (`0.5.0` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
+Kernel's `plugin.json` declares its current version (`0.6.0` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
 
 ```json
 {
@@ -1407,7 +1414,7 @@ Verbatim contents of `conductor-kernel/plugin.json` at this release (the `stabil
 {
   "name": "conductor-kernel",
   "description": "Domain-agnostic orchestration kernel for multi-agent workflows. Exports 19 agents, 14 skills, workflow-mode and stream-mode primitives, audit-emission, memory recall/store, and recovery classification. No slash command — domain plugins (e.g. conductor-dev) export commands that consume this kernel.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": { "name": "bulletproofsoftware-ai" },
   "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel",
   "license": "Apache-2.0",
@@ -1685,7 +1692,7 @@ The script checks that the key is present, not what the lists contain. The shipp
 | Agent | Design-target tools (not what ships) | Rationale |
 |---|---|---|
 | `conductor-kernel:critic` | `[Read, Grep]` | Read claim+evidence pairs; no writes; no execution. |
-| `conductor-kernel:gemini-validator` | `[Read, Bash]` | Reads agent output files; calls `agy` via `scripts/agy-print.sh` through Bash. |
+| `conductor-kernel:gemini-validator` | `[Read, Bash]` | Reads agent output files; calls `scripts/gemini-validate.sh` through Bash, which starts `agy` or a separate `claude`. |
 | `conductor-kernel:completeness-validator` | `[Read, Grep, Glob]` | Reads spec/state files; no writes. |
 | `conductor-kernel:checkpoint` | `[Read, Write, Edit]` | Writes to the working-directory state file ONLY; uses state_advance primitive — see §4. |
 | `conductor-kernel:event-router` | `[Read]` | Stateless dispatcher; routing rules in memory. |
@@ -1787,12 +1794,12 @@ The disclosure channel is GitHub private vulnerability reporting on this reposit
 ```
 | Version    | Support Status              | Until           |
 |------------|------------------------------|-----------------|
-| 0.5.x      | Active (current: 0.5.0)      | 0.6.0 release   |
-| 0.4.x      | Security fixes only          | conductor-dev accepts 0.5.0 |
-| < 0.4.0    | Not supported                | n/a             |
+| 0.6.x      | Active (current: 0.6.0)      | 0.7.0 release   |
+| 0.5.x      | Security fixes only          | conductor-dev accepts 0.6.0 |
+| < 0.5.0    | Not supported                | n/a             |
 ```
 
-Updated on every release. The 0.4.x line keeps getting security fixes until a conductor-dev release that accepts 0.5.0 is out.
+Updated on every release. The 0.5.x line keeps getting security fixes until a conductor-dev release that accepts 0.6.0 is out.
 
 ### 17.4 Data Flow & Classifications
 
@@ -1825,4 +1832,4 @@ Items deferred for transparency, each citing the originating CISO finding (F-XX)
 
 ---
 
-*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.5.0). This document is the OSS contract per REQ-XCT-011.*
+*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.6.0). This document is the OSS contract per REQ-XCT-011.*
