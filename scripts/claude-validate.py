@@ -73,6 +73,7 @@ them, and is empty with a PASS: a remark that is no problem belongs in "summary"
 model = "unknown"
 child = None
 folder = None
+waiting = None  # the project, from the call to the reviewer until its token use is handed on
 
 
 def line(text, limit=600):
@@ -100,9 +101,13 @@ def stop_child():
 
 
 def stopped(number, _frame):
+    for n in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # a second signal must not end the clean-up
+        signal.signal(n, signal.SIG_IGN)
     stop_child()
     if folder:
         shutil.rmtree(folder, ignore_errors=True)
+    if waiting:
+        tokens(waiting, {}, 2)  # review-budget.py kills what is left 3 s after its first signal
     signal.signal(number, signal.SIG_DFL)
     os.kill(os.getpid(), number)
 
@@ -172,21 +177,21 @@ def rendered(answer):
     return "\n".join(text)
 
 
-def tokens(project, reply):
+def tokens(project, reply, limit=20):
     """Hand the reviewer's token use to the run's token count. A failure here never changes the verdict."""
     models = reply.get("modelUsage") if isinstance(reply.get("modelUsage"), dict) else {}
     names = ("cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens", "inputTokens")
     try:
         use = [sum(int(m.get(n) or 0) for m in models.values()) for n in names] if models else None
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "token-budget.py")
-        subprocess.run([sys.executable, script, "reviewer", project], timeout=20, stdout=subprocess.DEVNULL,
+        subprocess.run([sys.executable, script, "reviewer", project], timeout=limit, stdout=subprocess.DEVNULL,
                        input=json.dumps({"id": reply.get("session_id"), "tokens": use}).encode())
     except (OSError, ValueError, OverflowError, TypeError, AttributeError, subprocess.SubprocessError) as e:
         print(f"claude-validate.py: the reviewer's tokens were not counted ({type(e).__name__})", file=sys.stderr)
 
 
 def main(argv):
-    global model, folder
+    global model, folder, waiting
     if len(argv) != 2:
         error("usage: claude-validate.py <project_root> <prompt-file>", 2)
     project, prompt_file = argv
@@ -216,7 +221,6 @@ def main(argv):
                "--json-schema", json.dumps(SCHEMA), "--output-format", "json"]
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, stopped)
-    asked = False
     folder = os.path.join(tempfile.gettempdir(), f"claude-validate.{secrets.token_hex(8)}")  # known before it exists, for stopped()
     try:
         os.mkdir(folder, 0o700)
@@ -237,11 +241,12 @@ def main(argv):
             if provider not in (None, "", "firstParty"):  # firstParty: Anthropic itself; an older claude does not name it
                 error(f"Claude Code uses another provider (claude auth status: {line(provider, 40)}), and a call would be metered; "
                       "remove that setting, then sign in with: claude auth login")
-            asked = True
+            waiting = project
             code, out, err = finish(call(command, stdin=subprocess.PIPE, cwd=folder, env=env), data, deadline)
         except subprocess.TimeoutExpired:
-            if asked:
+            if waiting:
                 tokens(project, {})
+                waiting = None
             error(f"killed after {budget} s", late=int(budget))
         except OSError as e:
             error(f"claude could not be started ({e.strerror})")
@@ -264,6 +269,7 @@ def main(argv):
     if not isinstance(reply, dict):
         reply = {}
     tokens(project, reply)
+    waiting = None
     if isinstance(reply.get("modelUsage"), dict) and reply["modelUsage"]:
         model = line(", ".join(sorted(reply["modelUsage"])), 200)
     if code != 0 or reply.get("is_error") is not False or reply.get("subtype") != "success":

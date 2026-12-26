@@ -436,11 +436,41 @@ class Reviewer(unittest.TestCase):
         project = os.path.realpath(self.t / "project")
         return self.t / "cache" / "conductor-kernel" / "token-use" / hashlib.sha256(project.encode()).hexdigest()[:32] / "token-use.json"
 
-    def test_its_tokens_count_for_the_run(self):
-        self.claude()
-        self.record().parent.mkdir(parents=True)
+    def new_record(self):
+        self.record().parent.mkdir(parents=True, exist_ok=True)
         self.record().write_text(json.dumps({"started": "2026-01-01T00:00:00Z", "since": 0, "sessions": {"s": 1}, "files": {}, "seen": {},
                                              "phases": {"3": [1, 1, 1, 1]}, "phase": "3", "gaps": [], "paused": False}))
+
+    def gaps(self):
+        return " ".join(json.loads(self.record().read_text())["gaps"])
+
+    def test_a_stopped_validation_is_named_as_unknown_use(self):
+        self.claude()
+        for state in (False, True):  # with a state file the runner ends the reviewer, without one it ends itself
+            with self.subTest(state=state):
+                if state:
+                    (self.t / "project" / "conductor-state.json").write_text(json.dumps({"current_phase": {"number": 3}, "tier": "STANDARD"}))
+                self.new_record()
+                self.prompt.write_text("TASK: x")
+                self.run_it(FAKE_MODE="slow", CONDUCTOR_VALIDATION_BUDGET_SECONDS="2")
+                self.assertIn("separate Claude", self.gaps())
+        for group in (True, False):
+            with self.subTest(group=group):
+                self.new_record()
+                self.prompt.write_text("TASK: x")
+                pid = self.t / "box" / "pid"
+                pid.unlink(missing_ok=True)
+                p = subprocess.Popen(**self.command(FAKE_MODE="slow"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                self.addCleanup(self.end, p)
+                self.until(pid.exists)
+                (os.killpg if group else os.kill)(p.pid, signal.SIGTERM)
+                self.assertEqual(p.wait(20), 128 + signal.SIGTERM)
+                self.until(self.gaps)
+
+    def test_its_tokens_count_for_the_run(self):
+        self.claude()
+        self.new_record()
         for _ in range(2):  # the same session is counted once
             self.prompt.write_text("TASK: x")
             self.run_it()
