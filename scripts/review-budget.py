@@ -146,6 +146,13 @@ Subcommands
           final report.
             review-budget.py report --state conductor-state.json [--format md|json]
 
+  restore Put back the review rounds that the state lost, from the mark beside it.
+            review-budget.py restore --state conductor-state.json
+          Every command that writes the review budget also writes .conductor/runs/review-rounds.json:
+          the run's id and start time and a copy of review_budget. When the state holds less than
+          the mark of the same run (no gates, fewer rounds, a stop taken out), every other command
+          refuses it with exit 2 and names this one. A stopped run stays stopped.
+
   config  Print the effective caps and where each value came from.
 
   backlog List, check or close the review backlog (P2).
@@ -767,9 +774,92 @@ def _reviewed_tier(state):
     return not (isinstance(tier, str) and tier.replace("\x00", "").rstrip("\n") in ("MINOR", "TRIVIAL"))
 
 
+RUN_KEYS = ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
+
+
 def _run_names(state):
-    return [state[k] for k in ("workflow_id", "initiated_at", "session_started_at", "started_at", "created_at")
-            if isinstance(state.get(k), str) and state[k]]  # as record-run.py names the run of a record
+    return [state[k] for k in RUN_KEYS if isinstance(state.get(k), str) and state[k]]  # as record-run.py names a run
+
+
+# The mark: what the state held of the review budget when a command last wrote it
+MARK = ".conductor/runs/review-rounds.json"
+
+
+def _read_mark(project, state):
+    """(the review budget the mark holds, None), (None, why it cannot be read), or (None, None): no mark of this run.
+
+    It is this run's when workflow_id and initiated_at agree, as far as both name them; when they share neither, the
+    first other name decides. So a new run that keeps the project's workflow_id is another one."""
+    try:
+        with open(os.path.join(project, MARK), encoding="utf-8") as f:
+            mark = json.load(f)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, RecursionError) as e:
+        return None, type(e).__name__
+    run, block = (mark.get("run"), mark.get("review_budget")) if isinstance(mark, dict) else (None, None)
+    if not isinstance(run, dict) or not isinstance(block, dict):
+        return None, "not a mark this script wrote"
+    shared = [k for k in RUN_KEYS if run.get(k) and isinstance(state.get(k), str) and state[k]]
+    same = [k for k in shared if k in RUN_KEYS[:2]] or shared[:1]
+    return (block if same and all(run[k] == state[k] for k in same) else None), None
+
+
+def _write_mark(state_path, state):
+    """Write the mark of the state's run, if it has a name; return what the caller must say, or None."""
+    names, block = {k: state[k] for k in RUN_KEYS if isinstance(state.get(k), str) and state[k]}, state.get("review_budget")
+    if not names or not isinstance(block, dict):
+        return None
+    project = os.path.dirname(os.path.abspath(state_path))
+    path = os.path.join(project, MARK)
+    runs = os.path.dirname(path)
+    unread = _read_mark(project, state)[1]
+    try:
+        if os.path.islink(runs) or os.path.islink(os.path.dirname(runs)):
+            raise OSError("the folder is or sits under a symbolic link")
+        os.makedirs(runs, exist_ok=True)
+        if not os.path.isfile(os.path.join(runs, ".gitignore")):  # as record-run.py does: evidence, not code
+            with open(os.path.join(runs, ".gitignore"), "w", encoding="utf-8") as f:
+                f.write("# recorded runs (scripts/record-run.py): evidence, not code\n*\n")
+        _write_json(path, {"format": "bulletproof.review-rounds.v1", "written_at": now(), "run": names,
+                           "review_budget": block}, state_path)
+    except (OSError, ValueError, RecursionError) as e:
+        return _one_line(f"review-budget: WARNING: {MARK} was not written: {e}. The state holds the rounds and the run goes "
+                         "on, but if the state file loses them later, that may not be noticed: make the folder writable") + "\n"
+    return f"review-budget: WARNING: {MARK} could not be read ({unread}) and was written anew\n" if unread else None
+
+
+def _more(a, b):
+    """What the review budget `a` holds of a run's reviews and `b` does not, or None."""
+    def count(block, key):
+        gates = block.get("gates") if isinstance(block.get("gates"), dict) else {}
+        g = gates.get(key) if isinstance(gates.get(key), dict) else {}
+        used, history = g.get("rounds_used"), g.get("history")
+        return used if type(used) is int else 0, len(history) if isinstance(history, list) else 0
+    if a.get("stopped") and not b.get("stopped"):
+        s = a["stopped"] if isinstance(a["stopped"], dict) else {}
+        return f"the stop of the run at the review gate {s.get('phase')}:{s.get('gate')}"
+    for key in a["gates"] if isinstance(a.get("gates"), dict) else []:
+        has, left = count(a, key), count(b, key)
+        if has[0] > left[0] or has[1] > left[1]:
+            return f"more reviews of the gate {key}"
+    return None
+
+
+def _marked_loss(state, project):
+    """What the mark shows that the state lost, or None. An unreadable mark counts only against a state without
+    rounds: one that has them goes on, and its next round writes the mark anew."""
+    rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+    block, unread = _read_mark(project, state)
+    if unread and not rb.get("gates"):
+        return (f"{MARK}, which can show some, cannot be read ({unread}). Make it readable; only if it is damaged and no "
+                "review of this run was recorded yet, delete it")
+    lost = _more(block, rb) if block and not rb.get("stopped") else None
+    return f"{MARK}, written with each round of this run, holds {lost}" if lost else None
+
+
+def _restore(state_path):
+    return "run " + _command("review-budget.py", f"restore --state {shlex.quote(os.path.abspath(state_path))}")
 
 
 def _left_of_reviews(rb):
@@ -804,7 +894,11 @@ def lost_rounds(state, project):
     that names a finding, and the phase history (Phase 2 was completed, in the domain dev and a tier with reviews).
     The history comes last, because it alone also fits a run whose reviews were never recorded. A state without an id
     and start time cannot tell its files from an older run's, so there they say nothing. These records catch mistakes,
-    not a forged state. record-run.py asks through lost_message."""
+    not a forged state. record-run.py asks through lost_message. The mark (MARK) comes first ("mark"): it also shows
+    fewer rounds and a stop that was taken out."""
+    marked = _marked_loss(state, project)
+    if marked:
+        return marked, "mark"
     rb = state.get("review_budget")
     rb = rb if isinstance(rb, dict) else {}
     if rb.get("gates"):
@@ -831,8 +925,12 @@ def lost_rounds(state, project):
     domain, history = state.get("domain"), state.get("phase_history")
     if _reviewed_tier(state) and (domain is None or str(domain).strip().lower() in ("", "dev")):
         for h in history if isinstance(history, list) else []:
-            if (isinstance(h, dict) and h.get("completed_at") and PHASE_RE.match(str(h.get("phase")))
-                    and 2 <= float(h["phase"]) < 3):
+            if not isinstance(h, dict) or not h.get("completed_at") or not PHASE_RE.match(str(h.get("phase"))):
+                continue
+            number = float(str(h["phase"]))
+            if number == float("inf"):
+                raise UsageError("phase_history names a phase that is too large to be one: correct it in the state file")
+            if 2 <= number < 3:
                 return "the phase history says that Phase 2, which ends with reviews, was completed", "review"
     return None, ""
 
@@ -844,6 +942,10 @@ def lost_message(state, state_path, phase):
     why, way = lost_rounds(state, os.path.dirname(path))
     if not why:
         return None
+    if way == "mark":
+        fix = (f": {_restore(path)} to put review_budget back as it was. A stopped run stays stopped; a new run needs an id "
+               "or start time (workflow_id, initiated_at) of its own") if "cannot be read" not in why else ""
+        return f"review_budget lacks what the run recorded: {why}{fix}"
     other = ""
     if way == "review":
         other = (". Only if no review of this run was ever recorded (a run raised to a higher tier, or one without a "
@@ -859,15 +961,19 @@ def lost_message(state, state_path, phase):
 
 
 def check_budget_block(state, state_path):
-    """_check_block, and what to do about the damage it finds."""
+    """_check_block, and what to do about the damage it finds; also refuses a state that holds less than its mark."""
+    project = os.path.dirname(os.path.abspath(state_path))
     try:
         _check_block(state, state_path)
     except UsageError as e:
         if state["review_budget"] is not None:
-            raise UsageError(f"{e}: {PUT_BACK}")
+            marked = _read_mark(project, state)[0] is not None
+            raise UsageError(f"{e}: {_restore(state_path) + f' to take it from {MARK}; if that is refused, ' if marked else ''}{PUT_BACK}")
         raise UsageError(f"{e}: " + (lost_message(state, state_path, _state_phase(state)) or
                                      f"no review of this run is recorded yet: {NULL_OUT}, the first review round "
                                      "writes it"))
+    if _marked_loss(state, project):
+        raise UsageError(f"{state_path}: nothing is recorded: {lost_message(state, state_path, None)}")
 
 
 def _check_lost_rounds(state, state_path, phase=None):
@@ -902,17 +1008,25 @@ def _migrate_digest_field(entry):
         entry.setdefault(DIGEST_FIELD, legacy)
 
 
-def try_save(state_path, state, lock_error):
-    """Write the state; return None, or why it could not be written."""
+def try_save(state_path, state, lock_error, stop=False, say=lambda text: sys.stderr.write(text)):
+    """Write the state, then its mark; return None, or why the state could not be written.
+
+    In this order a process that ends in between leaves a mark that is behind, which refuses nothing: the state holds
+    the round or the stop, and the next write brings the mark in step. A `stop` that the state could not take is
+    kept in the mark, so that the run does not go on; any other decision is not."""
     if lock_error is not None:
         return f"cannot take the state lock: {lock_error}"
+    error = None
     try:
         save_state(state_path, state)
     except RecursionError:
-        return "the state is nested too deeply to write back"
+        error = "the state is nested too deeply to write back"
     except (OSError, ValueError) as e:
-        return str(e)
-    return None
+        error = str(e)
+    unmarked = _write_mark(state_path, state) if error is None or stop else None
+    if unmarked:
+        say(unmarked)
+    return error
 
 
 def try_lock(state_path):
@@ -925,20 +1039,25 @@ def try_lock(state_path):
 
 def save_state(state_path, state):
     state["last_updated"] = now()
-    d = os.path.dirname(os.path.abspath(state_path))
+    _write_json(state_path, state, state_path)
+
+
+def _write_json(path, value, like):
+    """Put `value` in place of the file at once, with the permissions of the file `like`."""
+    d = os.path.dirname(os.path.abspath(path))
     try:
-        mode = os.stat(state_path).st_mode & 0o777
+        mode = os.stat(like).st_mode & 0o777
     except OSError:
         mode = 0o600
     fd, tmp = tempfile.mkstemp(prefix=".conductor-state.", suffix=".tmp", dir=d)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2, ensure_ascii=False)
+            json.dump(value, f, indent=2, ensure_ascii=False)
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, state_path)
+        os.replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -1467,6 +1586,8 @@ def cmd_round(a):
             print("REVIEW-BUDGET: STOP")
             print("REASON: " + _one_line(f"the run was stopped at {s.get('at')} (phase "
                                          f"{s.get('phase')}, gate {s.get('gate')}): {s.get('reason')}"))
+            if lock_error is None and not (_read_mark(os.path.dirname(os.path.abspath(a.state)), state)[0] or {}).get("stopped"):
+                sys.stderr.write(_write_mark(a.state, state) or "")  # the write of the stop broke off before it
             return EXIT["STOP"]
         key = f"{a.phase}:{a.gate}"
         gate = rb["gates"].get(key)
@@ -1724,7 +1845,7 @@ def cmd_round(a):
                         and i.get("status") in ("open", "blocks_run") and "round" in i]
             escalation = escalate(rb, a, gate, cap, "over_cap_review" if over_cap else "cap_reached",
                                   decision, residual, reason, cfg)
-        write_error = try_save(a.state, state, lock_error)
+        write_error = try_save(a.state, state, lock_error, stop=decision == "STOP")
         if not write_error and (decision in ("CARRY_FORWARD", "STOP") or len(rb["cap_hits"]) > hits_before):
             # Still under the lock: the emitter rewrites the state file, and a round or an
             # answer that ran between our write and its rewrite would otherwise be lost.
@@ -1934,9 +2055,9 @@ def cmd_answer(a):
 
 def _check_name(value, what):
     if what == "--phase":
-        if not PHASE_RE.match(value):
+        if not PHASE_RE.fullmatch(value) or value.endswith("\n"):
             raise UsageError(f"--phase must look like 2 or 2.5, got {value!r}")
-    elif not NAME_RE.match(value):
+    elif not NAME_RE.match(value) or value.endswith("\n"):
         raise UsageError(f"{what} has characters outside [A-Za-z0-9_.:@/-] or is too long: {value!r}")
 
 
@@ -2218,7 +2339,7 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
                              "reason": f"{reason}; tier {tier} requires an independent validation",
                              "finding_ids": [item["id"]]}
         if state_error is None:
-            state_error = try_save(a.state, state, lock_error)
+            state_error = try_save(a.state, state, lock_error, stop=stop, say=notes.append)
         if state_error is None:
             # Under the lock, as in cmd_round. A stop signal waits for it (60 s at most): the step writes the state too.
             run_emitter(a.state, notes.append)
@@ -2257,12 +2378,51 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
 
 # ---------------------------------------------------------------- report / config
 
+def cmd_restore(a):
+    """Put back the review budget that the mark holds and the state lost."""
+    project = os.path.dirname(os.path.abspath(a.state))
+    fd, lock_error = try_lock(a.state)
+    try:
+        if lock_error is not None:
+            raise UsageError(f"cannot take the state lock: {lock_error}")
+        state = load_state(a.state)
+        block, unread = _read_mark(project, state)
+        if block is None:
+            raise UsageError(f"{MARK} " + (f"cannot be read ({unread})" if unread else "holds no review round of this run")
+                             + ": nothing is restored")
+        kept = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
+        more = _more(kept, block)
+        if more:
+            raise UsageError(f"nothing is restored: the state holds more than {MARK}: {more}")
+        try:
+            check_budget_block(state, a.state)
+        except UsageError:
+            state["review_budget"] = block
+        else:
+            raise UsageError("nothing is restored: the state has all its review rounds")
+        check_budget_block(state, a.state)
+        write_error = try_save(a.state, state, None)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if write_error:
+        raise UsageError(f"state not written ({a.state}): {write_error}; nothing is restored")
+    print("REVIEW-BUDGET: RESTORED")
+    print("REASON: review_budget is back as this run last recorded it" + ("; the run is stopped" if block.get("stopped") else ""))
+    return 0
+
+
 def cmd_report(a):
-    state = load_state(a.state)
+    fd, _ = try_lock(a.state)  # as `backlog check`: a round writes the state and its mark one after the other
+    try:
+        state = load_state(a.state)
+        lost = lost_message(state, a.state, _state_phase(state))
+    finally:
+        if fd is not None:
+            os.close(fd)
     rb = state.get("review_budget") if isinstance(state.get("review_budget"), dict) else {}
     items, hits, stopped = rb.get("open_items") or [], rb.get("cap_hits") or [], rb.get("stopped")
     escalations, auths = rb.get("escalations") or [], rb.get("authorizations") or []
-    lost = lost_message(state, a.state, _state_phase(state))
     if a.format == "json":
         print(json.dumps({**({"missing": lost} if lost else {}), "stopped": stopped, "open_items": items, "cap_hits": hits,
                           "escalations": escalations, "authorizations": auths,
@@ -2360,6 +2520,8 @@ def main(argv=None):
     o = sub.add_parser("report")
     o.add_argument("--state", required=True)
     o.add_argument("--format", choices=("md", "json"), default="md")
+    y = sub.add_parser("restore")
+    y.add_argument("--state", required=True)
     c = sub.add_parser("config")
     c.add_argument("--json", action="store_true")
     bl = sub.add_parser("backlog")
@@ -2390,6 +2552,8 @@ def main(argv=None):
             return cmd_backlog(a)
         if a.cmd == "run":
             return cmd_run(a)
+        if a.cmd == "restore":
+            return cmd_restore(a)
         if a.cmd == "report":
             return cmd_report(a)
         if a.cmd == "config":

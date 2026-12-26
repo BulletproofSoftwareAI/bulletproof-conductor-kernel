@@ -249,7 +249,20 @@ def test_red():
             code, out, err = design(p, "--red")
             check(f"red: a damaged list of references says what to do ({damaged})",
                   code == 0 and "delete .conductor/runs/design-refs.json" in out and "BRD-tracker.json" in out, out + err)
+        good = {"workflow": "2026-12-22T00:00:00Z", "legal_refs": ["law:Art.6"]}
+        for damaged in ({**good, "legal_refs": "law:Art.6"}, {**good, "legal_refs": None}, {"workflow": good["workflow"]},
+                        {**good, "legal_refs": [6]}, {"legal_refs": ["law:Art.6"]}, {**good, "workflow": ["a"]}):
+            put(p, "BRD-tracker.json", {"requirements": [{"id": "REQ-1", **both}, {"id": "REQ-2"}]})
+            put(p, ".conductor/runs/design-refs.json", {"requirements": {"REQ-1": damaged, "REQ-2": good}})
+            code, out, err = design(p, "--red")
+            check(f"red: a damaged entry in that list says so too, and the reference stays ({damaged})",
+                  code == 0 and "delete .conductor/runs/design-refs.json" in out and "REQ-1" in out and "REQ-2 " not in out.split("NOTE req")[0]
+                  and "law:Art.6" in get(p, "BRD-tracker.json")["requirements"][0]["legal_refs"], out + err)
+        cmds = [c for c in printed(out) if " design --red --project " in c]
         (p / ".conductor/runs/design-refs.json").unlink()
+        code, out, err = sh("bash", "-c", cmds[0], cwd="/") if cmds else (None, "", out)
+        check("red: the command that message prints runs from another folder", code == 0 and "3 red" in out, out + err)
+        (p / ".conductor/runs/design-refs.json").unlink(missing_ok=True)
         code, out, err = design(p, "--red")
         check("red: with that file deleted the next run is whole again",
               code == 0 and "no unconfirmed legal_refs" not in out and (p / ".conductor/runs/design-refs.json").is_file(), out + err)
@@ -266,6 +279,12 @@ def test_red():
         code, out, err = design(p, "--red")
         check("red: a mark that fits no reference stays, so that the reference does not look confirmed",
               code == 0 and get(p, "BRD-tracker.json")["requirements"] == odd, out + err)
+        put(p, "BRD-tracker.json", {"requirements": [{"id": "REQ-1", "legal_refs": "law:Art.5"}]})
+        code, out, err = design(p, "--red")
+        check("red: a reference a person wrote as plain text is kept as one entry, and not as proposed",
+              code == 0 and get(p, "BRD-tracker.json")["requirements"] == [
+                  {"id": "REQ-1", "legal_refs": ["law:Art.5", "law:Art.17.1"], "legal_refs_proposed": ["law:Art.17.1"]}],
+              get(p, "BRD-tracker.json"))
         check("red: the record has the documented format", rec["format"] == "bulletproof.design-run.v1"
               and rec["run"] == "red" and set(rec["rules"]) == {"SEC-1", "PRIV-1", "AC-1"}
               and one.get("result") == "failed" and one.get("exit_code") == 1 and one.get("requirements") == ["REQ-1"]
@@ -519,6 +538,50 @@ def test_must_fix():
               write_hook(p, must_fix_state(3))[0] is None, write_hook(p, must_fix_state(3)))
 
 
+def test_marked_rounds():
+    """The mark beside the state shows what the state lost, also without a phase history or an audit copy."""
+    budget = str(ROOT / "scripts" / "review-budget.py")
+
+    def review(p, *found):
+        put(p, "found.json", {"findings": [{"id": f, "severity": "CRITICAL", "title": "loses data"} for f in found]})
+        return sh(sys.executable, budget, "round", "--state", p / "conductor-state.json", "--phase", "2", "--gate", "post_ciso",
+                  "--reviewer", "ciso", "--findings", p / "found.json")[0]
+
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t)
+        design(p, "--red")
+        check("mark: control, the CRITICAL stops the run", [review(p, "C-1") for _ in range(2)][-1] == 20)
+        held = get(p, "conductor-state.json")
+        lost = {k: v for k, v in held.items() if k != "review_budget"}
+        older = {**held, "review_budget": {**held["review_budget"], "stopped": None}}
+        for msg, disk in (("still on disk", held), ("gone from the disk too", lost)):
+            put(p, "conductor-state.json", disk)
+            for what, new in (("without the block", lost), ("with the stop taken out", older)):
+                dec, why, _, _ = write_hook(p, {**new, "current_phase": {"number": 3}})
+                check(f"mark: Phase 3 is denied {what}, the rounds {msg}",
+                      dec == "deny" and "review-rounds.json" in why and "Traceback" not in why, why)
+        put(p, "conductor-state.json", {**lost, "current_phase": {"number": 3}})
+        put(p, "src/app.py", CODE)
+        design(p, "--green")
+        record(p)
+        code, out, err = gate(p)
+        check("mark: the release gate is not backed without the block", code == 1 and "review-rounds.json" in out, out + err)
+        cmds = [c for c in printed(out) if " restore " in c]
+        ran = sh("bash", "-c", cmds[0], cwd="/") if cmds else (None, "", out)
+        check("mark: the command of the refusal puts the block back",
+              ran[0] == 0 and get(p, "conductor-state.json").get("review_budget") == held["review_budget"], ran)
+        for name in ("review-rounds.json", "Review-Rounds.json"):
+            dec, why, _, _ = launch({"tool_name": "Write", "tool_input": {
+                "file_path": str(p / ".conductor/runs" / name), "content": "{}"}}, "--pre")
+            check(f"mark: a tool cannot write {name}", dec == "deny", why)
+        mine = sh(sys.executable, RECORDER, "exec", "--project", p, "--name", "review-rounds", "--", "true")
+        check("mark: a recorded run cannot take its name", mine[0] == 2 and "review-rounds" in mine[2], mine)
+        put(p, "conductor-state.json", state(2, initiated_at="2026-12-24T00:00:00Z"))
+        design(p, "--red")
+        why = write_hook(p, state(3, initiated_at="2026-12-24T00:00:00Z"))[1]
+        check("mark: a new run in the folder is not held by it", "review-rounds.json" not in why, why)
+
+
 def test_lost_rounds():
     """The review rounds are gone from the state, but other records of the run show that it had some."""
     named = "2:post_ciso:F-1"
@@ -543,6 +606,7 @@ def test_lost_rounds():
         for bad in ("x", {"2:g": 1}):
             dec, why, _, _ = write_hook(p, state(3, phase_history=planned, review_budget={"gates": bad}))
             check(f"lost rounds: damaged gates ({bad!r}) are no proof of rounds", dec == "deny" and "review_budget.gates" in why, why)
+        (p / ".conductor/runs/review-rounds.json").unlink()  # as in a run from before the mark: the other records speak
         put(p, "conductor-state.json", state(2, phase_history=planned))
         put(p, "found.json", [])
         ran = subprocess.run([sys.executable, str(ROOT / "scripts" / "review-budget.py"), "round", "--state", str(p / "conductor-state.json"),
@@ -551,6 +615,9 @@ def test_lost_rounds():
         late = get(p, "conductor-state.json")
         dec, why, _, _ = write_hook(p, {**late, "current_phase": {"number": 3}})
         check("lost rounds: once the missing review is recorded, Phase 3 starts", ran.returncode == 0 and dec is None, (ran.stderr, why))
+        (p / ".conductor/runs/review-rounds.json").unlink()
+        dec, why, _, _ = write_hook(p, state(3, phase_history=[{**planned[0], "phase": 10 ** 400}]))
+        check("lost rounds: a phase that is too large is refused with a reason", dec == "deny" and "phase_history" in why, why)
         put(p, "conductor-state.json", must_fix_state())
         check("lost rounds: a run without such a record starts as before", write_hook(p, state(3))[0] is None, write_hook(p, state(3)))
         check("lost rounds: a run that holds its rounds starts as before",

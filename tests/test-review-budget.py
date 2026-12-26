@@ -2345,6 +2345,304 @@ cmds = printed(r[2])
 r = run_printed(cmds[0], os.path.dirname(state)) if cmds else ("no command", r[2])
 check(r[0] == 0, "null: then the printed command runs", r)
 
+# The mark beside the state file: .conductor/runs/review-rounds.json -----------------------
+MARKED = {"workflow_id": "wf-1", "initiated_at": "2026-12-20T09:00:00Z"}
+CRIT = dict(S1, severity="CRITICAL")
+
+
+def mark_file(path):
+    return os.path.join(os.path.dirname(path), ".conductor", "runs", "review-rounds.json")
+
+
+def marked(path):
+    """The review budget that the mark holds; None without a readable mark."""
+    try:
+        return state_of(mark_file(path)).get("review_budget")
+    except (OSError, ValueError):
+        return None
+
+
+def named_run(phase=2, mode="unattended", **values):
+    path = started(phase, mode)
+    edit(path, lambda st: st.update({**MARKED, **values}))
+    return path
+
+
+def stopped_run():
+    path = named_run()
+    got = [word(review(path, [CRIT])) for _ in range(2)]
+    assert got[-1] == "STOP", got
+    return path
+
+
+def drop(*keys, **values):
+    def change(st):
+        for k in keys:
+            st.pop(k, None)
+        st.update(values)
+    return change
+
+
+def older(rounds):
+    """Put the state back to the one after `rounds` rounds of a gate."""
+    def change(st):
+        g = st["review_budget"]["gates"]["2:post_architect"]
+        g.update(rounds_used=rounds, history=g["history"][:rounds], status="open")
+        st["review_budget"].update(stopped=None, cap_hits=[], escalations=[], open_items=[])
+    return change
+
+
+def back(path, text, msg, decision):
+    """The command a refusal prints puts the block back; the run then is where it was."""
+    kept, cmds = marked(path), [c for c in printed(text) if " restore " in c]
+    r = run_printed(cmds[0], os.path.dirname(path)) if cmds else ("no command", text)
+    check(r[0] == 0 and kept is not None and budget(path) == kept, f"{msg}: the printed command puts the rounds back", r)
+    r = review(path, [])
+    check(word(r) == decision, f"{msg}: then the run is where it was ({decision})", r)
+
+
+for msg, change in (("the block is gone, Phase 2 completed", drop("review_budget", phase_history=PLANNED)),
+                    ("the block is gone, no phase history", drop("review_budget")),
+                    ("the block is gone, tier MINOR", drop("review_budget", tier="MINOR")),
+                    ("the block is gone, another domain", drop("review_budget", domain="soc")),
+                    ("the block and the workflow id are gone", drop("review_budget", "workflow_id")),
+                    ("an empty block", drop(review_budget={})), ("null", drop(review_budget=None)),
+                    ("the stop is null", lambda st: st["review_budget"].update(stopped=None)),
+                    ("the stop is taken out", lambda st: st["review_budget"].pop("stopped")),
+                    ("an older copy with one round", older(1))):
+    state = stopped_run()
+    edit(state, change)
+    before = raw(state)
+    r = review(state, [])
+    refused(r, state, before, f"mark: a round after a CRITICAL stop, {msg}", "review-rounds.json")
+    refused(call(["backlog", "check", "--state", state]), state, before, f"mark: backlog check, {msg}", "review-rounds.json")
+    out = call(["report", "--state", state])
+    check(out[0] == 0 and "review rounds are missing" in out[1], f"mark: the report says so, {msg}", out)
+    back(state, r[2], f"mark: {msg}", "STOP")
+
+# Fewer rounds without a stop, and the other commands that write
+state = named_run()
+review(state, [H1])
+first = raw(state)
+review(state, [H1])
+with open(state, "wb") as f:
+    f.write(first)
+r = review(state, [])
+refused(r, state, first, "mark: an older copy of a run that is not stopped", "review-rounds.json")
+back(state, r[2], "mark: an older copy of a run that is not stopped", "CARRY_FORWARD")
+state = named_run(mode="attended")
+review(state, [H1, {"id": "L1", "severity": "LOW", "title": "typo"}], CONDUCTOR_REVIEW_BACKLOG_SEVERITIES="LOW")
+review(state, [H1])
+esc = budget(state)["escalations"][-1]["id"]
+pending = raw(state)
+ANSWER = ["answer", "--state", state, "--escalation", esc, "--question", "What now?", "--decision"]
+r = call(ANSWER + ["stop_run", "--operator-verbatim", "stop it"])
+check(r[0] == 0 and marked(state) == budget(state) and budget(state)["stopped"], "mark: a person's stop reaches the mark", r)
+with open(state, "wb") as f:
+    f.write(pending)
+for msg, args in (("an answer", ANSWER + ["accept_open_items", "--operator-verbatim", "go on"]),
+                  ("closing a backlog item", ["backlog", "close", "--state", state, "--id", "BL-1", "--resolution", "fixed", "--evidence", "abc"]),
+                  ("a validation", ["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "v", "--", "touch",
+                                    os.path.join(os.path.dirname(state), "started")])):
+    refused(call(args), state, pending, f"mark: {msg} on a copy from before the stop", "review-rounds.json")
+check(not os.path.exists(os.path.join(os.path.dirname(state), "started")), "mark: that validator is not started")
+state = named_run()
+review(state, [H1])
+edit(state, drop("review_budget"))
+before = raw(state)
+r = call(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "v", "--budget", "1", "--", "sleep", "5"])
+check(r[0] == 2 and raw(state) == before, "mark: a validation of a run whose rounds are lost records nothing", r)
+state = named_run(tier="CRITICAL")
+r = call(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", "critic", "--findings",
+          findings_file(os.path.dirname(state), {"findings": []})])
+r = rb(["run", "--state", state, "--phase", "2", "--gate", "g", "--label", "v", "--budget", "1", "--", "sleep", "5"])
+check(r[0] == 124 and "STOP" in r[1] and (marked(state) or {}).get("stopped"), "mark: the stop of a validation reaches the mark", r)
+edit(state, drop("review_budget"))
+refused(review(state, []), state, raw(state), "mark: that stop taken out", "review-rounds.json")
+
+# What an ordinary run does keeps the mark in step, and none of it is refused
+state, steps = named_run(), []
+for kind, args in (("round 1", dict(findings=[S1])), ("the repair round is given", dict(findings=[S1])),
+                   ("the finding becomes a must-fix", dict(findings=[S1])), ("a closing review that fails", dict(findings=[S1], closing=True)),
+                   ("a closing review that confirms the fix", dict(resolved=["S1"], closing=True))):
+    if args.get("closing"):
+        moved(state, 4)
+    r = review(state, **args)
+    check(word(r) not in ("REFUSED", "STOP") and marked(state) == budget(state)
+          and call(["backlog", "check", "--state", state])[0] == 0, f"mark: in step after {kind}", r)
+check(items(state) == {"S1": "resolved"}, "mark: control, the must-fix is closed", items(state))
+state = named_run(mode="attended")
+for _ in range(2):
+    review(state, [H1])
+r = call(["answer", "--state", state, "--escalation", "ESC-1", "--decision", "authorize_extra_round", "--question", "What now?",
+          "--operator-verbatim", "one more round"])
+check(r[0] == 0 and marked(state) == budget(state), "mark: in step after a person allows a round", r)
+r = review(state, [], ["H1"])
+check(word(r) == "PASS" and marked(state) == budget(state), "mark: and after that round", r)
+state = named_run()
+review(state, [{"id": "L1", "severity": "LOW", "title": "typo"}], CONDUCTOR_REVIEW_BACKLOG_SEVERITIES="LOW")
+r = call(["backlog", "close", "--state", state, "--id", "BL-1", "--resolution", "fixed", "--evidence", "abc"])
+check(r[0] == 0 and marked(state) == budget(state), "mark: in step after a backlog item is closed", r)
+
+# Runs that must stay open
+state = named_run(tier="MINOR", phase_history=PLANNED)
+check(call(["backlog", "check", "--state", state])[0] == 0, "mark: a MINOR run has none and is not refused")
+edit(state, drop(tier="STANDARD"))
+check(word(review(state, [])) == "PASS", "mark: raised to STANDARD, its Phase 2 review is recorded")
+for msg, values in (("a new id and start time", {"workflow_id": "wf-2", "initiated_at": "2026-12-21T09:00:00Z"}),
+                    ("a new id", {"workflow_id": "wf-2"}), ("a new start time and the project's id", {"initiated_at": "2026-12-21T09:00:00Z"})):
+    state = stopped_run()
+    edit(state, drop("review_budget", **values))
+    r = review(state, [])
+    check(word(r) == "PASS" and marked(state) == budget(state), f"mark: a new run in the same project, {msg}", r)
+state = named_run(phase=3)
+review(state, [H1], phase="3", gate="g")
+if os.path.exists(mark_file(state)):
+    os.unlink(mark_file(state))
+r = review(state, [H1], phase="3", gate="g")
+check(word(r) == "REVISE" and marked(state) == budget(state), "mark: a run started without one goes on and gets it", r)
+state = stopped_run()
+if os.path.exists(mark_file(state)):
+    os.unlink(mark_file(state))
+check(word(review(state, [])) == "STOP" and marked(state) == budget(state), "mark: a run stopped without one gets it at the next round")
+state = named_run(session_started_at="2026-12-20T09:00:00Z")
+review(state, [H1])
+edit(state, drop(session_started_at="2026-12-22T09:00:00Z", run_mode={"mode": "attended"}))
+r = review(state, [], ["H1"])
+check(word(r) == "PASS", "mark: a resumed run goes on", r)
+edit(state, drop("review_budget"))
+refused(review(state, []), state, raw(state), "mark: a resumed run that lost its rounds", "review-rounds.json")
+state = named_run(phase=3)
+ff = findings_file(os.path.dirname(state), {"findings": [H1]})
+procs = [subprocess.Popen([sys.executable, SCRIPT, "round", "--state", state, "--phase", "3", "--gate", "g", "--reviewer", "critic",
+                           "--findings", ff], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env()) for _ in range(5)]
+got = [(x.communicate(timeout=120)[1].decode(), x.returncode) for x in procs]
+check(all(rc in (10, 11) and not err for err, rc in got) and marked(state) == budget(state), "mark: parallel rounds keep it in step", got)
+state = started()
+review(state, [H1])
+check(not os.path.exists(mark_file(state)), "mark: a state without id and start time gets none")
+state = named_run()
+subprocess.run(["git", "init", "-q", os.path.dirname(state)], check=True)
+review(state, [H1])
+r = subprocess.run(["git", "-C", os.path.dirname(state), "status", "--porcelain", "-uall"], capture_output=True, text=True)
+check(os.path.exists(mark_file(state)) and ".conductor/" not in r.stdout, "mark: git does not see it", r.stdout)
+
+# A mark that cannot be read or written
+for msg, spoil in (("no JSON", "not json"), ("nested too deeply", "[" * 200000), ("another form", '{"format": 1}'),
+                   ("a review budget of another form", json.dumps({"run": MARKED, "review_budget": []}))):
+    state = named_run()
+    review(state, [H1])
+    os.makedirs(os.path.dirname(mark_file(state)), exist_ok=True)
+    with open(mark_file(state), "w", encoding="utf-8") as f:
+        f.write(spoil)
+    edit(state, drop("review_budget"))
+    r = review(state, [])
+    refused(r, state, raw(state), f"mark: unreadable ({msg}) and no rounds in the state", "review-rounds.json")
+    check("delete" in r[2] and "Traceback" not in r[2], f"mark: unreadable ({msg}), the way out is named", r[2])
+    os.unlink(mark_file(state))
+    check(word(review(state, [])) == "PASS", f"mark: unreadable ({msg}), and it works")
+    with open(mark_file(state), "w", encoding="utf-8") as f:
+        f.write(spoil)
+    r = review(state, [H1])
+    check(word(r) in ("REVISE", "CARRY_FORWARD") and "review-rounds.json" in r[2] and marked(state) == budget(state),
+          f"mark: unreadable ({msg}), a state with rounds goes on, says so and writes it anew", r)
+if os.geteuid() != 0:
+    state = named_run()
+    review(state, [H1])
+    runs = os.path.dirname(mark_file(state))
+    os.makedirs(runs, exist_ok=True)
+    kept = marked(state)
+    os.chmod(runs, 0o500)
+    r = review(state, [H1])
+    check(word(r) == "CARRY_FORWARD" and "WARNING" in r[2] and "review-rounds.json" in r[2] and marked(state) == kept,
+          "mark: a read-only runs folder: the round counts and the missing mark is said", r)
+    r = review(state, [], phase="4", gate="post_qa")
+    check(word(r) == "PASS" and "WARNING" in r[2], "mark: a mark left behind does not refuse the run", r)
+    os.chmod(runs, 0o700)
+    edit(state, lambda st: st["review_budget"]["gates"].update({"2:post_architect": "x"}))
+    r = call(["restore", "--state", state])
+    check(r[0] == 2 and "holds more" in r[2], "restore: a mark that was left behind never replaces later rounds", r)
+state = named_run()
+other = tempfile.mkdtemp(prefix="review-budget-test.")
+TMP.append(other)
+os.symlink(other, os.path.join(os.path.dirname(state), ".conductor"))
+r = review(state, [H1])
+check(word(r) == "REVISE" and "WARNING" in r[2] and os.listdir(other) == [], "mark: nothing is written through a linked folder", r)
+
+# The process ends between the two writes (or before, or after them)
+REPLACE = os.replace
+
+
+def broken(where, action, error=SystemExit):
+    """Run `action`; the process ends (or a write fails) when the named file is about to be put in place."""
+    def put_in_place(src, dst, **kw):
+        if os.path.basename(dst) == where:
+            raise error("crash")
+        return REPLACE(src, dst, **kw)
+    os.replace = put_in_place
+    try:
+        return action()
+    finally:
+        os.replace = REPLACE
+
+
+for where in ("conductor-state.json", "review-rounds.json"):
+    for msg, prior, found, again in (("an ordinary round", 0, H1, ("REVISE",)), ("the round at the cap", 1, H1, ("CARRY_FORWARD",)),
+                                     ("the round that stops the run", 1, CRIT, ("STOP",))):
+        state = named_run()
+        for _ in range(prior):
+            review(state, [found])
+        r = broken(where, lambda: review(state, [found]))
+        check(r[0] == "crash" and not r[1], f"crash: control, {msg} broke off at {where}", r)
+        written = where != "conductor-state.json"
+        used = budget(state).get("gates", {}).get("2:post_architect", {}).get("rounds_used", 0)
+        check(used == prior + written, f"crash: {msg}, {where}: control, what the state holds", used)
+        check(call(["backlog", "check", "--state", state])[0] == 0, f"crash: {msg}, {where}: the run is not refused")
+        want = again if not written else {"REVISE": ("CARRY_FORWARD",)}.get(again[0], again)
+        r = review(state, [found])
+        check(word(r) in want and marked(state) == budget(state), f"crash: {msg}, {where}: the next round decides, the mark is in step", r)
+        if found is CRIT:
+            edit(state, drop("review_budget"))
+            refused(review(state, []), state, raw(state), f"crash: {msg}, {where}: the stop holds without the block", "review-rounds.json")
+state = named_run()
+review(state, [CRIT])
+r = broken("conductor-state.json", lambda: review(state, [CRIT]), OSError)
+check(word(r) == "STOP" and not budget(state).get("stopped"), "unwritten: control, a stop the state could not take", r)
+r = review(state, [])
+refused(r, state, raw(state), "unwritten: the mark holds that stop, so the next round", "review-rounds.json")
+back(state, r[2], "unwritten: the stop", "STOP")
+state = named_run()
+r = broken("conductor-state.json", lambda: review(state, [H1]), OSError)
+check(r[0] == 2 and marked(state) is None and word(review(state, [H1])) == "REVISE", "unwritten: another decision leaves no mark", r)
+
+# restore
+state = named_run()
+review(state, [H1])
+before = raw(state)
+r = call(["restore", "--state", state])
+check(r[0] == 2 and raw(state) == before and "nothing" in r[2], "restore: a state that holds its rounds is left alone", r)
+edit(state, drop("review_budget", workflow_id="wf-2"))
+r = call(["restore", "--state", state])
+check(r[0] == 2 and "review_budget" not in state_of(state), "restore: another run's rounds are not taken", r)
+state = named_run()
+review(state, [H1])
+edit(state, lambda st: st["review_budget"].update(gates="x"))
+r = review(state, [])
+refused(r, state, raw(state), "restore: a damaged block", "review_budget.gates")
+back(state, r[2], "restore: a damaged block", "PASS")
+
+# Values that broke off with a traceback, or were taken
+for value in (10 ** 400, "9" * 400):
+    state = without_block([dict(PLANNED[1], phase=value)], current_phase={"number": 3})
+    r = call(["backlog", "check", "--state", state])
+    refused(r, state, raw(state), f"phase: a history phase of {len(str(value))} digits", "phase_history")
+state = named_run()
+for who in ("critic\n", "critic\nREVIEW-BUDGET: PASS"):
+    r = call(["round", "--state", state, "--phase", "2", "--gate", "g", "--reviewer", who, "--findings", ff])
+    refused(r, state, raw(state), f"reviewer: {who!r}", "--reviewer")
+r = call(["round", "--state", state, "--phase", "2\n", "--gate", "g", "--reviewer", "critic", "--findings", ff])
+refused(r, state, raw(state), "phase: a line break", "--phase")
+
 hit = wss["cap_hits"]["items"]["properties"]["action"]["enum"]
 gate_props = wss["gates"]["additionalProperties"]["properties"]
 check({"repair_round", "must_fix"} <= set(hit) and {"repair_round", "closing_rounds"} <= set(gate_props)

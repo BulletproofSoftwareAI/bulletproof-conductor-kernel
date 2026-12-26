@@ -87,6 +87,13 @@ KERNEL_ROOT = Path(__file__).resolve().parent.parent
 GATES_FILE = KERNEL_ROOT / "gates.yaml"
 SELF = f"python3 {shlex.quote(str(KERNEL_ROOT / 'scripts' / 'record-run.py'))}"  # a refusal names a command that runs
 STATE_FILES = ("conductor-state.json", "workflow-state.json")
+
+
+def _run_me(project: Path, what: str) -> str:
+    """The command a refusal names; it runs from any folder."""
+    return f"`{SELF} {what} --project {shlex.quote(os.path.abspath(project))}`"
+
+
 # The build's own bookkeeping changes during a build without changing the code a check ran on.
 FINGERPRINT_EXCLUDE = (".conductor/runs/", ".conductor/change-log.jsonl", ".conductor/change-log-archive/",
                        ".conductor-cache/", "conductor-state.json", "workflow-state.json", "BRD-tracker.json",
@@ -96,7 +103,7 @@ MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800
 GIT_TIMEOUT = [120]  # seconds per git call; the hook lowers it to stay inside its own 30 s budget
 RESERVED_NAMES = {"gate-status", "design-red", "design-green", "design-plans", "design-status",
-                  "design-answers", "design-summary"}
+                  "design-answers", "design-summary", "review-rounds"}
 BLOCKING_TIERS = {"STANDARD", "MAJOR", "CRITICAL"}
 ADVISORY_TIERS = {"MINOR", "TRIVIAL"}
 DESIGN_FILE = ".conductor/design.json"
@@ -762,7 +769,7 @@ def _load_record(project: Path, name: str, key: str) -> dict[str, Any]:
     value = data.get(key) if isinstance(data, dict) else None
     if key == "rules" and value and data.get("code_changed_during_run") is not False and name == "design-green.json":
         raise RunError("the design's tests changed the project while they ran; gitignore what they write, then run "
-                       f"`{SELF} design --green`")
+                       f"{_run_me(project, 'design --green')}")
     if not isinstance(value, dict) or not all(isinstance(v, dict) for v in value.values()):
         raise RunError(f"{name} is not a record this script wrote")
     return value
@@ -892,8 +899,9 @@ def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None, state: dict[s
         entry.get("result") == ("passed" if rule.get("already_met") else "failed")
 
 
-TAKE_OUT = (f"take the code out (for example with git), run `{SELF} design --red`, put the code back, then run "
-            f"`{SELF} design --green` and `{SELF} record`")
+def _take_out(project: Path) -> str:
+    return (f"take the code out (for example with git), run {_run_me(project, 'design --red')}, put the code back, then run "
+            f"{_run_me(project, 'design --green')} and {_run_me(project, 'record')}")
 
 
 def _still_judged(state: dict[str, Any]) -> list[str]:
@@ -913,7 +921,7 @@ def _green_holds(rule: dict[str, Any], entry: dict[str, Any] | None, state: dict
 def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
     """Why Phase 3 code may not start: every rule needs its run before the code. With `fresh`, of the test as it is."""
     design = load_design(project)
-    how = f"then run `{SELF} design --red`"
+    how = f"then run {_run_me(project, 'design --red')}"
     if design is None:
         return [f"there is no {DESIGN_FILE}: write the security, privacy and acceptance rules with one test each "
                 f"(for a run already being built, those of the remaining work), {how}", *_still_judged(state)]
@@ -922,10 +930,10 @@ def judge_start(project: Path, state: dict[str, Any], fresh: bool) -> list[str]:
            (fresh and red[rid].get("test_sha256") != _sha(project / rule["file"]))]
     reasons = [f"no recorded run before the code for {', '.join(bad)} as it is written now (its text, kind, test and "
                f"findings count): put a changed rule back, or write the tests, {how}. If the code is already there and its "
-               f"records are lost or were never made, {TAKE_OUT}"] if bad else []
+               f"records are lost or were never made, {_take_out(project)}"] if bad else []
     if not bad and all(r.get("already_met") for r in design["rules"].values()):
         reasons.append(f"no rule has a failing test, so nothing is left to build: add the rules of the new code, {how}. "
-                       f"If that code is already there, {TAKE_OUT}")
+                       f"If that code is already there, {_take_out(project)}")
     return reasons + _still_judged(state) if reasons else []
 
 
@@ -939,11 +947,11 @@ def _lost_rounds(project: Path, state: dict[str, Any]) -> list[str]:
     path = os.path.abspath(path or project / STATE_FILES[0])
     try:
         module.check_budget_block(state, path)  # a damaged block is no proof that it holds rounds
+        # a write that enters Phase 3 has not landed: the run is still in the phase on disk
+        same = bool(disk) and _identity(disk) in (_identities(state) or [""])
+        why = module.lost_message(state, path, _phase(disk if same else state))
     except module.UsageError as exc:
         return [str(exc)]
-    # a write that enters Phase 3 has not landed: the run is still in the phase on disk
-    same = bool(disk) and _identity(disk) in (_identities(state) or [""])
-    why = module.lost_message(state, path, _phase(disk if same else state))
     return [why] if why else []
 
 
@@ -957,7 +965,7 @@ def _untested_must_fixes(project: Path, state: dict[str, Any]) -> list[str]:
     left = [f for f in (f"{i.get('phase')}:{i.get('gate')}:{i.get('id')}" for i in budget.get("open_items") or []
                         if isinstance(i, dict) and i.get("status") == "blocks_run") if f not in tested]
     return [f"must-fix without a failing test: {', '.join(left)}. Name each in the `findings` of a rule in "
-            f"{DESIGN_FILE} (not one with already_met) and run `{SELF} design --red`; if no test can show it, an "
+            f"{DESIGN_FILE} (not one with already_met) and run {_run_me(project, 'design --red')}; if no test can show it, an "
             f"unattended run ends here"] if left else []
 
 
@@ -1015,7 +1023,7 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
     if gone:
         reasons.append(f"{', '.join(gone)} had a recorded run before the code but left {DESIGN_FILE}: put it back")
     green = _load_record(project, "design-green.json", "rules")
-    again = f"run `{SELF} design --green`"
+    again = f"run {_run_me(project, 'design --green')}"
     failed = [rid for rid, rule in rules.items() if not _green_holds(rule, green.get(rid), state)]
     if failed:
         reasons.append(f"no recorded passing run for {', '.join(failed)} as written now: fix the code, then {again}")
@@ -1470,12 +1478,15 @@ def _named_refs(project: Path, rules: dict[str, dict[str, Any]], state: dict[str
     with _locked(project):
         try:
             kept = _load_record(project, "design-refs.json", "requirements")
+            bad = [q for q, e in kept.items() if not isinstance(e.get("workflow"), str) or not isinstance(
+                e.get("legal_refs"), list) or not all(isinstance(x, str) for x in e["legal_refs"])]
+            if bad:
+                raise RunError(f"design-refs.json is damaged at {', '.join(bad)}")
         except RunError as exc:
-            raise RunError(f"{exc}: delete .conductor/runs/design-refs.json and run `{SELF} design --red` again. What the "
-                           "rules had named until then is lost with it: a person takes an unconfirmed reference that no "
+            raise RunError(f"{exc}: delete .conductor/runs/design-refs.json and run {_run_me(project, 'design --red')} "
+                           "again. What the rules had named until then is lost with it: a person takes an unconfirmed reference that no "
                            "rule names any more out of both lists in BRD-tracker.json") from None
-        named = {q: list(e["legal_refs"]) for q, e in kept.items()
-                 if _same_run(e, state) and isinstance(e.get("legal_refs"), list)}
+        named = {q: list(e["legal_refs"]) for q, e in kept.items() if _same_run(e, state)}
         for rule in rules.values():
             for q in rule.get("requirements", []):
                 refs = named.setdefault(q, [])
@@ -1515,7 +1526,8 @@ def _link_requirements(project: Path, rules: dict[str, dict[str, Any]], state: d
                 gone.append(rid)
     for rule in rules.values():
         for item in [items[q] for q in rule.get("requirements", []) if q in items]:
-            have = item.get("legal_refs") if isinstance(item.get("legal_refs"), list) else []
+            have = item.get("legal_refs")
+            have = have if isinstance(have, list) else [have] if isinstance(have, str) and have.strip() else []
             new = [x for x in rule.get("legal_refs", []) if x not in have]
             if new:
                 item["legal_refs"] = have + new
@@ -1569,12 +1581,12 @@ def cmd_design(args: argparse.Namespace) -> int:
             if had:
                 problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} passes on the code, but the rule has a "
                                 f"failing run from before it, with the test {red[rid].get('test')!r}: put the rule and "
-                                f"its test back as they were (name, text, kind and findings count) and run `{SELF} "
-                                f"design --green`, or {TAKE_OUT}")
+                                f"its test back as they were (name, text, kind and findings count) and run "
+                                f"{_run_me(project, 'design --green')}, or {_take_out(project)}")
             elif entry["result"] != ("passed" if passes else "failed"):
                 hint = "" if want or entry["result"] != "passed" else \
                     ("; it must fail before the code: if the code that meets it was written in this run, "
-                     f"{TAKE_OUT}; if it is older, name it in already_met")
+                     f"{_take_out(project)}; if it is older, name it in already_met")
                 problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} is {entry['result']}, not "
                                 f"{'passed' if passes else 'failed'} (.conductor/runs/{entry['output_file']}){hint}")
             elif not want:
