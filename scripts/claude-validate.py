@@ -236,8 +236,8 @@ def main(argv):
                 error("Claude Code is not signed in with a Claude subscription (claude auth status: "
                       f"{line(kind, 40)}); sign in with: claude auth login")
             if key not in (None, ""):
-                error(f"Claude Code also has an API key (claude auth status: {line(key, 40)}), and a call could be metered; "
-                      "remove that key, then sign in with: claude auth login")
+                error("Claude Code also has an API key, and a call could be metered; claude auth status shows where it "
+                      "comes from. Remove that key, then sign in with: claude auth login")
             if provider not in (None, "", "firstParty"):  # firstParty: Anthropic itself; an older claude does not name it
                 error(f"Claude Code uses another provider (claude auth status: {line(provider, 40)}), and a call would be metered; "
                       "remove that setting, then sign in with: claude auth login")

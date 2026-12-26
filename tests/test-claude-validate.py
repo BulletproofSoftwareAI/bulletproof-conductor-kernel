@@ -231,7 +231,9 @@ class Reviewer(unittest.TestCase):
             for kind in ("claude.ai", "oauth_token"):
                 with self.subTest((source, kind)):
                     self.prompt.write_text("TASK: x")
-                    self.blocked(self.run_it(FAKE_SIGN_IN=kind, FAKE_KEY_SOURCE=json.dumps(source)), "API key", "metered")
+                    self.blocked(self.run_it(FAKE_SIGN_IN=kind, FAKE_KEY_SOURCE=json.dumps(source)), "API key", "metered",
+                                 "claude auth status")
+                    self.assertNotIn(str(source), "\n".join(self.lines), "a field of another program is repeated")
                     self.assertFalse((self.t / "box" / "call.json").exists(), "it was asked all the same")
         self.prompt.write_text("TASK: x")
         self.run_it(FAKE_KEY_SOURCE='""')
