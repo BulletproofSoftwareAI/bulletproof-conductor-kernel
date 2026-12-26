@@ -4,7 +4,8 @@
 Usage:  claude-validate.py <project_root> <prompt-file>
 
 Starts `claude -p` with no tools, no saved session and none of the user's settings, plugins,
-hooks or memory, in an empty folder. The prompt file goes in as data between two marker lines
+hooks or memory, in an empty folder. Settings an administrator manages still apply, with their
+hooks. The prompt file goes in as data between two marker lines
 with a random name. The answer must fit a JSON schema; it is checked here again and printed as
 the text that agents/gemini-validator.md reads.
 
@@ -16,8 +17,8 @@ Exit:   0  a verdict was printed
 
 Subscription only: the existing Claude Code sign-in is used. Every ANTHROPIC_ variable and every
 switch to another provider is removed from its environment, and a sign-in of any other kind than
-a claude.ai account or its token is refused, and so is an API key or another provider beside it,
-so a call can never reach a metered API key.
+a claude.ai account or its token is refused, and so is an API key or another provider that
+`claude auth status` shows beside it. A gateway in administrator-managed settings is not seen.
 
 CONDUCTOR_VALIDATION_BUDGET_SECONDS is the time limit (default 300, from 1 to 3600).
 """

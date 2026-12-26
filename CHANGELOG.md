@@ -6,11 +6,11 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Added
 
-- **The independent validation works without Google's `agy`.** Where `agy` is not installed, `gemini-validator` lets a separate Claude process check the work, with the existing Claude subscription sign-in and never an API key. It has no tools, gets the criteria and the evidence but not the builder's own report, and nothing goes to Google. No answer, a time-out, an unusable answer or a missing sign-in is `VERDICT: ERROR`, with the same consequences per tier as before. `scripts/claude-validate.py`.
+- **The independent validation works without Google's `agy`.** Where `agy` is not installed, `gemini-validator` lets a separate Claude process check the work, with the existing Claude subscription sign-in. It has no tools, gets the criteria and the evidence but not the builder's own report, and nothing goes to Google. No answer, a time-out, an unusable answer or a missing sign-in is `VERDICT: ERROR`, with the same consequences per tier as before. `scripts/claude-validate.py`.
 - **Every validation names its reviewer**: `validator`, `validator_model` and `independence`. For Claude the report says "same model family as the builder".
 - **`CONDUCTOR_VALIDATOR`** (`agy` or `claude`) chooses the reviewer. An installed `agy` that fails is still an ERROR and never replaced by itself; the message names this setting.
 - The Claude reviewer's tokens count toward the run's token cap.
-- A Claude PASS that names an issue counts as FAIL, and one below 100% without an issue as ERROR. An answer that gives a field twice is an ERROR. An API key or another provider beside the subscription sign-in is refused.
+- A Claude PASS that names an issue counts as FAIL, and one below 100% without an issue as ERROR. An answer that gives a field twice is an ERROR. An API key or another provider in the environment is left unused; one that Claude Code reports from its settings or its stored sign-in is refused. Hooks and a gateway in administrator-managed settings still apply, see `SECURITY.md`.
 
 ### Changed
 
