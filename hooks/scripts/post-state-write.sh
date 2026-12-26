@@ -16,6 +16,8 @@
 #       Claude Code shows a PostToolUse hook's stderr to Claude on exit 2; exit 1
 #       is a non-blocking error that older harness versions do not surface.
 
+# On a line of its own: in an inherited POSIX mode, bash before 5.1 cannot parse the `< <(...)` further down.
+set +o posix
 set -euo pipefail
 
 # The folder of $1 without a process: on a busy machine `dirname` can fail, and the hook would stop without judging.

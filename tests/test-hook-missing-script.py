@@ -43,5 +43,26 @@ for event, groups in hooks.items():
 limits = [h["timeout"] for g in hooks["PostToolUse"] for h in g["hooks"] if "post-state-write.sh" in h["command"]]
 failed += limits != [60]
 print(("ok   " if limits == [60] else "FAIL ") + f"post-state-write.sh: time limit {limits}")
+# POSIX mode comes in through an exported SHELLOPTS or POSIXLY_CORRECT; bash before 5.1 (macOS) then cannot parse `< <(...)`
+HOOK = os.path.join(ROOT, "hooks", "scripts", "post-state-write.sh")
+clean = {k: v for k, v in os.environ.items() if k not in ("SHELLOPTS", "POSIXLY_CORRECT", "SESSION_DIR")}
+for bash in ("bash", "/bin/bash"):
+    said = []
+    for extra in ({}, {"SHELLOPTS": "posix"}, {"POSIXLY_CORRECT": "1"}):
+        with tempfile.TemporaryDirectory() as folder:
+            state = os.path.join(folder, "conductor-state.json")
+            with open(state, "w", encoding="utf-8") as fh:
+                json.dump({"tier": "MAJOR", "domain": "dev", "current_phase": {"number": 4}, "verification_status": {}}, fh)
+            ran = subprocess.run([bash, HOOK], input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": state}}),
+                                 text=True, capture_output=True, env={**clean, **extra})
+            said.append((ran.returncode, ran.stdout, "syntax error" in ran.stderr))
+    ok = said[0][0] == 2 and "Phase transition blocked" in said[0][1] and said[1] == said[2] == said[0]
+    failed += not ok
+    print(("ok   " if ok else "FAIL ") + f"post-state-write.sh judges in POSIX mode as without it ({bash}): {[s[0::2] for s in said]}")
+with open(HOOK, encoding="utf-8") as fh:
+    code = [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+ok = code[0] == "set +o posix"
+failed += not ok
+print(("ok   " if ok else "FAIL ") + "post-state-write.sh leaves POSIX mode before anything else")
 print(f"{failed} failed")
 sys.exit(1 if failed else 0)

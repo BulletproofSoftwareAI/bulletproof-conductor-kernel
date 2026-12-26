@@ -81,6 +81,7 @@ review_budget:
 
   # Closing reviews (review-budget.py round --closing): the reviews on the code that can close a
   # must-fix, a stop-level finding an unattended run carried past its repair round (0-20 each).
+  # The limit per gate holds for each reviewer that raised a must-fix there: none can close another's.
   # With none left the must-fix stays open and blocks the release.
   max_closing_rounds_per_gate: 2
   max_closing_rounds_per_run: 6
