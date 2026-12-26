@@ -166,12 +166,20 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.6.0** — the independent validation works without Google's `agy`, and a lost stop is noticed:
+
+- Where `agy` is not installed, a separate Claude process checks the work with the existing subscription sign-in. It is of the same model family as the builder, and the report says so. `CONDUCTOR_VALIDATOR` chooses the reviewer.
+- A state file that lost a stop, review rounds or open items is refused, and `review-budget.py restore` puts them back. Only the reviewer that raised a must-fix can close it.
+- A reference to a law that an agent chose is marked as proposed until a person confirms it.
+
+A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release. The 0.5.x line keeps getting security fixes until a conductor-dev release that accepts 0.6.0 is out. See `CHANGELOG.md`.
+
 **v0.5.0** — an unattended run with a HIGH security finding still open builds the app, and the release waits:
 
 - Before Phase 3, a review gate at its cap gets one repair round. A finding still open then blocks the release, not the run. A CRITICAL still stops the run.
 - Only a closing review on the finished code, `review-budget.py round --closing`, closes such a finding. See `docs/UNATTENDED.md`.
 
-A domain plugin that pins `^0.4.x` does not accept this version: it needs its own release. The 0.4.x line keeps getting security fixes until a conductor-dev release that accepts 0.5.0 is out. See `CHANGELOG.md`.
+A domain plugin that pins `^0.4.x` does not accept this version: it needs its own release. See `CHANGELOG.md`.
 
 **v0.4.0** — a run shows a token estimate first, counts its tokens per phase, and pauses at a cap:
 

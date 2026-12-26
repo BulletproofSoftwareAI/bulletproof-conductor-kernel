@@ -2,7 +2,7 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
-## Unreleased
+## 0.6.0 — 2026-12-26
 
 ### Added
 
@@ -30,6 +30,11 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - A single damaged entry in the list of legal references a run named is reported like a damaged list, and `design --red` keeps a requirement's `legal_refs` when it is plain text instead of a list.
 - A stopped run names a finding once, with its highest severity, when it came back as CRITICAL.
 - **Correction to the 0.5.0 notes on stepping back to 0.4.0:** 0.4.0 accepts the state of a stopped run only if the gate that stopped it is the one that had the repair round. If another gate stopped it, 0.4.0 refuses the state.
+
+### Upgrade
+
+- A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release.
+- A computer without `agy` now sends the material of a validation to Claude, through the sign-in Claude Code already uses. Before, the validation ended in `VERDICT: ERROR` there.
 
 ## 0.5.0 — 2026-12-25
 

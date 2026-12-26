@@ -1,6 +1,6 @@
 # conductor-kernel — Public API Contract
 
-**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.5.0.
+**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.6.0.
 **OSS Posture**: This document is the canonical public-facing contract for the open-source release of `conductor-kernel`. Read the implementation status below before relying on any part of it.
 
 > **Implementation status — read this first.** Large parts of this contract are
@@ -1303,7 +1303,7 @@ This is the load-bearing failure mode: kernel installation is mandatory for doma
 
 ### 8.3 Version Negotiation
 
-Kernel's `plugin.json` declares its current version (`0.5.0` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
+Kernel's `plugin.json` declares its current version (`0.6.0` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
 
 ```json
 {
@@ -1414,7 +1414,7 @@ Verbatim contents of `conductor-kernel/plugin.json` at this release (the `stabil
 {
   "name": "conductor-kernel",
   "description": "Domain-agnostic orchestration kernel for multi-agent workflows. Exports 19 agents, 14 skills, workflow-mode and stream-mode primitives, audit-emission, memory recall/store, and recovery classification. No slash command — domain plugins (e.g. conductor-dev) export commands that consume this kernel.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": { "name": "bulletproofsoftware-ai" },
   "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel",
   "license": "Apache-2.0",
@@ -1794,12 +1794,12 @@ The disclosure channel is GitHub private vulnerability reporting on this reposit
 ```
 | Version    | Support Status              | Until           |
 |------------|------------------------------|-----------------|
-| 0.5.x      | Active (current: 0.5.0)      | 0.6.0 release   |
-| 0.4.x      | Security fixes only          | conductor-dev accepts 0.5.0 |
-| < 0.4.0    | Not supported                | n/a             |
+| 0.6.x      | Active (current: 0.6.0)      | 0.7.0 release   |
+| 0.5.x      | Security fixes only          | conductor-dev accepts 0.6.0 |
+| < 0.5.0    | Not supported                | n/a             |
 ```
 
-Updated on every release. The 0.4.x line keeps getting security fixes until a conductor-dev release that accepts 0.5.0 is out.
+Updated on every release. The 0.5.x line keeps getting security fixes until a conductor-dev release that accepts 0.6.0 is out.
 
 ### 17.4 Data Flow & Classifications
 
@@ -1832,4 +1832,4 @@ Items deferred for transparency, each citing the originating CISO finding (F-XX)
 
 ---
 
-*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.5.0). This document is the OSS contract per REQ-XCT-011.*
+*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.6.0). This document is the OSS contract per REQ-XCT-011.*
