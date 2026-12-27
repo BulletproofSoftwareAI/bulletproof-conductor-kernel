@@ -166,6 +166,13 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.6.1** — fixes:
+
+- Hooks and scripts no longer load Python modules from the project folder.
+- A paused run keeps its token count and cap, however long it rests.
+- A PASS from `agy` that its own answer contradicts counts as FAIL. `CHANGELOG.md` says what this check does not see.
+- A must-fix that was closed and is reported again is a must-fix again.
+
 **v0.6.0** — the independent validation works without Google's `agy`, and a lost stop is noticed:
 
 - Where `agy` is not installed, a separate Claude process checks the work with the existing subscription sign-in. It is of the same model family as the builder, and the report says so. `CONDUCTOR_VALIDATOR` chooses the reviewer.
@@ -173,7 +180,7 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 - Only the reviewer that raised a must-fix can close it.
 - A reference to a law that `record-run.py design --red` copies to a requirement is marked as proposed until a person confirms it.
 
-A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release. The 0.5.x line keeps getting security fixes until a conductor-dev release that accepts 0.6.0 is out. See `CHANGELOG.md`.
+A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release. The 0.5.x line ended with conductor-dev 1.11.0, which accepts 0.6.0. See `CHANGELOG.md`.
 
 **v0.5.0** — an unattended run with a HIGH security finding still open builds the app, and the release waits:
 
