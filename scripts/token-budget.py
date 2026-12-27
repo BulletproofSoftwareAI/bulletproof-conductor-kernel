@@ -41,7 +41,7 @@ OTHERS = {"status", "reset", "validate", "workflow", "rc", "agent-status", "agen
           "promote-skill", "promote-skill-patch"}  # subcommands of /conduct that start no run
 COMMAND = re.compile(r"\s*/((?:[\w-]+:)?conduct)\b(.*)", re.S)
 REVIEWER_GAP = "a validation by a separate Claude was stopped or gave no usage, so its tokens are not counted"
-KEEP_DAYS = 30  # a record nobody used for this long is removed when a new run starts
+KEEP_DAYS = 30  # the record of a finished run that nobody used for this long is removed when a new run starts
 OVER = "The count can end above the cap: 0.5M on one measured run, more with agents still at work."
 OWN = re.compile(r"token-use\.json|token-budget\.py[\"']?\s+(?:prompt|guard|answer)\b")
 CLAUDE = re.compile(r"(?<![\w.-])claude(?:-code)?(?![\w./-])")  # the program, not a folder such as ~/.claude
@@ -335,14 +335,30 @@ def unpause(rec, event, where):
     rec["paused"], rec["calls"] = None, {}
 
 
+def over(path):
+    """Whether nobody needs this record again: every run in it is finished, not paused, and without a cap the user typed.
+    An unreadable one is over, too: record() would replace it, so nothing in it can still be used."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        rec["files"], rec["sessions"], rec["phases"], rec["seen"]
+        return all(run.get("done") and not run["paused"] and run["caps"].get("prompt") is None for run in (rec, rec.get("before")) if run or run is rec)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return True
+
+
 def sweep():
-    """Remove the records that nobody used for KEEP_DAYS."""
+    """Remove the records of finished runs that nobody used for KEEP_DAYS."""
     for path in glob.glob(os.path.join(glob.escape(os.path.dirname(folder_of(""))), "[0-9a-f]" * 32, RECORD)):
         with contextlib.suppress(OSError):
-            if os.path.getmtime(path) < time.time() - KEEP_DAYS * 86400:
-                os.remove(path + ".lock")
-                os.remove(path)
-                os.rmdir(os.path.dirname(path))
+            if os.path.getmtime(path) >= time.time() - KEEP_DAYS * 86400:
+                continue
+            with open(os.open(path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held: the run is in use
+                if os.path.getmtime(path) < time.time() - KEEP_DAYS * 86400 and over(path):
+                    os.remove(path)
+                    os.remove(path + ".lock")
+                    os.rmdir(os.path.dirname(path))
 
 
 def cap_line(cap, source, change="The user changes it with `/conductor-dev:conduct resume --token-cap <n>`; the number is for the whole run, not on top."):
