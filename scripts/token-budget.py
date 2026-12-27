@@ -404,7 +404,8 @@ def cmd_prompt(event):
                     run["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off
         return
     state, where = read_state(event) if route == "resume" else {}, home(event, route == "new")
-    sweep()
+    if route == "new":  # a resumed run goes on with its record, however old that is
+        sweep()
     with record(where) as rec:
         waiting = "before" in rec and not own_state(event, rec)
         if route == "new" or not rec:  # the note of a paused run stays until this one begins: the release gate reads it

@@ -7,6 +7,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 ### Fixed
 
 - **Hooks and scripts no longer load Python modules from the project.** A Python call inside a shell script looked for modules in the working folder first, so a file such as `json.py` or `jsonschema.py` in the root of the project was imported and run. These calls now start with `-I` or take the working folder out of the module path; the schema check still finds a `jsonschema` installed with `pip install --user`. `tests/test-python-isolation.py` checks every such call, also in the agent instructions.
+- **A run resumed after more than 30 days keeps its token count, its pause and your cap.** Old records are now removed only when a new run starts, as `docs/TOKEN-BUDGET.md` says, and no longer on `resume`.
 
 ## 0.6.0 — 2026-12-26
 
