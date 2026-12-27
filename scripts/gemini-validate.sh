@@ -61,21 +61,33 @@ judged() { # judged FILE: agy's answer; a PASS that the answer itself contradict
             sub(/^[ \t#>]*(([-+|]|•|[0-9]+[.)])[ \t]+)?/, "", n); u = toupper(n)
         }
         NR == FNR {
-            if (!list && (u ~ /^(ISSUES|SUMMARY|EVIDENCE)[ \t]*(:|$)/ || n ~ /^[A-Z_]+[ \t]*:/ || $0 ~ /^#/)) {
+            if ((!list && (u ~ /^(ISSUES|SUMMARY|EVIDENCE)[ \t]*(:|$)/ || n ~ /^[A-Z_]+[ \t]*:/ || $0 ~ /^#/)) ||
+                ((!list || section == "SUMMARY") && u ~ /^FINDING[ \t]*#?[0-9]+[ \t]*:/) ||
+                (!list && section == "SUMMARY" && n ~ /^[A-Za-z_]+[ \t]*:[ \t]*$/)) {
                 section = u; sub(/[ \t]*:.*/, "", section); sub(/[ \t]+$/, "", section)
                 if (section == "EVIDENCE" && u ~ /:[ \t]*[^ \t]/) next
+                if (section == "ISSUES" && u ~ /:[ \t]*(NONE|N\/A)[. \t]*$/) section = ""
             }
-            if (section == "SUMMARY") next
             if (u ~ /^(DELIVERABLES_FAILED|UNRESOLVED_COUNT|REGRESSED_COUNT)[ \t]*:[ \t]*0*[1-9]/) why = "it counts something that failed"
             if (u ~ /^COMPLETION[ \t]*:[ \t]*[0-9.]+[ \t]*(%|$)/ && substr(u, index(u, ":") + 1) + 0 < 100) why = "it is below 100%"
+            if (section == "SUMMARY") next
             if (section == "ISSUES") {
                 sub(/^[("_\047 \t]+/, "", u)
-                if (list && u ~ /[A-Z0-9]/ && u !~ /^(NONE|N\/A|NOTHING|NOT APPLICABLE|(THERE (ARE|WERE|IS) )?NO ([A-Z-]+,? )?([A-Z-]+ )?([A-Z-]+ )?([A-Z-]+ )?(ISSUES?|PROBLEMS?|CONCERNS?|FINDINGS?|DEFECTS?))( TO REPORT| IN | WITH | (WERE |HAVE BEEN )?(FOUND|IDENTIFIED|DETECTED|NOTED|OBSERVED)|[ \t]*($|[-.,;:!()"_\047]|—|–))/) why = "it names an issue"
+                sub(/^THERE (ARE|WERE|IS) /, "", u)
+                if (u ~ /^NO /) { # up to four words may stand before the noun, but none that starts another statement
+                    noun = "(ISSUES?|PROBLEMS?|CONCERNS?|FINDINGS?|DEFECTS?|BUGS?|GAPS?|ERRORS?|BLOCKERS?|STUBS?|PLACEHOLDERS?|MISSING (DELIVERABLES?|FILES?))"
+                    if (match(u, "^NO ([A-Z-]+,? )?([A-Z-]+ )?([A-Z-]+ )?([A-Z-]+ )?" noun) && (u ~ "^NO " noun || substr(u, 1, RLENGTH) !~ / (OF|THE|FOR|TO) /)) {
+                        u = "NONE" substr(u, RLENGTH + 1); sub(/^NONE (IN|WITH) /, "NONE. ", u)
+                    }
+                }
+                if (list && u ~ /[A-Z0-9]/ && u !~ /^(NONE|N\/A|NOTHING|NOT APPLICABLE)( TO REPORT| AT THIS TIME| REMAIN(S|ING)?| (WERE |HAVE BEEN )?(FOUND|IDENTIFIED|DETECTED|NOTED|OBSERVED)|[ \t]*($|[-.,;:!()"_\047]|—|–))/) why = "it names an issue"
                 next
             }
-            # The first status decides; as a status, FAIL is followed by the end, a dash, a bracket or a bar, not by a comma or a word.
-            if (match(n, /(:|[ \t]-+|—|–|\|)[ \t]*((PASS(ED)?|RESOLVED)([^A-Za-z_]|$)|FAIL(ED)?([ \t]*($|[(|]|—|–|\.([ \t]|$))|[ \t]+-)|(UNRESOLVED|REGRESSED)([^A-Za-z_]|$))/)) {
+            # The first status decides; as a status, FAIL is followed by the end, a dash, a bracket or a bar, not by a word.
+            # By a comma or semicolon only right after a name without spaces, and with no PASS in the line: "b.py: FAIL, missing".
+            if (match(n, /(:|[ \t]-+|—|–|\|)[ \t]*((PASS(ED)?|RESOLVED)([^A-Za-z_]|$)|FAIL(ED)?([ \t]*($|[(|,;]|—|–|\.([ \t]|$))|[ \t]+-)|(UNRESOLVED|REGRESSED)([^A-Za-z_]|$))/)) {
                 status = substr(n, RSTART, RLENGTH)
+                if (status ~ /[,;]$/ && (substr(n, 1, RSTART - 1) ~ /[: \t]/ || n ~ /PASS/)) next
                 if (entry && status ~ /FAIL/) why = "it failed an entry of its own list"
                 if (u ~ /^FINDING/ && status ~ /UNRESOLVED|REGRESSED/) why = "it names a finding that is not resolved"
             }

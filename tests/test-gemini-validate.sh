@@ -91,6 +91,17 @@ an issue after the word none|100%|0|ISSUES:\n- None of the tests ran
 an issue that starts with no|100%|0|ISSUES:\n- No test covers b.py
 an issue about missing handling|100%|0|ISSUES:\n- No error handling in b.py
 issues that were not fixed|100%|0|ISSUES:\n- No issues were fixed
+an issue that starts with nothing|100%|0|ISSUES:\n- Nothing in the evidence shows that b.py exists
+an issue that starts with none in|100%|0|ISSUES:\n- None in b.py is implemented
+an issue about concerns without handling|100%|0|ISSUES:\n- No handling of concerns
+an issue about defects without a test|100%|0|ISSUES:\n- No tests cover the found defects
+a failed entry before a comma|100%|0|- b.py: FAIL, is missing
+a failed entry in bold before a comma|100%|0|- **b.py**: **FAILED**, missing
+a failed entry before a semicolon|100%|0|- b.py: FAIL; is missing
+a finding below the summary|100%|0|SUMMARY: fine\n\nFINDING #1: UNRESOLVED
+a finding below the issues|100%|0|ISSUES:\n- None\n\nFINDING #1: UNRESOLVED
+a count below the summary|100%|0|SUMMARY: fine\n- DELIVERABLES_FAILED: 1
+entries below the summary|100%|0|SUMMARY: fine\n\n**Deliverables:**\n- b.py: FAIL
 an issue below a bold heading|100%|0|**Issues**\n1. b.py loses a line
 a failed entry under a heading|100%|0|## Evidence\n- b.py: FAIL - is missing
 a failed entry after a finding's reason|100%|0|FINDING #1: RESOLVED\nEVIDENCE: it is there\nFINDING #2: UNRESOLVED
@@ -130,6 +141,14 @@ ISSUES:\n- No defects found
 ISSUES:\n- No blocking issues were found
 ISSUES:\n- No critical or major issues were found.
 ISSUES:\n- No issues with the code
+ISSUES:\n- No issues with the findings
+ISSUES:\n- No issues remain.
+ISSUES:\n- No issues at this time
+ISSUES:\n- No bugs found
+ISSUES:\n- No stubs or placeholders found.
+ISSUES:\n- No missing deliverables
+ISSUES:\n- There are none.
+ISSUES: None\n- b.py could be shorter
 ISSUES:\n- Not applicable
 ISSUES:\n- None detected in the evidence
 ISSUES:\n- No issues found in `a.py`.
