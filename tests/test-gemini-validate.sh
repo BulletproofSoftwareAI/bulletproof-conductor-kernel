@@ -60,6 +60,25 @@ printf 'echo from-the-other-kernel\n' >"$T/other/scripts/agy-print.sh"
 prompt; CONDUCTOR_KERNEL_ROOT="$T/other" run "$T/good" "$T/plain" conductor-builder "$T/prompt.txt"
 if [ "$RC" -eq 0 ] && has '^from-the-other-kernel$'; then ok "CONDUCTOR_KERNEL_ROOT names the kernel whose helpers run"; else bad "CONDUCTOR_KERNEL_ROOT names the kernel" "rc=$RC out=$OUT"; fi
 
+form() { # form COMPLETION FAILED ENTRY: an answer of agy in the form that the prompt asks for
+    printf 'cat <<"END"\nVERDICT: PASS\nCOMPLETION: %s\nDELIVERABLES_CHECKED: 2\nDELIVERABLES_PASSED: 2\nDELIVERABLES_FAILED: %s\n\nEVIDENCE:\n- app.py: PASS — there\n%s\nEND' "$1" "$2" "$3"
+}
+while IFS='|' read -r NAME PCT FAILED ENTRY; do
+    fake contradicts "$(form "$PCT" "$FAILED" "$ENTRY")"
+    for WHERE in plain project; do
+        prompt; run "$T/contradicts" "$T/$WHERE" conductor-builder "$T/prompt.txt"
+        if [ "$RC" -eq 0 ] && has '^VERDICT: FAIL$' && ! has '^VERDICT: PASS' && has 'counted as FAIL' && has '^AGY_EXIT=0$'; then ok "agy says PASS with $NAME ($WHERE): FAIL, and it says why"; else bad "agy says PASS with $NAME ($WHERE)" "rc=$RC out=$OUT"; fi
+    done
+done <<'CASES'
+a failed count|100%|1|- b.py: PASS — there
+a failed entry|100%|0|- b.py: FAIL — is missing
+80 percent|80%|0|- b.py: PASS — there
+an unresolved finding|100%|0|FINDING #2: UNRESOLVED
+CASES
+fake whole "$(form 100% 0 '- b.py: PASS — its test for the word: FAIL is there')"
+prompt; run "$T/whole" "$T/plain" conductor-builder "$T/prompt.txt"
+if [ "$RC" -eq 0 ] && has '^VERDICT: PASS$' && ! has 'counted as FAIL' && has '^- b.py: PASS — its test for the word: FAIL is there$'; then ok "agy's PASS without a contradiction stays as it is"; else bad "agy's PASS without a contradiction" "rc=$RC out=$OUT"; fi
+
 for SIG in TERM INT HUP; do
     prompt; printf 'done\n' >"$T/prompt.txt.claims"; rm -f "$T/started"
     fake waits "touch '$T/started'; exec sleep 5"
