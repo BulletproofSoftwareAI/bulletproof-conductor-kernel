@@ -50,7 +50,7 @@ if [ ! -f "$KERNEL_DIR/plugin.json" ]; then
 fi
 
 if command -v python3 >/dev/null 2>&1; then
-  if ! python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$KERNEL_DIR/plugin.json" 2>/dev/null; then
+  if ! python3 -I -c "import json,sys; json.load(open(sys.argv[1]))" "$KERNEL_DIR/plugin.json" 2>/dev/null; then
     echo "FAIL: $KERNEL_DIR/plugin.json does not parse as JSON."
     exit 1
   fi
@@ -114,7 +114,7 @@ for required in "$TEST_PLUGIN/plugin.json" "$TEST_PLUGIN/commands/kdt-test.md"; 
 done
 
 if command -v python3 >/dev/null 2>&1; then
-  if ! python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$TEST_PLUGIN/plugin.json" 2>/dev/null; then
+  if ! python3 -I -c "import json,sys; json.load(open(sys.argv[1]))" "$TEST_PLUGIN/plugin.json" 2>/dev/null; then
     echo "FAIL: scaffold plugin.json does not parse."
     exit 1
   fi

@@ -104,7 +104,7 @@ USAGE
 
 err_json() {
   local code="$1" msg="$2"
-  printf '{"ok":false,"error_code":"%s","message":%s}\n' "$code" "$(printf '%s' "$msg" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
+  printf '{"ok":false,"error_code":"%s","message":%s}\n' "$code" "$(printf '%s' "$msg" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
 }
 
 # Audit emission: the governance audit DB through Python's sqlite3 module, or
@@ -118,7 +118,7 @@ audit_emit() {
   # when both fail (scripts/lib/paths.sh: kernel_audit_emit). Prints the
   # event id either way.
   local event_id rc=0
-  event_id="$(uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')"
+  event_id="$(uuidgen 2>/dev/null || python3 -I -c 'import uuid;print(uuid.uuid4())')"
   kernel_audit_emit "$1" "$2" "$event_id" || rc=$?
   printf '%s' "$event_id"
   return "$rc"
@@ -150,14 +150,14 @@ else
 fi
 
 # Validate JSON parses
-if ! printf '%s' "$CONFIG_JSON" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+if ! printf '%s' "$CONFIG_JSON" | python3 -I -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
   err_json "KER-SI-002" "config is not valid JSON"
   exit 1
 fi
 
 # Run validation + planning in Python. We pass CONFIG_JSON via env var so
 # that the heredoc-fed python script doesn't compete with sys.stdin reads.
-RESULT="$(CONFIG_JSON_INPUT="$CONFIG_JSON" KERNEL_ROOT="$KERNEL_ROOT" SCHEMA_PATH="$SCHEMA_PATH" DRY_RUN="$DRY_RUN" python3 <<'PY'
+RESULT="$(CONFIG_JSON_INPUT="$CONFIG_JSON" KERNEL_ROOT="$KERNEL_ROOT" SCHEMA_PATH="$SCHEMA_PATH" DRY_RUN="$DRY_RUN" python3 -I <<'PY'
 import json, os, sys, re, uuid
 from datetime import datetime, timezone
 
@@ -302,11 +302,11 @@ PY
 )" || { echo "$RESULT"; exit 1; }
 
 # If validation already returned an error (ok:false), surface and exit.
-OK="$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ok"))')"
+OK="$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("ok"))')"
 if [ "$OK" != "True" ]; then
   echo "$RESULT"
   # Map error code to exit
-  CODE="$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("error_code",""))')"
+  CODE="$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("error_code",""))')"
   case "$CODE" in
     KER-SI-001) exit 2 ;;
     KER-SI-004) exit 3 ;;
@@ -316,7 +316,7 @@ fi
 
 # Emit stream.init audit event (auth kind only — no secrets) BEFORE calling n8n,
 # so that even if n8n_create_workflow fails we have a record of the attempt.
-INIT_PAYLOAD="$(printf '%s' "$RESULT" | python3 -c '
+INIT_PAYLOAD="$(printf '%s' "$RESULT" | python3 -I -c '
 import json,sys
 r = json.load(sys.stdin)
 print(json.dumps({
@@ -326,12 +326,12 @@ print(json.dumps({
     "n8n_url": r["n8n_url"],
     "stream_name": r["_internal"]["stream_name"]
 }))')"
-STREAM_AUDIT_SESSION_ID="$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["audit_session_id"])')"
+STREAM_AUDIT_SESSION_ID="$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["audit_session_id"])')"
 export STREAM_AUDIT_SESSION_ID
 audit_emit "stream.init.attempt" "$INIT_PAYLOAD" >/dev/null || true
 
 # Emit auth_none warning(s) if any
-WARN_COUNT="$(printf '%s' "$RESULT" | python3 -c '
+WARN_COUNT="$(printf '%s' "$RESULT" | python3 -I -c '
 import json,sys
 r=json.load(sys.stdin)
 for w in r.get("warnings", []):
@@ -339,7 +339,7 @@ for w in r.get("warnings", []):
         print(json.dumps(w))
 ' | wc -l | tr -d ' ')"
 if [ "$WARN_COUNT" -gt 0 ]; then
-  printf '%s' "$RESULT" | python3 -c '
+  printf '%s' "$RESULT" | python3 -I -c '
 import json,sys
 r=json.load(sys.stdin)
 for w in r.get("warnings", []):
@@ -352,7 +352,7 @@ fi
 
 # --- DRY RUN exit path ---
 if [ "$DRY_RUN" -eq 1 ]; then
-  printf '%s' "$RESULT" | python3 -c '
+  printf '%s' "$RESULT" | python3 -I -c '
 import json,sys
 r = json.load(sys.stdin)
 out = {
@@ -377,19 +377,19 @@ fi
 # n8n_create_workflow is available as an MCP tool. The kernel does NOT
 # directly hold the n8n credential (RC-9). When invoked outside such a
 # context, the operator MAY provide N8N_API_KEY for the POC direct path.
-N8N_URL="$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["n8n_url"])')"
-WORKFLOW_NAME="$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["_internal"]["stream_name"])')"
+N8N_URL="$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["n8n_url"])')"
+WORKFLOW_NAME="$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["_internal"]["stream_name"])')"
 
 if [ -z "${N8N_API_KEY:-}" ]; then
   # No direct API key. Emit guidance and surface MANUAL state.
   cat <<MANUAL_JSON
-{"ok":false,"error_code":"KER-MANUAL-DISPATCH","message":"n8n_create_workflow must be invoked from a Claude Code MCP-enabled context, OR set N8N_API_KEY env var for direct API fallback. Per RC-9 the kernel does not store credentials. See API.md §5.0.","planned":$(printf '%s' "$RESULT" | python3 -c 'import json,sys; r=json.load(sys.stdin); del r["_internal"]; print(json.dumps(r))')}
+{"ok":false,"error_code":"KER-MANUAL-DISPATCH","message":"n8n_create_workflow must be invoked from a Claude Code MCP-enabled context, OR set N8N_API_KEY env var for direct API fallback. Per RC-9 the kernel does not store credentials. See API.md §5.0.","planned":$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; r=json.load(sys.stdin); del r["_internal"]; print(json.dumps(r))')}
 MANUAL_JSON
   exit 0
 fi
 
 # Direct HTTP fallback (POC path). Build minimal workflow JSON if no template.
-PAYLOAD="$(printf '%s' "$RESULT" | python3 -c '
+PAYLOAD="$(printf '%s' "$RESULT" | python3 -I -c '
 import json,sys
 r = json.load(sys.stdin)
 internal = r["_internal"]
@@ -431,7 +431,7 @@ BODY="$(printf '%s' "$RESP" | sed -e 's/__HTTP__:[0-9]*$//')"
 
 case "$HTTP_CODE" in
   200|201)
-    WORKFLOW_ID="$(printf '%s' "$BODY" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("data",{}).get("id") or d.get("id",""))' 2>/dev/null)"
+    WORKFLOW_ID="$(printf '%s' "$BODY" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("data",{}).get("id") or d.get("id",""))' 2>/dev/null)"
     if [ -z "$WORKFLOW_ID" ]; then
       err_json "KER-SI-001" "n8n returned 2xx but no workflow id in response body"
       exit 4
@@ -439,7 +439,7 @@ case "$HTTP_CODE" in
     audit_emit "stream.init" "$(kernel_json s stream_id "$WORKFLOW_ID" s n8n_workflow_id "$WORKFLOW_ID")" >/dev/null || true
     printf '{"ok":true,"stream_id":"%s","n8n_workflow_id":"%s","audit_session_id":"%s","warnings":%s}\n' \
       "$WORKFLOW_ID" "$WORKFLOW_ID" "$STREAM_AUDIT_SESSION_ID" \
-      "$(printf '%s' "$RESULT" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("warnings",[])))')"
+      "$(printf '%s' "$RESULT" | python3 -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("warnings",[])))')"
     exit 0
     ;;
   401|403)

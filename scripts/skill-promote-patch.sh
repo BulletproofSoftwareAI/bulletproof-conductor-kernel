@@ -80,7 +80,7 @@ fi
 # Step 1: Derive target skill from patch header
 # ---------------------------------------------------------------------------
 # Look for "--- a/<path>/SKILL.md" or similar headers in the patch
-TARGET_SKILL_PATH=$(python3 - "$PATCH_PATH" "$USER_SKILLS_DIR" <<'PYEOF'
+TARGET_SKILL_PATH=$(python3 -I - "$PATCH_PATH" "$USER_SKILLS_DIR" <<'PYEOF'
 import sys, re, os
 
 patch_path = sys.argv[1]
@@ -169,7 +169,7 @@ log "Patch applies cleanly to a temp copy."
 # Step 3: writing-skills file-level shape check on post-patch content
 # ---------------------------------------------------------------------------
 log "Step 3: writing-skills validator on post-patch SKILL.md"
-WS_OUT=$(python3 - "$TMP_DIR/SKILL.md.patched" <<'PYEOF'
+WS_OUT=$(python3 -I - "$TMP_DIR/SKILL.md.patched" <<'PYEOF'
 import sys, re, json
 path = sys.argv[1]
 with open(path, 'r', encoding='utf-8', errors='replace') as f:
@@ -279,7 +279,7 @@ case "$DECISION" in
         fi
         DEST="${APPLIED_DIR}/${PATCH_BASENAME}"
         mv "$PATCH_PATH" "$DEST" || log "WARN: could not move patch to $DEST"
-        PATCHED_PAYLOAD=$(python3 -c '
+        PATCHED_PAYLOAD=$(python3 -I -c '
 import json, sys
 print(json.dumps({
     "slug": sys.argv[1],
@@ -301,7 +301,7 @@ print(json.dumps({
         DEST="${REJECTED_PATCH_DIR}/${PATCH_BASENAME%.patch}-${TS}.patch"
         mv "$PATCH_PATH" "$DEST" || die "filesystem error moving patch to $DEST" 4
         printf '%s\n\nRejected at: %s\n' "$REJ_REASON" "$TS" > "${DEST%.patch}.REJECTION.txt"
-        REJ_PAYLOAD=$(python3 -c '
+        REJ_PAYLOAD=$(python3 -I -c '
 import json, sys
 print(json.dumps({
     "slug": sys.argv[1],

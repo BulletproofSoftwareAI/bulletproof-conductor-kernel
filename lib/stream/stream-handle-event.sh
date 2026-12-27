@@ -67,7 +67,7 @@ USAGE
 
 err_json() {
   local code="$1" msg="$2"
-  printf '{"ok":false,"error_code":"%s","message":%s}\n' "$code" "$(printf '%s' "$msg" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
+  printf '{"ok":false,"error_code":"%s","message":%s}\n' "$code" "$(printf '%s' "$msg" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
 }
 
 audit_emit() {
@@ -75,7 +75,7 @@ audit_emit() {
   # when both fail (scripts/lib/paths.sh: kernel_audit_emit). Prints the
   # event id either way.
   local event_id rc=0
-  event_id="$(uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')"
+  event_id="$(uuidgen 2>/dev/null || python3 -I -c 'import uuid;print(uuid.uuid4())')"
   kernel_audit_emit "$1" "$2" "$event_id" || rc=$?
   printf '%s' "$event_id"
   return "$rc"
@@ -111,7 +111,7 @@ else
   # The subscription is looked up in the stored stream state (STEP 1).
   # The event and auth documents are untrusted input: pass them through the
   # environment, never into the Python source (a ''' in an event used to run code).
-  COMBINED="$(EVENT_JSON="$EVENT_JSON" AUTH_JSON="$AUTH_JSON" python3 -c '
+  COMBINED="$(EVENT_JSON="$EVENT_JSON" AUTH_JSON="$AUTH_JSON" python3 -I -c '
 import json, os
 print(json.dumps({
     "event": json.loads(os.environ["EVENT_JSON"]),
@@ -120,7 +120,7 @@ print(json.dumps({
 ')"
 fi
 
-START_TS="$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.time()*1e9))')"
+START_TS="$(date +%s%N 2>/dev/null || python3 -I -c 'import time; print(int(time.time()*1e9))')"
 
 # === STEP 1: subscription lookup ===
 # The subscription, and with it the authentication contract, comes ONLY from the
@@ -134,7 +134,7 @@ START_TS="$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.ti
 STATE_RC=0
 STREAM_STATE="$(bash "$SCRIPT_DIR/stream-state-get.sh" --stream-id "$STREAM_ID" 2>/dev/null)" || STATE_RC=$?
 if [ "$STATE_RC" -ne 0 ]; then
-  STATE_ERR="$(STATE_OUT="$STREAM_STATE" python3 -c '
+  STATE_ERR="$(STATE_OUT="$STREAM_STATE" python3 -I -c '
 import json, os
 try:
     print(json.loads(os.environ["STATE_OUT"]).get("error_code") or "")
@@ -153,7 +153,7 @@ except Exception:
   exit 5
 fi
 
-SUBSCRIPTION_JSON="$(STREAM_STATE="$STREAM_STATE" COMBINED_INPUT="$COMBINED" python3 -c '
+SUBSCRIPTION_JSON="$(STREAM_STATE="$STREAM_STATE" COMBINED_INPUT="$COMBINED" python3 -I -c '
 import json, os
 state = json.loads(os.environ["STREAM_STATE"])
 event = json.loads(os.environ["COMBINED_INPUT"]).get("event")
@@ -170,10 +170,10 @@ if [ -z "$SUBSCRIPTION_JSON" ]; then
   exit 5
 fi
 
-AUTH_KIND="$(SUB_JSON="$SUBSCRIPTION_JSON" python3 -c 'import json,os; print(json.loads(os.environ["SUB_JSON"]).get("authentication",{}).get("kind",""))')"
+AUTH_KIND="$(SUB_JSON="$SUBSCRIPTION_JSON" python3 -I -c 'import json,os; print(json.loads(os.environ["SUB_JSON"]).get("authentication",{}).get("kind",""))')"
 
 # === STEP 2: AUTH VERIFICATION (BEFORE schema validation per RC-4) ===
-AUTH_VERDICT="$(COMBINED_INPUT="$COMBINED" SUBSCRIPTION_JSON="$SUBSCRIPTION_JSON" python3 <<'PY'
+AUTH_VERDICT="$(COMBINED_INPUT="$COMBINED" SUBSCRIPTION_JSON="$SUBSCRIPTION_JSON" python3 -I <<'PY'
 import json, os, sys, hmac, hashlib, base64, time
 
 combined = json.loads(os.environ["COMBINED_INPUT"])
@@ -258,10 +258,10 @@ else:
 PY
 )"
 
-AUTH_OK="$(VERDICT_JSON="$AUTH_VERDICT" python3 -c 'import json,os; print(json.loads(os.environ["VERDICT_JSON"])["ok"])')"
+AUTH_OK="$(VERDICT_JSON="$AUTH_VERDICT" python3 -I -c 'import json,os; print(json.loads(os.environ["VERDICT_JSON"])["ok"])')"
 
 if [ "$AUTH_OK" != "True" ]; then
-  REASON="$(VERDICT_JSON="$AUTH_VERDICT" python3 -c 'import json,os; print(json.loads(os.environ["VERDICT_JSON"]).get("reason",""))')"
+  REASON="$(VERDICT_JSON="$AUTH_VERDICT" python3 -I -c 'import json,os; print(json.loads(os.environ["VERDICT_JSON"]).get("reason",""))')"
   audit_emit "stream.event_auth_failure" \
     "$(kernel_json s stream_id "$STREAM_ID" s auth_kind "$AUTH_KIND" s reason "$REASON")" >/dev/null || true
   err_json "KER-SE-004" "event_auth_failed: $REASON — event dropped to DLQ"
@@ -269,7 +269,7 @@ if [ "$AUTH_OK" != "True" ]; then
 fi
 
 # === STEP 3 (skipped because auth passed) — STEP 4: schema validation ===
-SCHEMA_REF="$(SUB_JSON="$SUBSCRIPTION_JSON" python3 -c 'import json,os; print(json.loads(os.environ["SUB_JSON"]).get("event_schema_ref") or "")')"
+SCHEMA_REF="$(SUB_JSON="$SUBSCRIPTION_JSON" python3 -I -c 'import json,os; print(json.loads(os.environ["SUB_JSON"]).get("event_schema_ref") or "")')"
 if [ -n "$SCHEMA_REF" ]; then
   # Resolve relative to schemas/events/ if not absolute
   if [ "${SCHEMA_REF:0:1}" != "/" ]; then
@@ -281,6 +281,7 @@ if [ -n "$SCHEMA_REF" ]; then
   fi
   # Validate via python jsonschema if installed; else minimal best-effort
   VALIDATE="$(COMBINED_INPUT="$COMBINED" SCHEMA_REF="$SCHEMA_REF" python3 <<'PY'
+import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import json, os, sys
 combined = json.loads(os.environ["COMBINED_INPUT"])
 event = combined.get("event", {})
@@ -304,9 +305,9 @@ except ImportError:
         print(json.dumps({"ok": True, "_advisory": "jsonschema not installed; only checked top-level required"}))
 PY
 )"
-  SCHEMA_OK="$(VALIDATE_JSON="$VALIDATE" python3 -c 'import json,os; print(json.loads(os.environ["VALIDATE_JSON"])["ok"])')"
+  SCHEMA_OK="$(VALIDATE_JSON="$VALIDATE" python3 -I -c 'import json,os; print(json.loads(os.environ["VALIDATE_JSON"])["ok"])')"
   if [ "$SCHEMA_OK" != "True" ]; then
-    REASON="$(VALIDATE_JSON="$VALIDATE" python3 -c 'import json,os; print(json.loads(os.environ["VALIDATE_JSON"]).get("reason",""))')"
+    REASON="$(VALIDATE_JSON="$VALIDATE" python3 -I -c 'import json,os; print(json.loads(os.environ["VALIDATE_JSON"]).get("reason",""))')"
     audit_emit "stream.event_schema_failure" \
       "$(kernel_json s stream_id "$STREAM_ID" s reason "$REASON")" >/dev/null || true
     err_json "KER-SE-002" "event schema validation failed: $REASON"
@@ -332,7 +333,7 @@ fi
 
 # Direct trigger fallback (POC).
 N8N_URL="${N8N_URL:-http://localhost:5679}"
-EVENT_BODY="$(COMBINED_INPUT="$COMBINED" python3 -c 'import json,os; print(json.dumps(json.loads(os.environ["COMBINED_INPUT"])["event"]))')"
+EVENT_BODY="$(COMBINED_INPUT="$COMBINED" python3 -I -c 'import json,os; print(json.dumps(json.loads(os.environ["COMBINED_INPUT"])["event"]))')"
 
 RESP="$(curl -sS -w '\n__HTTP__:%{http_code}' \
   -X POST "$N8N_URL/api/v1/workflows/$STREAM_ID/execute" \
@@ -341,8 +342,8 @@ RESP="$(curl -sS -w '\n__HTTP__:%{http_code}' \
   --data "$EVENT_BODY" 2>&1 || true)"
 HTTP_CODE="$(printf '%s' "$RESP" | sed -n 's/.*__HTTP__:\([0-9]*\)/\1/p' | tail -1)"
 BODY="$(printf '%s' "$RESP" | sed -e 's/__HTTP__:[0-9]*$//')"
-END_TS="$(date +%s%N 2>/dev/null || python3 -c 'import time; print(int(time.time()*1e9))')"
-LATENCY_MS="$(END_TS="$END_TS" START_TS="$START_TS" python3 -c '
+END_TS="$(date +%s%N 2>/dev/null || python3 -I -c 'import time; print(int(time.time()*1e9))')"
+LATENCY_MS="$(END_TS="$END_TS" START_TS="$START_TS" python3 -I -c '
 import os
 try:
     print(int((int(os.environ["END_TS"]) - int(os.environ["START_TS"])) / 1_000_000))

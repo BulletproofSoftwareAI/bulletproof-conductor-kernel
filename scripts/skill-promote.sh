@@ -103,7 +103,7 @@ fi
 # ---------------------------------------------------------------------------
 log "Step 1: writing-skills file-level shape check on $DRAFT_MD"
 
-WRITING_SKILLS_RESULT=$(python3 - "$DRAFT_MD" <<'PYEOF'
+WRITING_SKILLS_RESULT=$(python3 -I - "$DRAFT_MD" <<'PYEOF'
 import sys, re, json
 
 path = sys.argv[1]
@@ -194,7 +194,7 @@ AGV_OUT=$(agentskills_validate "$DRAFT_MD")
 AGV_EXIT=$?
 
 echo "agentskills validator output:"
-echo "$AGV_OUT" | python3 -m json.tool 2>/dev/null || echo "$AGV_OUT"
+echo "$AGV_OUT" | python3 -I -m json.tool 2>/dev/null || echo "$AGV_OUT"
 echo ""
 
 if [[ $AGV_EXIT -eq 2 ]]; then
@@ -302,7 +302,7 @@ case "$DECISION" in
         fi
         printf '%s\n\nRejected at: %s\n' "$REJECT_REASON" "$TS" > "${REJ_DIR}/REJECTION.txt"
 
-        AUDIT_PAYLOAD=$(python3 -c '
+        AUDIT_PAYLOAD=$(python3 -I -c '
 import json, sys
 print(json.dumps({
     "slug": sys.argv[1],
@@ -347,7 +347,7 @@ log "Promoted: $TARGET_DIR"
 # ---------------------------------------------------------------------------
 REGISTRY_OK=true
 if [[ -f "$REGISTRY_PATH" ]]; then
-    if ! python3 - "$REGISTRY_PATH" "$TARGET_DIR/SKILL.md" "$SLUG" <<'PYEOF'
+    if ! python3 -I - "$REGISTRY_PATH" "$TARGET_DIR/SKILL.md" "$SLUG" <<'PYEOF'
 import sys, json, os, re
 from datetime import datetime, timezone
 
@@ -437,7 +437,7 @@ fi
 # ---------------------------------------------------------------------------
 TS_NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 TRAJECTORY_IDS_JSON="${SKILL_PROMOTE_TRAJECTORY_IDS:-[]}"
-PROMOTED_PAYLOAD=$(python3 -c '
+PROMOTED_PAYLOAD=$(python3 -I -c '
 import json, sys
 print(json.dumps({
     "slug": sys.argv[1],

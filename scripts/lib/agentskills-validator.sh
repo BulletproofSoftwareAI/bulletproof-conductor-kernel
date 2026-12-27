@@ -52,7 +52,7 @@ agentskills_validate() {
     local spec_path="${2:-$DEFAULT_SPEC_PATH}"
 
     if [[ ! -f "$skill_md_path" ]]; then
-        python3 -c '
+        python3 -I -c '
 import json, sys
 print(json.dumps({
     "status": "FAIL",
@@ -64,7 +64,7 @@ print(json.dumps({
     fi
 
     if [[ ! -f "$spec_path" ]]; then
-        python3 -c '
+        python3 -I -c '
 import json, sys
 print(json.dumps({
     "status": "FAIL",
@@ -77,6 +77,7 @@ print(json.dumps({
 
     # Run the full validation in a single python3 invocation for atomicity.
     python3 - "$skill_md_path" "$spec_path" <<'PYEOF'
+import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import sys, os, re, json
 from datetime import datetime, timezone
 

@@ -87,7 +87,7 @@ if command -v jq &>/dev/null; then
     FILE_PATH="$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.filePath // empty' 2>/dev/null)" && _READ=1
 fi
 if [ -z "$_READ" ]; then
-    FILE_PATH="$(printf '%s' "$INPUT" | python3 -c "
+    FILE_PATH="$(printf '%s' "$INPUT" | python3 -I -c "
 import json, sys
 ti = json.loads(sys.stdin.buffer.read()).get('tool_input', {})
 print(ti.get('file_path', ti.get('filePath', '')))
@@ -173,10 +173,10 @@ sys.exit(0 if isinstance(state, dict) and any(state.get(k) not in (None, "") for
 fi
 
 # Validate against schema using python3 + jsonschema (if available)
-if python3 -c "import jsonschema" 2>/dev/null && [ -f "$SCHEMA_FILE" ]; then
+if python3 -c "import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]; import jsonschema" 2>/dev/null && [ -f "$SCHEMA_FILE" ]; then
     # Paths go in through argv, never into the Python source: a quote in a
     # directory name must not be able to run code in this hook.
-    VALIDATION_RESULT="$(python3 -c '
+    VALIDATION_RESULT="$(python3 -c 'import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import json, sys
 try:
     from jsonschema import validate, ValidationError

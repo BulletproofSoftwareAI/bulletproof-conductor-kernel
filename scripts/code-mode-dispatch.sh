@@ -281,7 +281,7 @@ RENDERED_JS="$(
   CALLS="${PER_TASK_CALLS}" \
   SHAPE="${OUTPUT_SHAPE}" \
   TEMPLATE="${TEMPLATE_PATH}" \
-  python3 -c '
+  python3 -I -c '
 import json, os, sys
 with open(os.environ["TEMPLATE"], "r", encoding="utf-8") as fh:
     src = fh.read()

@@ -152,6 +152,7 @@ jobs:
         run: |
           bash tests/test-hook-injection.sh
           python3 tests/test-script-injection.py
+          python3 tests/test-python-isolation.py
       - name: Stream-mode audit falls back to JSONL instead of dropping events
         if: needs.changes.outputs.code != 'false'
         run: bash tests/test-stream-audit-fallback.sh
