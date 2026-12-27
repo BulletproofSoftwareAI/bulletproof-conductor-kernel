@@ -1669,6 +1669,11 @@ state = must_fix([H1, S1])
 r = review(state, [H1], ["S1"], closing=True)
 check(word(r) == "PASS" and items(state) == {"H1": "open", "S1": "resolved"},
       "closing: an ordinary item carried on before does not become a must-fix", f"{r} {items(state)}")
+state = must_fix()
+got = [word(review(state, [H1], ["S1"], closing=True)), word(review(state, [], ["H1"], closing=True))]
+r = review(state, [H1, dict(H1, id="H2", title="another one")])
+check(got == ["REVISE", "PASS"] and items(state) == {"S1": "resolved", "H1": "blocks_run", "H2": "open"},
+      "closing: a must-fix that was closed and is reported again, by an ordinary review too, is a must-fix again", f"{got} {r} {items(state)}")
 NO_BACKLOG = {"CONDUCTOR_REVIEW_BACKLOG_SEVERITIES": "none"}
 M1 = dict(H1, id="M1", severity="MEDIUM")
 state = started()

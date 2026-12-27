@@ -1689,6 +1689,12 @@ def cmd_round(a):
             for f in findings:
                 if f["severity"] == "HIGH" and (f[DIGEST_FIELD], f["severity"]) not in carrying:
                     f["must_fix"] = True
+        # A closed must-fix that is reported again is one again, whichever review reports it.
+        closed = {(_key_of(i), i.get("severity")) for i in rb["open_items"] if i.get("phase") == a.phase
+                  and i.get("gate") == a.gate and i.get("was_must_fix")}
+        for f in findings:
+            if (f[DIGEST_FIELD], f["severity"]) in closed:
+                f["must_fix"] = True
         _hold_must_fixes(gate, _must_fixes(rb, a), round_no)
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
         # Stop level sticks to a finding until a round resolves it: the same id and severity

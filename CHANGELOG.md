@@ -9,6 +9,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **Hooks and scripts no longer load Python modules from the project.** A Python call inside a shell script looked for modules in the working folder first, so a file such as `json.py` or `jsonschema.py` in the root of the project was imported and run. These calls now start with `-I` or take the working folder out of the module path; the schema check still finds a `jsonschema` installed with `pip install --user`. `tests/test-python-isolation.py` checks every such call, also in the agent instructions.
 - **A run resumed after more than 30 days keeps its token count, its pause and your cap.** Old records are now removed only when a new run starts, as `docs/TOKEN-BUDGET.md` says, and no longer on `resume`.
 - **A PASS from `agy` that contradicts itself counts as FAIL.** When the answer says PASS but counts a failed deliverable, fails an entry of its list, names an unresolved finding or is below 100%, `scripts/gemini-validate.sh` prints FAIL and the reason, much as for the Claude reviewer. The answer now appears when the validation has ended.
+- **A must-fix that was closed and is reported again is a must-fix again.** Only a closing review made a high finding outside security a must-fix, so the same finding in a later ordinary review was carried on as an ordinary open item.
 
 ## 0.6.0 — 2026-12-26
 
