@@ -343,7 +343,7 @@ def over(path):
             rec = json.load(fh)
         rec["files"], rec["sessions"], rec["phases"], rec["seen"]
         return all(run.get("done") and not run["paused"] and run["caps"].get("prompt") is None for run in (rec, rec.get("before")) if run or run is rec)
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return True
 
 

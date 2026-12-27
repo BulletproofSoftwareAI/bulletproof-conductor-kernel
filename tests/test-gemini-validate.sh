@@ -88,6 +88,12 @@ a bold unresolved finding|100%|0|**FINDING #1**: UNRESOLVED
 an issue|100%|0|ISSUES:\n- b.py:7 loses the last line
 an issue that starts with its weight|100%|0|ISSUES:\n- CRITICAL: b.py loses a line
 an issue after the word none|100%|0|ISSUES:\n- None of the tests ran
+an issue that starts with no|100%|0|ISSUES:\n- No test covers b.py
+an issue about missing handling|100%|0|ISSUES:\n- No error handling in b.py
+issues that were not fixed|100%|0|ISSUES:\n- No issues were fixed
+an issue below a bold heading|100%|0|**Issues**\n1. b.py loses a line
+a failed entry under a heading|100%|0|## Evidence\n- b.py: FAIL - is missing
+a failed entry after a finding's reason|100%|0|FINDING #1: RESOLVED\nEVIDENCE: it is there\nFINDING #2: UNRESOLVED
 a failed entry|100%|0|- b.py: FAIL — is missing
 80 percent|80%|0|- b.py: PASS — there
 an unresolved finding|100%|0|FINDING #2: UNRESOLVED
@@ -114,6 +120,29 @@ ISSUES:\n- No issues found.
 ISSUES:\n- none\n\n## Summary\n- fine
 — the end: FAIL - as a word in prose
 ISSUES:\n- [None] — all is there
+ISSUES:\n- (none)
+ISSUES:\n- _None_
+ISSUES:\n- "None"
+ISSUES:\n- There are no issues.
+ISSUES:\n- No issues to report
+ISSUES:\n- No concerns
+ISSUES:\n- No defects found
+ISSUES:\n- No blocking issues were found
+ISSUES:\n- No critical or major issues were found.
+ISSUES:\n- No issues with the code
+ISSUES:\n- Not applicable
+ISSUES:\n- None detected in the evidence
+ISSUES:\n- No issues found in `a.py`.
+ISSUES:\n- none\n\n**Summary:** `b.py` is **there**\n- a remark
+ISSUES:\n- none\n\nSummary: all is there\n- a remark
+ISSUES:\n- none\n\n**SUMMARY**\n- `b.py` is there
+SUMMARY: `gate.sh` has the results: FAIL, PASS and ERROR.
+SUMMARY: the word of `gate.sh` for a bad file: `FAIL`
+EVIDENCE: `gate.sh:7` now returns the status: `FAIL`
+- gate.sh returns the right status: FAIL, when a file is missing
+- exit words - FAIL, PASS
+- mode: FAIL-closed, as asked: PASS
+COMPLETION: 5/5 (100%)
 CASES
 fake bytes "printf 'VERDICT: PASS\nCOMPLETION: 80%%\nSUMMARY: a \377 byte\n'"
 prompt; run "$T/bytes" "$T/plain" conductor-builder "$T/prompt.txt"

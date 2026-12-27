@@ -53,6 +53,7 @@ run() { # in the background, because bash runs no trap while it waits for a fore
     CHILD=""
 }
 judged() { # judged FILE: agy's answer; a PASS that the answer itself contradicts is a FAIL, as for the Claude reviewer
+    # It follows the sections of the asked form. Prose is not judged: SUMMARY, and EVIDENCE with text on its own line.
     # LC_ALL=C: a byte that is no UTF-8 stops the awk of macOS. So no letter outside ASCII may stand in a [set].
     LC_ALL=C awk '{  # n: the line without list mark and formatting, u: the same in capitals
             n = $0; gsub(/[][*`\r]|✅|❌/, "", n)
@@ -60,17 +61,24 @@ judged() { # judged FILE: agy's answer; a PASS that the answer itself contradict
             sub(/^[ \t#>]*(([-+|]|•|[0-9]+[.)])[ \t]+)?/, "", n); u = toupper(n)
         }
         NR == FNR {
+            if (!list && (u ~ /^(ISSUES|SUMMARY|EVIDENCE)[ \t]*(:|$)/ || n ~ /^[A-Z_]+[ \t]*:/ || $0 ~ /^#/)) {
+                section = u; sub(/[ \t]*:.*/, "", section); sub(/[ \t]+$/, "", section)
+                if (section == "EVIDENCE" && u ~ /:[ \t]*[^ \t]/) next
+            }
+            if (section == "SUMMARY") next
             if (u ~ /^(DELIVERABLES_FAILED|UNRESOLVED_COUNT|REGRESSED_COUNT)[ \t]*:[ \t]*0*[1-9]/) why = "it counts something that failed"
-            if (u ~ /^COMPLETION[ \t]*:[ \t]*[0-9]/ && substr(u, index(u, ":") + 1) + 0 < 100) why = "it is below 100%"
-            # The first status decides; as a status, FAIL is followed by the end or a separator, not by a colon or a word.
-            if (match(n, /(:|[ \t]-+|—|–|\|)[ \t]*((PASS(ED)?|RESOLVED)([^A-Za-z_]|$)|FAIL(ED)?[ \t]*($|[-,;(|]|—|–|\.([ \t]|$))|(UNRESOLVED|REGRESSED)([^A-Za-z_]|$))/)) {
+            if (u ~ /^COMPLETION[ \t]*:[ \t]*[0-9.]+[ \t]*(%|$)/ && substr(u, index(u, ":") + 1) + 0 < 100) why = "it is below 100%"
+            if (section == "ISSUES") {
+                sub(/^[("_\047 \t]+/, "", u)
+                if (list && u ~ /[A-Z0-9]/ && u !~ /^(NONE|N\/A|NOTHING|NOT APPLICABLE|(THERE (ARE|WERE|IS) )?NO ([A-Z-]+,? )?([A-Z-]+ )?([A-Z-]+ )?([A-Z-]+ )?(ISSUES?|PROBLEMS?|CONCERNS?|FINDINGS?|DEFECTS?))( TO REPORT| IN | WITH | (WERE |HAVE BEEN )?(FOUND|IDENTIFIED|DETECTED|NOTED|OBSERVED)|[ \t]*($|[-.,;:!()"_\047]|—|–))/) why = "it names an issue"
+                next
+            }
+            # The first status decides; as a status, FAIL is followed by the end, a dash, a bracket or a bar, not by a comma or a word.
+            if (match(n, /(:|[ \t]-+|—|–|\|)[ \t]*((PASS(ED)?|RESOLVED)([^A-Za-z_]|$)|FAIL(ED)?([ \t]*($|[(|]|—|–|\.([ \t]|$))|[ \t]+-)|(UNRESOLVED|REGRESSED)([^A-Za-z_]|$))/)) {
                 status = substr(n, RSTART, RLENGTH)
                 if (entry && status ~ /FAIL/) why = "it failed an entry of its own list"
                 if (u ~ /^FINDING/ && status ~ /UNRESOLVED|REGRESSED/) why = "it names a finding that is not resolved"
             }
-            if (!list && (n ~ /^[A-Z_]+[ \t]*:/ || $0 ~ /^#/)) issues = 0
-            if (u ~ /^ISSUES[ \t]*:?[ \t]*$/) issues = 1
-            else if (issues && entry && n != "" && u !~ /^(NONE|N\/A|NOTHING|NO [A-Z ]*(ISSUES?|PROBLEMS?))( (WERE )?(FOUND|IDENTIFIED|DETECTED))?[ \t]*($|[-.,;:(]|—|–)/) why = "it names an issue"
             next
         }
         why != "" && u ~ /^VERDICT[ \t]*:[ \t]*PASS/ { print "VERDICT: FAIL"; print "NOTE: the reviewer said PASS although " why "; counted as FAIL"; next }

@@ -509,7 +509,7 @@ def old_records():
     with open(path, encoding="utf-8") as fh:
         rec = {**json.load(fh), "caps": {}, "paused": None}
     folder, over = os.path.dirname(os.path.dirname(path)), {**rec, "done": True}
-    cases = {"finished": (over, False), "unreadable": ("{broken", False), "open": (rec, True), "paused": ({**over, "paused": {"at": "x"}}, True),
+    cases = {"finished": (over, False), "unreadable": ("{broken", False), "nested too deep": ("[" * 200000, False), "open": (rec, True), "paused": ({**over, "paused": {"at": "x"}}, True),
              "a cap the user typed": ({**over, "caps": {"prompt": 5000000}}, True), "no cap, typed": ({**over, "caps": {"prompt": 0}}, True),
              "an open run before it": ({**over, "before": rec}, True), "finished, and in use": (over, True)}
     names = {name: f"{n:032x}" for n, name in enumerate(cases)}
