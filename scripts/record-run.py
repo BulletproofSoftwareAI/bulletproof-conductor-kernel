@@ -850,6 +850,7 @@ def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str,
     ensure_runs_dir(out_dir)
 
     def run(batch: dict[str, dict[str, Any]], shown: list[str], argv: list[str], limit: float, report: Path | None):
+        tests = {rid: _sha(project / rule["file"]) for rid, rule in batch.items()}  # as they are run
         started, t0 = _now(), time.monotonic()
         left = min(limit, end - t0)
         stdout, stderr, exit_code, timed_out = _run_command(project, argv, left) if left > 0 else (b"", b"", None, True)
@@ -870,7 +871,7 @@ def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str,
             entries[rid] = {
                 "kind": rule["kind"], "rule": rule["rule"], "file": rule["file"], "test": rule["test"],
                 **{k: rule.get(k, []) for k in ("requirements", "legal_refs", "findings")},
-                "already_met": rule.get("already_met"), "test_sha256": _sha(project / rule["file"]),
+                "already_met": rule.get("already_met"), "test_sha256": tests[rid],
                 "test_changed_after_red": False,
                 "command_changed_after_red": False, "command": design["argv"], "result": results[rid],
                 "argv": shown, "exit_code": exit_code,
@@ -1578,7 +1579,10 @@ def cmd_design(args: argparse.Namespace) -> int:
             entry["command_changed_after_red"] = bool(before) and before.get("command") != entry["command"]
             had = not want and building and entry["result"] == "passed" and _same_run(red.get(rid, {}), state) \
                 and red[rid].get("result") == "failed"
-            if had:
+            if not want and entry["test_sha256"] != _sha(project / rules[rid]["file"]):
+                problems.append(f"REFUSED {rid}: its test file {rules[rid]['file']!r} changed while it ran, so nothing shows "
+                                f"which test failed: run {_run_me(project, 'design --red')} again")
+            elif had:
                 problems.append(f"REFUSED {rid}: its test {rules[rid]['test']!r} passes on the code, but the rule has a "
                                 f"failing run from before it, with the test {red[rid].get('test')!r}: put the rule and "
                                 f"its test back as they were (name, text, kind and findings count) and run "

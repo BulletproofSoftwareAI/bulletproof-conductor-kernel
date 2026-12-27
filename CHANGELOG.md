@@ -10,6 +10,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 - **A run resumed after more than 30 days keeps its token count, its pause and your cap.** Old records are now removed only when a new run starts, as `docs/TOKEN-BUDGET.md` says, and no longer on `resume`.
 - **A PASS from `agy` that contradicts itself counts as FAIL.** When the answer says PASS but counts a failed deliverable, fails an entry of its list, names an unresolved finding or is below 100%, `scripts/gemini-validate.sh` prints FAIL and the reason, much as for the Claude reviewer. The answer now appears when the validation has ended.
 - **A must-fix that was closed and is reported again is a must-fix again.** Only a closing review made a high finding outside security a must-fix, so the same finding in a later ordinary review was carried on as an ordinary open item.
+- **`record-run.py design --red` records the test file as it was run.** The hash was taken after the run. A test whose file changed while it ran is now refused and not recorded, so a later change of the test stays visible.
 
 ## 0.6.0 — 2026-12-26
 
