@@ -52,15 +52,28 @@ run() { # in the background, because bash runs no trap while it waits for a fore
     RC=$?
     CHILD=""
 }
-judged() { # judged FILE: agy's answer; a PASS that its own entries contradict is a FAIL, as for the Claude reviewer
-    awk 'NR == FNR {
-            if (/^DELIVERABLES_FAILED: *0*[1-9]/) why = "it counts a failed deliverable"
-            if (/^COMPLETION: *[0-9]/ && substr($0, index($0, ":") + 1) + 0 < 100) why = "it is below 100%"
-            if (/^[-*] .*: *\[?FAIL([^A-Za-z]|$)/ && !/: *\[?PASS.*FAIL/) why = "it failed an entry of its own list"
-            if (/^FINDING #.*: *\[?(UNRESOLVED|REGRESSED)/) why = "it names a finding that is not resolved"
+judged() { # judged FILE: agy's answer; a PASS that the answer itself contradicts is a FAIL, as for the Claude reviewer
+    # LC_ALL=C: a byte that is no UTF-8 stops the awk of macOS. So no letter outside ASCII may stand in a [set].
+    LC_ALL=C awk '{  # n: the line without list mark and formatting, u: the same in capitals
+            n = $0; gsub(/[][*`\r]|✅|❌/, "", n)
+            list = $0 ~ /^[ \t]*([-+*|]|•|[0-9]+[.)])[ \t]/; entry = list || n != $0
+            sub(/^[ \t#>]*(([-+|]|•|[0-9]+[.)])[ \t]+)?/, "", n); u = toupper(n)
+        }
+        NR == FNR {
+            if (u ~ /^(DELIVERABLES_FAILED|UNRESOLVED_COUNT|REGRESSED_COUNT)[ \t]*:[ \t]*0*[1-9]/) why = "it counts something that failed"
+            if (u ~ /^COMPLETION[ \t]*:[ \t]*[0-9]/ && substr(u, index(u, ":") + 1) + 0 < 100) why = "it is below 100%"
+            # The first status decides; as a status, FAIL is followed by the end or a separator, not by a colon or a word.
+            if (match(n, /(:|[ \t]-+|—|–|\|)[ \t]*((PASS(ED)?|RESOLVED)([^A-Za-z_]|$)|FAIL(ED)?[ \t]*($|[-,;(|]|—|–|\.([ \t]|$))|(UNRESOLVED|REGRESSED)([^A-Za-z_]|$))/)) {
+                status = substr(n, RSTART, RLENGTH)
+                if (entry && status ~ /FAIL/) why = "it failed an entry of its own list"
+                if (u ~ /^FINDING/ && status ~ /UNRESOLVED|REGRESSED/) why = "it names a finding that is not resolved"
+            }
+            if (!list && (n ~ /^[A-Z_]+[ \t]*:/ || $0 ~ /^#/)) issues = 0
+            if (u ~ /^ISSUES[ \t]*:?[ \t]*$/) issues = 1
+            else if (issues && entry && n != "" && u !~ /^(NONE|N\/A|NOTHING|NO [A-Z ]*(ISSUES?|PROBLEMS?))( (WERE )?(FOUND|IDENTIFIED|DETECTED))?[ \t]*($|[-.,;:(]|—|–)/) why = "it names an issue"
             next
         }
-        why != "" && /^VERDICT: *\[?PASS/ { print "VERDICT: FAIL"; print "NOTE: the reviewer said PASS although " why "; counted as FAIL"; next }
+        why != "" && u ~ /^VERDICT[ \t]*:[ \t]*PASS/ { print "VERDICT: FAIL"; print "NOTE: the reviewer said PASS although " why "; counted as FAIL"; next }
         { print }' "$1" "$1"
 }
 finish() { # finish STATUS
@@ -147,7 +160,14 @@ if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
 fi
 if [ -n "$ANSWER" ]; then
     run "${COMMAND[@]}" >"$ANSWER"
-    judged "$ANSWER"
+    if TEXT="$(judged "$ANSWER")"; then
+        printf '%s\n' "$TEXT"
+    elif [ "$RC" -eq 0 ]; then
+        printf 'VERDICT: ERROR\nSUMMARY: the answer of agy could not be checked for contradictions\n'
+        RC=3
+    else # no answer that counts, only why there is none
+        cat -- "$ANSWER"
+    fi
 else
     run "${COMMAND[@]}"
 fi

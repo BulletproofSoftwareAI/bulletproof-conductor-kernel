@@ -61,9 +61,9 @@ prompt; CONDUCTOR_KERNEL_ROOT="$T/other" run "$T/good" "$T/plain" conductor-buil
 if [ "$RC" -eq 0 ] && has '^from-the-other-kernel$'; then ok "CONDUCTOR_KERNEL_ROOT names the kernel whose helpers run"; else bad "CONDUCTOR_KERNEL_ROOT names the kernel" "rc=$RC out=$OUT"; fi
 
 form() { # form COMPLETION FAILED ENTRY: an answer of agy in the form that the prompt asks for
-    printf 'cat <<"END"\nVERDICT: PASS\nCOMPLETION: %s\nDELIVERABLES_CHECKED: 2\nDELIVERABLES_PASSED: 2\nDELIVERABLES_FAILED: %s\n\nEVIDENCE:\n- app.py: PASS — there\n%s\nEND' "$1" "$2" "$3"
+    printf 'cat <<"END"\n%s\nCOMPLETION: %s\nDELIVERABLES_CHECKED: 2\nDELIVERABLES_PASSED: 2\nDELIVERABLES_FAILED: %s\n\nEVIDENCE:\n- app.py: PASS — there\n%b\nEND' "${4:-VERDICT: PASS}" "$1" "$2" "$3"
 }
-while IFS='|' read -r NAME PCT FAILED ENTRY; do
+while IFS='|' read -r NAME PCT FAILED ENTRY; do # ENTRY is the rest of the line, with its own |
     fake contradicts "$(form "$PCT" "$FAILED" "$ENTRY")"
     for WHERE in plain project; do
         prompt; run "$T/contradicts" "$T/$WHERE" conductor-builder "$T/prompt.txt"
@@ -71,6 +71,23 @@ while IFS='|' read -r NAME PCT FAILED ENTRY; do
     done
 done <<'CASES'
 a failed count|100%|1|- b.py: PASS — there
+a failed count in brackets|100%|[1]|- b.py: PASS — there
+80 percent in brackets|[80]%|0|- b.py: PASS — there
+a bold 80 percent|**80%**|0|- b.py: PASS — there
+an indented failed entry|100%|0|  - b.py: FAIL — is missing
+a numbered failed entry|100%|0|2. b.py: FAIL — is missing
+a bold failed entry|100%|0|- **b.py**: **FAIL** — is missing
+a bold failed entry without a list|100%|0|**b.py: FAIL**
+a failed entry behind a dash|100%|0|- b.py - FAIL
+a failed entry with a mark|100%|0|* `b.py`: ❌ FAIL (is missing)
+a failed row of a table|100%|0|| b.py | FAIL | is missing |
+an unresolved count|100%|0|UNRESOLVED_COUNT: 1
+a regressed count|100%|0|REGRESSED_COUNT: [2]
+a regressed finding|100%|0|FINDING #2: REGRESSED
+a bold unresolved finding|100%|0|**FINDING #1**: UNRESOLVED
+an issue|100%|0|ISSUES:\n- b.py:7 loses the last line
+an issue that starts with its weight|100%|0|ISSUES:\n- CRITICAL: b.py loses a line
+an issue after the word none|100%|0|ISSUES:\n- None of the tests ran
 a failed entry|100%|0|- b.py: FAIL — is missing
 80 percent|80%|0|- b.py: PASS — there
 an unresolved finding|100%|0|FINDING #2: UNRESOLVED
@@ -78,6 +95,33 @@ CASES
 fake whole "$(form 100% 0 '- b.py: PASS — its test for the word: FAIL is there')"
 prompt; run "$T/whole" "$T/plain" conductor-builder "$T/prompt.txt"
 if [ "$RC" -eq 0 ] && has '^VERDICT: PASS$' && ! has 'counted as FAIL' && has '^- b.py: PASS — its test for the word: FAIL is there$'; then ok "agy's PASS without a contradiction stays as it is"; else bad "agy's PASS without a contradiction" "rc=$RC out=$OUT"; fi
+fake bold "$(form '80%' 0 '- b.py: PASS — there' '**VERDICT: PASS**')"
+prompt; run "$T/bold" "$T/plain" conductor-builder "$T/prompt.txt"
+if has '^VERDICT: FAIL$' && ! has 'VERDICT: PASS'; then ok "a bold PASS is turned into FAIL, too"; else bad "a bold PASS" "rc=$RC out=$OUT"; fi
+while IFS= read -r ENTRY; do
+    fake honest "$(form 100% 0 "$ENTRY")"
+    prompt; run "$T/honest" "$T/plain" conductor-builder "$T/prompt.txt"
+    if [ "$RC" -eq 0 ] && has '^VERDICT: PASS$' && ! has 'counted as FAIL'; then ok "stays PASS: $ENTRY"; else bad "stays PASS: $ENTRY" "rc=$RC out=$OUT"; fi
+done <<'CASES'
+- test run output: FAIL: 0, PASS: 12
+- Note on exit words: FAIL is printed for a bad file
+- b.py: PASS - an empty file gives: FAIL, as asked
+FINDING #1: RESOLVED - it was: UNRESOLVED
+UNRESOLVED_COUNT: 0
+ISSUES:\n- none
+ISSUES:\n- None.\n\nSUMMARY: fine\n- a remark
+ISSUES:\n- No issues found.
+ISSUES:\n- none\n\n## Summary\n- fine
+— the end: FAIL - as a word in prose
+ISSUES:\n- [None] — all is there
+CASES
+fake bytes "printf 'VERDICT: PASS\nCOMPLETION: 80%%\nSUMMARY: a \377 byte\n'"
+prompt; run "$T/bytes" "$T/plain" conductor-builder "$T/prompt.txt"
+if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | LC_ALL=C grep -q '^VERDICT: FAIL$' && printf '%s\n' "$OUT" | LC_ALL=C grep -q '^SUMMARY: a .* byte$'; then ok "a byte that is no UTF-8 neither stops the judging nor loses the answer"; else bad "a byte that is no UTF-8" "rc=$RC out=$OUT"; fi
+mkdir "$T/bin"
+printf '#!/bin/bash\ncase "$*" in *"counted as FAIL"*) exit 2 ;; esac\nexec %s "$@"\n' "$(type -P awk)" >"$T/bin/awk"; chmod +x "$T/bin/awk"
+prompt; PATH="$T/bin:$PATH" run "$T/good" "$T/plain" conductor-builder "$T/prompt.txt"
+if [ "$RC" -eq 3 ] && has '^VERDICT: ERROR$' && ! has 'VERDICT: PASS' && has '^AGY_EXIT=3$'; then ok "an answer that cannot be judged is an ERROR, never a pass"; else bad "an answer that cannot be judged" "rc=$RC out=$OUT"; fi
 
 for SIG in TERM INT HUP; do
     prompt; printf 'done\n' >"$T/prompt.txt.claims"; rm -f "$T/started"
