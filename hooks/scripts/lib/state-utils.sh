@@ -27,7 +27,7 @@ read_state_field() {
         # Fallback: basic python json parsing. Values go in through argv to a
         # quoted heredoc, never into the Python source (no code injection via a
         # quote in the path or the field name).
-        python3 - "$state_file" "$field" 2>/dev/null <<'PY'
+        python3 -I - "$state_file" "$field" 2>/dev/null <<'PY'
 import json, sys
 try:
     with open(sys.argv[1]) as f:
@@ -58,7 +58,7 @@ get_status_summary() {
             " | Completed: \(.completed_tasks | length) tasks"
         ' "$state_file" 2>/dev/null
     else
-        python3 - "$state_file" 2>/dev/null <<'PY'
+        python3 -I - "$state_file" 2>/dev/null <<'PY'
 import json, sys
 try:
     with open(sys.argv[1]) as f:

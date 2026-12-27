@@ -118,7 +118,7 @@ fi
 #     bundle is recognised by its manifest.json `generator` field.
 # Paths are compared after symlink resolution.
 OUTPUT_CHECK="$(
-    OUT="$OUTPUT_DIR" SKILL="$SKILL_DIR" HOME_DIR="${HOME:-}" python3 -c '
+    OUT="$OUTPUT_DIR" SKILL="$SKILL_DIR" HOME_DIR="${HOME:-}" python3 -I -c '
 import json, os, sys
 raw = os.environ["OUT"]
 if not raw.strip() or "\x00" in raw:
@@ -227,6 +227,7 @@ done
 
 # Build manifest.json + README.md via python3 (controlled JSON, controlled SHA256)
 python3 - "$SLUG" "$SKILL_DIR" "$OUTPUT_DIR" "$SPEC_PATH" "$STATUS" "$REPORT" <<'PYEOF'
+import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import sys, os, json, hashlib
 from datetime import datetime, timezone
 
@@ -403,7 +404,7 @@ fi
 echo ""
 echo "Bundle written to: $OUTPUT_DIR"
 echo "  Compliance status : $STATUS"
-echo "  Spec version      : $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["spec_version"])' "$SPEC_PATH" 2>/dev/null)"
+echo "  Spec version      : $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["spec_version"])' "$SPEC_PATH" 2>/dev/null)"
 ls -la "$OUTPUT_DIR" 2>/dev/null | tail -n +2
 
 exit 0

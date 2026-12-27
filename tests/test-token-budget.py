@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tests/test-token-budget.py: the token count, the cap and the pause, run the way hooks.json runs them (MC-8)."""
 
+import contextlib
 import fcntl
 import glob
 import importlib.util
@@ -476,7 +477,7 @@ def leaves_the_project_alone():
             with open(os.path.join(folder, name, file), "w", encoding="utf-8") as fh:
                 fh.write("{}")
             os.utime(os.path.join(folder, name, file), (time.time() - days * 86400,) * 2)
-    r.start("resume")
+    r.start()
     left = set(os.listdir(folder))
     check("a" * 32 not in left and {"b" * 32, "other"} <= left and len(left) == 3,
           "a record not used for 30 days is removed, nothing else is", left)
@@ -484,6 +485,55 @@ def leaves_the_project_alone():
         for file in ("token-use.json", "token-use.json.lock"):
             os.remove(os.path.join(folder, name, file))
     check(sorted(os.listdir(r.work)) == before and os.path.exists(r.record()), "the count writes nothing in the project, so an older release gate finds nothing new", os.listdir(r.work))
+
+
+def a_long_pause():
+    r = Run(phase="2")
+    r.start("new a thing --token-cap 5M")
+    r.reply(1000)
+    r.call()
+    before = r.data()
+    os.utime(r.record(), (time.time() - 31 * 86400,) * 2)
+    r.start("resume")
+    after = r.data()
+    check(before.get("total") == 1000 and all(after.get(k) == before.get(k) for k in ("total", "cap")) and "At least" not in r.run("report"),
+          "a run resumed after more than 30 days keeps its count and the user's cap", (before, after))
+
+
+def old_records():
+    r, other = Run(phase="2"), Run()
+    r.start("new a thing --token-cap 5M")
+    r.reply(1000)
+    r.call()
+    before, path = r.data(), r.record()
+    with open(path, encoding="utf-8") as fh:
+        rec = {**json.load(fh), "caps": {}, "paused": None}
+    folder, over = os.path.dirname(os.path.dirname(path)), {**rec, "done": True}
+    cases = {"finished": (over, False), "unreadable": ("{broken", False), "nested too deep": ("[" * 200000, False), "open": (rec, True), "paused": ({**over, "paused": {"at": "x"}}, True),
+             "a cap the user typed": ({**over, "caps": {"prompt": 5000000}}, True), "no cap, typed": ({**over, "caps": {"prompt": 0}}, True),
+             "an open run before it": ({**over, "before": rec}, True), "finished, and in use": (over, True)}
+    names = {name: f"{n:032x}" for n, name in enumerate(cases)}
+    for name, (body, _) in cases.items():
+        os.mkdir(os.path.join(folder, names[name]))
+        with open(os.path.join(folder, names[name], "token-use.json"), "w", encoding="utf-8") as fh:
+            fh.write(body if isinstance(body, str) else json.dumps(body))
+        open(fh.name + ".lock", "w").close()
+    for one in glob.glob(os.path.join(folder, "*", "token-use.json")):
+        os.utime(one, (time.time() - 31 * 86400,) * 2)
+    other.dir, other.work = r.dir, os.path.join(r.dir, "other")  # another project of the same user
+    os.mkdir(other.work)
+    with open(os.path.join(folder, names["finished, and in use"], "token-use.json.lock"), "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        other.start(session="s2")
+    left = os.listdir(folder)
+    for name, (_, kept) in cases.items():
+        check((names[name] in left) is kept, f"a new run after 31 days {'keeps' if kept else 'removes'} the record of another project: {name}")
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(folder, names[name], "token-use.json"))
+    r.start("resume")
+    after = r.data()
+    check(before.get("cap") == 5_000_000 and all(after.get(k) == before.get(k) for k in ("total", "cap")),
+          "a new run in another project leaves an old open run its count and the user's cap", (before, after))
 
 
 def never_stops_a_build():
@@ -690,7 +740,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:

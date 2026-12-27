@@ -56,7 +56,7 @@ USAGE
 err_json() {
   local code="$1" msg="$2"
   printf '{"ok":false,"error_code":"%s","message":%s}\n' "$code" \
-    "$(printf '%s' "$msg" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
+    "$(printf '%s' "$msg" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
 }
 
 audit_emit() {
@@ -83,7 +83,7 @@ esac
 
 N8N_URL="${N8N_URL:-http://localhost:5679}"
 MEASURED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-SINCE_TS="$(WINDOW_SECONDS="$WINDOW_SECONDS" python3 -c 'import os,time,datetime; t=time.time()-int(os.environ["WINDOW_SECONDS"]); print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+SINCE_TS="$(WINDOW_SECONDS="$WINDOW_SECONDS" python3 -I -c 'import os,time,datetime; t=time.time()-int(os.environ["WINDOW_SECONDS"]); print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
 
 # Without N8N_API_KEY, we cannot reach n8n directly; emit MANUAL marker with
 # audit-bus-derived metrics only.
@@ -93,7 +93,7 @@ if [ -z "${N8N_API_KEY:-}" ]; then
   if [ -f "$AUDIT_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
     # A DB that cannot be queried (no audit_events table, wrong schema, locked)
     # must not abort the check before it is audited: report the error instead.
-    AUDIT_METRICS="$(STREAM_ID="$STREAM_ID" SINCE_TS="$SINCE_TS" AUDIT_DB="$AUDIT_DB" python3 2>/dev/null <<'PY'
+    AUDIT_METRICS="$(STREAM_ID="$STREAM_ID" SINCE_TS="$SINCE_TS" AUDIT_DB="$AUDIT_DB" python3 -I 2>/dev/null <<'PY'
 import sqlite3, os, json
 db = os.environ["AUDIT_DB"]
 sid = os.environ["STREAM_ID"]
@@ -135,7 +135,7 @@ PY
     AUDIT_METRICS='{"events_handled":0,"auth_failures":0,"schema_failures":0,"handler_errors":0,"total":0,"dlq_depth":0}'
   fi
   cat <<RESULT
-{"ok":true,"manual_n8n":true,"stream_id":"$STREAM_ID","note":"N8N_API_KEY not set; metrics derived from audit-bus only. For full health (success_rate, latencies), invoke n8n_list_executions + n8n_get_workflow_details via MCP from Claude Code context.","window_seconds":$WINDOW_SECONDS,"measured_at":"$MEASURED_AT","health_metrics":$(printf '%s' "$AUDIT_METRICS" | WINDOW_SECONDS="$WINDOW_SECONDS" MEASURED_AT="$MEASURED_AT" METRICS_ERROR="$METRICS_ERROR" python3 -c '
+{"ok":true,"manual_n8n":true,"stream_id":"$STREAM_ID","note":"N8N_API_KEY not set; metrics derived from audit-bus only. For full health (success_rate, latencies), invoke n8n_list_executions + n8n_get_workflow_details via MCP from Claude Code context.","window_seconds":$WINDOW_SECONDS,"measured_at":"$MEASURED_AT","health_metrics":$(printf '%s' "$AUDIT_METRICS" | WINDOW_SECONDS="$WINDOW_SECONDS" MEASURED_AT="$MEASURED_AT" METRICS_ERROR="$METRICS_ERROR" python3 -I -c '
 import json, os, sys
 m = json.load(sys.stdin)
 window = int(os.environ["WINDOW_SECONDS"])
@@ -185,7 +185,7 @@ case "$HTTP_CODE" in
     ;;
 esac
 
-METRICS="$(printf '%s' "$BODY" | WINDOW_SECONDS="$WINDOW_SECONDS" MEASURED_AT="$MEASURED_AT" python3 <<'PY'
+METRICS="$(printf '%s' "$BODY" | WINDOW_SECONDS="$WINDOW_SECONDS" MEASURED_AT="$MEASURED_AT" python3 -I <<'PY'
 import json, os, sys
 b = sys.stdin.read()
 try:

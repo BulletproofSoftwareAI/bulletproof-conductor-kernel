@@ -214,7 +214,7 @@ AGY_LOG_TIMEOUT_RE='\] Print mode: print timeout after [^ ]+ with turn in progre
 # Strip ONLY a leading block and a trailing block made of agy's own lines (or
 # blank lines). Lines inside the body are never touched, even if they match,
 # so a model answer that quotes or resembles these lines is kept verbatim.
-CLEAN="$(AGY_RE="$AGY_OWN_LINE_RE" awk '
+CLEAN="$(AGY_RE="$AGY_OWN_LINE_RE" LC_ALL=C awk '
     BEGIN { re = ENVIRON["AGY_RE"] }  # ENVIRON, not -v: -v would eat the backslashes
     { line[NR] = $0 }
     END {
@@ -224,7 +224,7 @@ CLEAN="$(AGY_RE="$AGY_OWN_LINE_RE" awk '
         while (last >= first && (line[last] ~ re || line[last] ~ /^[[:space:]]*$/)) last--
         for (i = first; i <= last; i++) print line[i]
     }' "$OUT")"
-CLEAN_TRIMMED="$(printf '%s' "$CLEAN" | tr -d '[:space:]')"
+CLEAN_TRIMMED="$(printf '%s' "$CLEAN" | LC_ALL=C tr -d '[:space:]')"
 
 reason_from_logs() {
     local r

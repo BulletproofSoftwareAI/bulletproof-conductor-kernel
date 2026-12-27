@@ -114,7 +114,7 @@ find_skills_in_dir() {
     [[ -d "$source_dir" ]] || return 0
 
     # Use python3 for a clean, controlled walk (respects skip dirs, cap)
-    python3 - "$source_dir" "${MAX_PER_SOURCE_DIR}" <<'PYTHON_EOF'
+    python3 -I - "$source_dir" "${MAX_PER_SOURCE_DIR}" <<'PYTHON_EOF'
 import sys, os
 
 source_dir = sys.argv[1]
@@ -206,7 +206,7 @@ DEDUPED_PATHS=()
 if [[ ${#SKILL_PATHS[@]} -gt 0 ]]; then
     while IFS= read -r path; do
         [[ -n "$path" ]] && DEDUPED_PATHS+=("$path")
-    done < <(python3 -c "
+    done < <(python3 -I -c "
 import sys
 seen = set()
 for line in sys.stdin:
@@ -263,7 +263,7 @@ for skill_path in "${DEDUPED_PATHS[@]}"; do
     source_label="$(skill_source_label "$skill_path" "$USER_SKILLS_DIR" "$KERNEL_SKILLS_DIR")"
 
     # Size estimate
-    skill_size_bytes="$(python3 -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$skill_path" 2>/dev/null || echo "0")"
+    skill_size_bytes="$(python3 -I -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$skill_path" 2>/dev/null || echo "0")"
     skill_size_tokens=$(( skill_size_bytes / 4 ))
     [[ $skill_size_tokens -lt 1 ]] && skill_size_tokens=1
 
@@ -280,7 +280,7 @@ for skill_path in "${DEDUPED_PATHS[@]}"; do
         SK_PLATFORMS="${FM_PLATFORMS:-}" SK_TAGS="${FM_TAGS:-}" \
         SK_SIZE_TOKENS="${skill_size_tokens}" SK_REFERENCES="${references_json}" \
         SK_VERSION="${FM_VERSION:-}" SK_AGENTSKILLS="${FM_AGENTSKILLS_COMPATIBLE:-false}" \
-        python3 - <<'PYEOF'
+        python3 -I - <<'PYEOF'
 import json, os
 
 e = os.environ
@@ -314,7 +314,7 @@ SKILLS_COUNT=${#SKILL_RECORDS[@]}
 # ---------------------------------------------------------------------------
 assemble_json() {
     local category_only="${1:-false}"
-    python3 - "$category_only" "${GENERATED_AT}" "${GENERATOR_VERSION}" "${SKILLS_COUNT}" <<'PYEOF' -- "${SKILL_RECORDS[@]+"${SKILL_RECORDS[@]}"}"
+    python3 -I - "$category_only" "${GENERATED_AT}" "${GENERATOR_VERSION}" "${SKILLS_COUNT}" <<'PYEOF' -- "${SKILL_RECORDS[@]+"${SKILL_RECORDS[@]}"}"
 import sys, json
 
 category_only = sys.argv[1] == "true"

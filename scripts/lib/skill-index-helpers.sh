@@ -16,6 +16,7 @@
 parse_frontmatter() {
     local path="$1"
     python3 - "$path" <<'PYTHON_EOF'
+import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import sys, re, json
 
 def sanitize_bash_var(v):
@@ -129,7 +130,7 @@ PYTHON_EOF
 #   Avoids dependency on jq being available during the build loop.
 # ---------------------------------------------------------------------------
 json_escape() {
-    python3 -c "import sys, json; print(json.dumps(sys.argv[1]))" "$1"
+    python3 -I -c "import sys, json; print(json.dumps(sys.argv[1]))" "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -146,7 +147,7 @@ json_escape() {
 # ---------------------------------------------------------------------------
 enumerate_references() {
     local skill_dir="$1"
-    python3 - "$skill_dir" <<'PYTHON_EOF'
+    python3 -I - "$skill_dir" <<'PYTHON_EOF'
 import sys, os, json
 
 skill_dir = sys.argv[1]

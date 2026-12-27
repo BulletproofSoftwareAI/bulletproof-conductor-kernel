@@ -347,10 +347,10 @@ Exclude test files and .env.example from this check.
 node -e "JSON.parse(require('fs').readFileSync('<config_file>'))" 2>&1
 
 # YAML configs
-python3 -c "import yaml; yaml.safe_load(open('<config_file>'))" 2>&1
+python3 -c "import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]; import yaml; yaml.safe_load(open('<config_file>'))" 2>&1
 
 # TOML configs
-python3 -c "import tomllib; tomllib.load(open('<config_file>', 'rb'))" 2>&1
+python3 -I -c "import tomllib; tomllib.load(open('<config_file>', 'rb'))" 2>&1
 ```
 
 **Severity Classification:**

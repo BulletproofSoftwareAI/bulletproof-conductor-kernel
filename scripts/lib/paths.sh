@@ -118,9 +118,9 @@ kernel_audit_fallback_path() {
 # keys to it.
 kernel_audit_fallback_append() {
   local event_type="$1" payload_json="$2" event_id="${3:-}" ts="${4:-}" line
-  [ -n "$event_id" ] || event_id="$(uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')"
+  [ -n "$event_id" ] || event_id="$(uuidgen 2>/dev/null || python3 -I -c 'import uuid;print(uuid.uuid4())')"
   [ -n "$ts" ] || ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-  line="$(python3 -c '
+  line="$(python3 -I -c '
 import json, sys
 event_id, ts, event_type, payload = sys.argv[1:5]
 rec = {"event_id": event_id, "timestamp": ts, "event_type": event_type}
@@ -142,7 +142,7 @@ print(json.dumps(rec, separators=(",", ":")))
 # n = a number (null when it is not one).
 # Usage: kernel_json s stream_id "$STREAM_ID" j pause_state "$PAUSE_STATE" n http_status "$CODE"
 kernel_json() {
-  python3 -c '
+  python3 -I -c '
 import json, sys
 a, out = sys.argv[1:], {}
 for i in range(0, len(a) - 2, 3):
@@ -185,12 +185,12 @@ print(json.dumps(out, separators=(",", ":")))
 # Usage: kernel_audit_emit <event_type> <payload_json> [event_id]
 kernel_audit_emit() {
   local event_type="$1" payload_json="$2" event_id="${3:-}" audit_db ts session_id db_error
-  [ -n "$event_id" ] || event_id="$(uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')"
+  [ -n "$event_id" ] || event_id="$(uuidgen 2>/dev/null || python3 -I -c 'import uuid;print(uuid.uuid4())')"
   ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-  session_id="${STREAM_AUDIT_SESSION_ID:-$(uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')}"
+  session_id="${STREAM_AUDIT_SESSION_ID:-$(uuidgen 2>/dev/null || python3 -I -c 'import uuid;print(uuid.uuid4())')}"
   audit_db="$(kernel_audit_db_path)"
   if [ -f "$audit_db" ]; then
-    if db_error="$(python3 -c '
+    if db_error="$(python3 -I -c '
 import json, sqlite3, sys
 db, event_id, ts, session_id, event_type, payload = sys.argv[1:7]
 try:

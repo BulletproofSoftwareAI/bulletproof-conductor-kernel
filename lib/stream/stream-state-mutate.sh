@@ -90,7 +90,7 @@ if ! ensure_collection "$QDRANT_URL"; then
 fi
 
 # Map stream_id → Qdrant point id (UUIDv5; identical to state-get.sh)
-POINT_ID="$(STREAM_ID="$STREAM_ID" python3 -c '
+POINT_ID="$(STREAM_ID="$STREAM_ID" python3 -I -c '
 import os, uuid
 sid = os.environ["STREAM_ID"]
 try:
@@ -106,13 +106,14 @@ CURRENT_HTTP="$(printf '%s' "$CURRENT_RESP" | sed -n 's/.*__HTTP__:\([0-9]*\)/\1
 CURRENT_BODY="$(printf '%s' "$CURRENT_RESP" | sed -e 's/__HTTP__:[0-9]*$//')"
 
 CURRENT_STATE="$(case "$CURRENT_HTTP" in
-  200) printf '%s' "$CURRENT_BODY" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("result",{}).get("payload",{})))' ;;
+  200) printf '%s' "$CURRENT_BODY" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("result",{}).get("payload",{})))' ;;
   *) printf '{}' ;;
 esac)"
 
 # Apply the mutation. Use jsonpatch python module if available; fallback
 # to a minimal supportive subset for "add to /spawned_workflow_ids/-".
 NEW_STATE="$(CURRENT_STATE_INPUT="$CURRENT_STATE" MUTATION="$MUTATION" python3 <<'PY'
+import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import json, os, sys
 state = json.loads(os.environ["CURRENT_STATE_INPUT"])
 mutation = json.loads(os.environ["MUTATION"])
@@ -176,6 +177,7 @@ PY
 # (_kernel_*) before validation — they're transport-only and the strict
 # `additionalProperties: false` schema would otherwise reject them.
 SCHEMA_VERDICT="$(NEW_STATE_INPUT="$NEW_STATE" SCHEMA_PATH="$SCHEMA_PATH" python3 <<'PY'
+import os, sys; sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.getcwd()]
 import json, os, sys
 state = json.loads(os.environ["NEW_STATE_INPUT"])
 # Strip internal annotations
@@ -197,9 +199,9 @@ except Exception as e:
                       "reason": f"schema file could not be loaded ({type(e).__name__})"}))
 PY
 )"
-SCHEMA_OK="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -c 'import json,os; print(json.loads(os.environ["SCHEMA_VERDICT_IN"]).get("ok"))')"
+SCHEMA_OK="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -I -c 'import json,os; print(json.loads(os.environ["SCHEMA_VERDICT_IN"]).get("ok"))')"
 if [ "$SCHEMA_OK" != "True" ]; then
-  REASON="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -c 'import json,os; v=json.loads(os.environ["SCHEMA_VERDICT_IN"]); print(("mutation refused, schema check could not run: " if v.get("unchecked") else "mutation violates schema: ") + v.get("reason",""))')"
+  REASON="$(SCHEMA_VERDICT_IN="$SCHEMA_VERDICT" python3 -I -c 'import json,os; v=json.loads(os.environ["SCHEMA_VERDICT_IN"]); print(("mutation refused, schema check could not run: " if v.get("unchecked") else "mutation violates schema: ") + v.get("reason",""))')"
   echo "{\"ok\":false,\"error_code\":\"KER-SS-002\",\"message\":\"$REASON\"}"
   exit 2
 fi
@@ -208,7 +210,7 @@ fi
 # qdrant collection requirements. Per STATE-PERSISTENCE.md we don't currently
 # do semantic search on stream state; if/when needed, switch to 768-dim
 # nomic-embed-text and embed the summary text.
-UPSERT_PAYLOAD="$(NEW_STATE_INPUT="$NEW_STATE" STREAM_ID="$STREAM_ID" python3 <<'PY'
+UPSERT_PAYLOAD="$(NEW_STATE_INPUT="$NEW_STATE" STREAM_ID="$STREAM_ID" python3 -I <<'PY'
 import json, os, sys
 state = json.loads(os.environ["NEW_STATE_INPUT"])
 # Qdrant requires the point id to be an unsigned int or UUID. n8n workflow ids

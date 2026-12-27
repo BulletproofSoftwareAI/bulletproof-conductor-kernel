@@ -97,7 +97,7 @@ sm__resolve_qdrant_key() {
 # ---------------------------------------------------------------------------
 sm_compute_pattern_hash() {
     local input_path="$1"
-    python3 - "$input_path" <<'PYEOF'
+    python3 -I - "$input_path" <<'PYEOF'
 import sys, json, hashlib
 path = sys.argv[1]
 try:
@@ -158,7 +158,7 @@ PYEOF
 # ---------------------------------------------------------------------------
 sm_sanitize_trajectory_payload() {
     local input="$1"
-    python3 - "$input" <<'PYEOF'
+    python3 -I - "$input" <<'PYEOF'
 import sys, re, json, base64
 
 text = sys.argv[1]
@@ -241,7 +241,7 @@ sm_check_novelty() {
         return 0
     fi
 
-    python3 - "$description" "$index_path" "${SM_USE_OLLAMA_SIM:-0}" "$SM_OLLAMA_URL" "$SM_EMBEDDING_MODEL" <<'PYEOF'
+    python3 -I - "$description" "$index_path" "${SM_USE_OLLAMA_SIM:-0}" "$SM_OLLAMA_URL" "$SM_EMBEDDING_MODEL" <<'PYEOF'
 import sys, json, re, urllib.request, urllib.error
 
 description = sys.argv[1]
@@ -361,7 +361,7 @@ sm_query_trajectories_by_pattern() {
         return 2
     fi
 
-    python3 - "$SM_QDRANT_URL" "$target_hash" "$since_iso" "$key" <<'PYEOF'
+    python3 -I - "$SM_QDRANT_URL" "$target_hash" "$since_iso" "$key" <<'PYEOF'
 import sys, json, hashlib, urllib.request, urllib.error
 
 qdrant_url = sys.argv[1]
@@ -457,7 +457,7 @@ sm_check_promotion_threshold() {
 
     # Trajectory records are stored content: pass them through the environment
     # to a quoted heredoc, never into the Python source.
-    SM_MATCHES="$matches" python3 - <<'PYEOF'
+    SM_MATCHES="$matches" python3 -I - <<'PYEOF'
 import os, sys, json
 matches = json.loads(os.environ["SM_MATCHES"] or '[]')
 if not isinstance(matches, list):
@@ -506,7 +506,7 @@ sm_render_skill_preview() {
         return 1
     fi
 
-    python3 - "$skill_md" <<'PYEOF'
+    python3 -I - "$skill_md" <<'PYEOF'
 import sys, re
 
 path = sys.argv[1]
@@ -602,7 +602,7 @@ sm_audit_emit() {
     local ts
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # Build record via python so payload_json is properly nested (not stringified)
-    python3 - "$event_type" "$ts" "$payload_json" "$audit_file" <<'PYEOF'
+    python3 -I - "$event_type" "$ts" "$payload_json" "$audit_file" <<'PYEOF'
 import sys, json, os
 event_type, ts, payload_raw, audit_file = sys.argv[1:5]
 try:
@@ -629,7 +629,7 @@ PYEOF
 # ---------------------------------------------------------------------------
 sm_slug_from_pattern() {
     local task_description="$1"
-    python3 - "$task_description" <<'PYEOF'
+    python3 -I - "$task_description" <<'PYEOF'
 import sys, re
 text = sys.argv[1].lower()
 # Strip non-alphanumeric to spaces

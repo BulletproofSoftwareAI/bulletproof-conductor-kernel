@@ -52,7 +52,7 @@ if [ -n "${QDRANT_API_KEY:-}" ]; then
 fi
 
 # Map stream_id → Qdrant point id (UUIDv5 derived; identical to state-mutate.sh)
-POINT_ID="$(STREAM_ID="$STREAM_ID" python3 -c '
+POINT_ID="$(STREAM_ID="$STREAM_ID" python3 -I -c '
 import os, uuid
 sid = os.environ["STREAM_ID"]
 try:
@@ -79,7 +79,7 @@ fi
 case "$HTTP_CODE" in
   200)
     # Qdrant point retrieval returns { result: { id, payload, vector? }, status, time }
-    PAYLOAD="$(printf '%s' "$BODY" | python3 -c '
+    PAYLOAD="$(printf '%s' "$BODY" | python3 -I -c '
 import json,sys
 d=json.load(sys.stdin)
 r=d.get("result")
@@ -87,7 +87,7 @@ if not r:
     print(json.dumps({"ok":False,"error_code":"KER-SS-001","message":"stream not found"})); sys.exit(0)
 print(json.dumps(r.get("payload", {})))
 ')"
-    NOT_FOUND="$(printf '%s' "$PAYLOAD" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("error_code","") if isinstance(d, dict) else "")')"
+    NOT_FOUND="$(printf '%s' "$PAYLOAD" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("error_code","") if isinstance(d, dict) else "")')"
     if [ "$NOT_FOUND" = "KER-SS-001" ]; then
       echo "$PAYLOAD"; exit 1
     fi

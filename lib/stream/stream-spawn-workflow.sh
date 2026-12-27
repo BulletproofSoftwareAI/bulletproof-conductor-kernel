@@ -66,7 +66,7 @@ done
 WORKFLOW_DEF="$(cat "$WORKFLOW_DEF_PATH")"
 
 # Validate workflow_def shape
-VALIDATE="$(WORKFLOW_DEF_INPUT="$WORKFLOW_DEF" python3 -c '
+VALIDATE="$(WORKFLOW_DEF_INPUT="$WORKFLOW_DEF" python3 -I -c '
 import json,os
 try:
     d=json.loads(os.environ["WORKFLOW_DEF_INPUT"])
@@ -77,11 +77,11 @@ if missing:
     print(json.dumps({"ok":False,"reason":f"missing fields: {missing}"})); raise SystemExit
 print(json.dumps({"ok":True}))
 ')"
-[ "$(VALIDATE_IN="$VALIDATE" python3 -c 'import json,os; print(json.loads(os.environ["VALIDATE_IN"])["ok"])')" = "True" ] || {
+[ "$(VALIDATE_IN="$VALIDATE" python3 -I -c 'import json,os; print(json.loads(os.environ["VALIDATE_IN"])["ok"])')" = "True" ] || {
   echo "$VALIDATE"; exit 1; }
 
 # Generate spawned workflow id (stable, per-trigger if event id supplied)
-SPAWNED_ID="$(uuidgen 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')"
+SPAWNED_ID="$(uuidgen 2>/dev/null || python3 -I -c 'import uuid;print(uuid.uuid4())')"
 SPAWNED_ID="wfm-${SPAWNED_ID:0:8}"
 SPAWNED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
@@ -94,7 +94,7 @@ STATE_FILE="$SPAWN_DIR/$SPAWNED_ID.json"
 
 # Compose workflow-mode state document with parent_stream_id
 WORKFLOW_DEF_INPUT="$WORKFLOW_DEF" STREAM_ID="$STREAM_ID" SPAWNED_ID="$SPAWNED_ID" \
-  SPAWNED_AT="$SPAWNED_AT" TRIGGER_EVENT_ID="$TRIGGER_EVENT_ID" python3 <<'PY' > "$STATE_FILE"
+  SPAWNED_AT="$SPAWNED_AT" TRIGGER_EVENT_ID="$TRIGGER_EVENT_ID" python3 -I <<'PY' > "$STATE_FILE"
 import json, os, sys, uuid
 d = json.loads(os.environ["WORKFLOW_DEF_INPUT"])
 state = {

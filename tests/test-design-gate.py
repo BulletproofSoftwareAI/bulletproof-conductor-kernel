@@ -353,6 +353,20 @@ def test_red():
         check("red: a test name never reaches a shell", not (p / "pwned").exists())
 
 
+def test_changed_while_it_ran():
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t)
+        put(p, "tests/moves.py", "import sys\nif sys.argv[1] == 'test_moves':\n    open(__file__, 'a').write('# more\\n')\nsys.exit(1)\n")
+        write_design(p, [*RULES, {**rule("AC-8", "acceptance", "test_stays"), "file": "tests/stays.py"},
+                         {**rule("AC-9", "acceptance", "test_moves"), "file": "tests/moves.py"}])
+        put(p, "tests/stays.py", "import sys  # test_stays\nsys.exit(1)\n")
+        code, out, err = design(p, "--red")
+        kept = get(p, ".conductor/runs/design-red.json")["rules"]
+        check("red: a test whose file changed while it ran is refused and not recorded",
+              code == 1 and "REFUSED AC-9" in out and "changed while it ran" in out and "AC-9" not in kept, (code, out, err))
+        check("red: the other rules of that run are recorded", {"SEC-1", "PRIV-1", "AC-1", "AC-8"} == set(kept), kept)
+
+
 def test_junit():
     good = [["tests.check", "test_refuses_empty", "failure"], ["tests/check.py", "suite > test_no_email_in_log", "error"],
             ["tests.check", "test_adds[1-2]", "failure"], ["tests.check", "test_adds[2-3]", "passed"]]
