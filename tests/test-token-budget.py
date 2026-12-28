@@ -749,7 +749,16 @@ def the_folder_of_the_note():
     r, cache, held = paused(0o700)
     check(held and modes(cache) == ["0o711", "0o600", "0o600"], "it opens a folder of an older version, whose files are private then", modes(cache))
     r, cache, held = paused(0o755)
-    check(held and modes(cache) == ["0o755", "0o600", "0o644"], "a folder with another mode keeps it", modes(cache))
+    check(held and modes(cache) == ["0o755", "0o600", "0o600"], "a folder with another mode keeps it", modes(cache))
+    r, cache, held = paused(0o711)
+    note = os.path.join(cache, "TOKEN-CAP-PAUSED.txt")
+    os.chmod(note, 0o644)
+    r.start("resume --token-cap 201k")
+    with open(note, "w", encoding="utf-8") as fh:
+        fh.write("old")
+    os.chmod(note, 0o644)
+    r.reply(200_000, message="more")
+    check(denied(r.call("Agent")) and modes(note)[0] == "0o600", "a readable note that is there already becomes private", modes(note))
     r, cache, held = paused(0o700, link=True)
     check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
     if os.geteuid():

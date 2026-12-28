@@ -238,12 +238,12 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shlex
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -516,17 +516,19 @@ def _one_line(text):
 
 # ---------------------------------------------------------------- state
 
+def _cache_folder():
+    spec = importlib.util.spec_from_file_location("cache_folder", os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scripts", "lib", "cache_folder.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _lock(state_path):
     cache = os.path.join(os.path.dirname(os.path.abspath(state_path)), ".conductor-cache")
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(cache, 0o711)  # not makedirs: the folder of a state file that is not there stays away
-    # Others can pass through the folder: what an agent wrote there with a file tool, such as the findings, is made private.
-    with contextlib.suppress(OSError), os.scandir(cache) as entries:
-        for e in entries:
-            with contextlib.suppress(OSError):
-                info = e.stat(follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_mode & 0o077:
-                    os.chmod(e.path, 0o600)
+    # Not makedirs: the folder of a state file that is not there stays away. A linked one is used as it is.
+    with contextlib.suppress(OSError):
+        _cache_folder().prepare(cache)
     fd = os.open(os.path.join(cache, "review-budget.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd

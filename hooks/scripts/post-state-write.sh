@@ -128,7 +128,12 @@ _find_state_file() {
     done
     return 1
 }
-_find_state_file "$FILE_PATH" || { _flush_notes; exit 0; }
+_find_state_file "$FILE_PATH" || {
+    # What an agent writes into the cache folder with a file tool, such as the findings of a review, is private at once.
+    case "$FILE_PATH" in
+        */.conductor-cache/*) python3 -I "$SCRIPT_DIR/lib/cache_folder.py" "${FILE_PATH%/*}" 2>/dev/null || true ;;
+    esac
+    _flush_notes; exit 0; }
 
 # File must exist to validate
 if [ ! -f "$FILE_PATH" ]; then
@@ -808,15 +813,10 @@ _enforce_phase_gates() {
     local STATE_DIR
     _dir_of "$STATE_FILE"; STATE_DIR="$_DIR"
     local CACHE_DIR="${STATE_DIR}/.conductor-cache"
-    if [ ! -d "$CACHE_DIR" ]; then
-        # Without the folder there is no phase on record: judged below, never skipped.
-        { mkdir -p "$CACHE_DIR" && chmod 711 "$CACHE_DIR"; } 2>/dev/null || true
-    fi
-    # Another user, such as a status page, may pass through to a name it knows (the pause note), not list the folder.
-    # So every file in it is made private first, whoever wrote it, then a folder of an older version is opened.
-    # find does not follow a link; a failure never blocks the write.
-    find "$CACHE_DIR" -type f -links 1 ! -perm 600 -exec chmod 600 {} + 2>/dev/null \
-        && find "$CACHE_DIR" -prune -type d -user "$(id -u)" -perm 700 -exec chmod 711 {} + 2>/dev/null || true
+    # Created where it is missing, its files private, and passable for other users (lib/cache_folder.py says why).
+    # Without the folder there is no phase on record: judged below, never skipped. A failure never blocks the write.
+    python3 -I "$SCRIPT_DIR/lib/cache_folder.py" "$CACHE_DIR" 2>/dev/null \
+        || [ -d "$CACHE_DIR" ] || mkdir -p -m 711 "$CACHE_DIR" 2>/dev/null || true
     # A file of this version's own: an older copy of this hook (conductor-dev) goes on with conductor_last_phase, names no
     # run there and saves even what this one blocks, so its line proves nothing here.
     local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_run_phase" OLDER_FILE="${CACHE_DIR}/conductor_last_phase"

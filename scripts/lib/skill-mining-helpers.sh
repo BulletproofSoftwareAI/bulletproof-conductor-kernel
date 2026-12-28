@@ -597,7 +597,9 @@ sm_audit_emit() {
     local state_path="${CONDUCTOR_STATE_PATH:-$(pwd)/conductor-state.json}"
     local audit_dir
     audit_dir="$(dirname "$state_path")/.conductor-cache"
-    mkdir -p -m 711 "$audit_dir"  # others pass through, but cannot list it; the files are private
+    mkdir -p "$(dirname "$audit_dir")"
+    # Creates it and makes its files private; where it cannot, the event is written all the same.
+    python3 -I "$SM_SCRIPT_DIR/../../hooks/scripts/lib/cache_folder.py" "$audit_dir" 2>/dev/null || mkdir -p -m 711 "$audit_dir"
     local audit_file="${audit_dir}/audit-events.jsonl"
     local ts
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -615,9 +617,7 @@ record = {
     "source": "conductor-kernel:skill-mining",
     "payload": payload,
 }
-os.makedirs(os.path.dirname(audit_file), exist_ok=True)
 with open(os.open(audit_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), 'a', encoding='utf-8') as f:
-    os.fchmod(f.fileno(), 0o600)  # an older version made it readable for others
     f.write(json.dumps(record) + '\n')
 PYEOF
 }

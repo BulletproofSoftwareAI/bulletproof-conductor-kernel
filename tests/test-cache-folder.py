@@ -16,12 +16,20 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HOOK = os.path.join(ROOT, "hooks", "scripts", "post-state-write.sh")
 STATE = {"project_name": "p", "initiated_at": "2026-01-01T00:00:00Z", "tier": "STANDARD", "current_phase": {"number": 1}}
+LOG_CALL = f'set -e; . "{ROOT}/scripts/lib/skill-mining-helpers.sh"; sm_audit_emit skill_promoted \'{{"a": 1}}\''
 results = []
 
 
 def check(ok, name, detail=""):
     results.append(bool(ok))
     print(("ok   " if ok else "FAIL ") + name + (f"\n     {detail}" if detail and not ok else ""))
+
+
+def load(*path):
+    spec = importlib.util.spec_from_file_location(path[-1][:-3].replace("-", "_"), os.path.join(ROOT, *path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def mode(path):
@@ -55,20 +63,20 @@ class Project:
         os.chmod(path, 0o644)
         return path
 
-    def run(self, *command, umask=0o022, **variables):
+    def run(self, *command, umask=0o022, tool_file=None, **variables):
         home = os.path.join(self.dir, "home")
         os.makedirs(home, exist_ok=True)
         env = {**{k: v for k, v in os.environ.items() if k not in ("SESSION_DIR", "SHELLOPTS", "POSIXLY_CORRECT")},
                "HOME": home, "CLAUDE_PROJECT_DIR": self.dir, "CLAUDE_PLUGIN_ROOT": ROOT, **variables}
         return subprocess.run(command, cwd=self.dir, env=env, text=True, capture_output=True, umask=umask,
-                              input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": self.state}}))
+                              input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": tool_file or self.state}}))
 
     def save(self, **more):
         return self.run("bash", HOOK, self.state, **more)
 
 
 def the_hook():
-    for umask in (0o022, 0o077, 0o000):
+    for umask in (0o022, 0o027, 0o077, 0o000):
         p = Project()
         done = p.save(umask=umask)
         check(mode(p.cache) == "0o711", f"the hook creates the folder with 0711 (umask {umask:03o})", (mode(p.cache), done.stderr))
@@ -81,6 +89,20 @@ def the_hook():
     p.write("round-findings.json")
     p.save()
     check(mode(os.path.join(p.cache, "round-findings.json")) == "0o600", "a file an agent wrote later is private after the next save")
+    path = p.write("escalation-question.txt")
+    done = p.run("bash", HOOK, tool_file=path)
+    check(mode(path) == "0o600" and done.returncode == 0 and not done.stdout, "and at once where a file tool wrote it", (mode(path), done.stdout, done.stderr))
+    p = Project(0o711, **{"prior_state.json": "{}"})
+    snapshot = os.path.join(p.cache, "prior_state.json")
+    os.chmod(snapshot, 0o000)
+    p.save()
+    check(mode(snapshot) == "0o0", "a file its owner can not read stays that way", mode(snapshot))
+    p = Project(0o700)
+    inner = os.path.join(p.cache, "sub")
+    os.mkdir(inner, 0o755)
+    os.chmod(inner, 0o755)
+    p.save()
+    check(mode(p.cache) == "0o700", "a folder with something in it that others could read stays closed", mode(p.cache))
     for other in (0o750, 0o755, 0o500):
         p = Project(other)
         p.save()
@@ -98,6 +120,10 @@ def links():
     os.symlink(outside, p.cache)
     p.save()
     check(mode(outside) == "0o700" and mode(victim) == "0o644", "a linked folder is not opened, nor are its files changed", (mode(outside), mode(victim)))
+    budget = load("scripts", "review-budget.py")
+    os.close(budget._lock(p.state))
+    p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
+    check(mode(outside) == "0o700" and mode(victim) == "0o644", "nor by a review or the skill log", (mode(outside), mode(victim)))
     p = Project(0o700)
     victim = os.path.join(p.dir, "README")
     open(victim, "w").close()
@@ -107,15 +133,18 @@ def links():
     p.save()
     p.run(sys.executable, os.path.join(ROOT, "scripts", "review-budget.py"), "report", "--state", p.state)
     check(mode(victim) == "0o644", "a file outside that a link in the folder names keeps its mode", mode(victim))
+    check(mode(p.cache) == "0o700", "and a folder in which it can be read by a second name stays closed", mode(p.cache))
 
 
 def review_rounds():
     p = Project()
-    spec = importlib.util.spec_from_file_location("review_budget", os.path.join(ROOT, "scripts", "review-budget.py"))
-    budget = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(budget)
-    os.close(budget._lock(p.state))
-    check(mode(p.cache) == "0o711", "review-budget.py creates the folder with 0711", mode(p.cache))
+    budget = load("scripts", "review-budget.py")
+    for umask in (0o027, 0o077, 0o022):
+        p = Project()
+        before = os.umask(umask)
+        os.close(budget._lock(p.state))
+        os.umask(before)
+        check(mode(p.cache) == "0o711", f"review-budget.py creates the folder with 0711 (umask {umask:03o})", mode(p.cache))
     p.write("round-findings.json")
     os.close(budget._lock(p.state))
     check(set(modes(p.cache).values()) == {"0o600"}, "and makes the findings an agent wrote there private", modes(p.cache))
@@ -123,10 +152,10 @@ def review_rounds():
 
 def the_emitter():
     p = Project()
-    spec = importlib.util.spec_from_file_location("audit_emitter", os.path.join(ROOT, "hooks", "scripts", "lib", "audit_emitter.py"))
-    emitter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(emitter)
+    emitter = load("hooks", "scripts", "lib", "audit_emitter.py")
+    before = os.umask(0o027)
     fd, why = emitter.acquire_lock(p.state)
+    os.umask(before)
     check(fd is not None and mode(p.cache) == "0o711", "the audit emitter creates the folder with 0711", (mode(p.cache), why))
     if fd is not None:
         emitter.release_lock(fd)
@@ -136,13 +165,12 @@ def the_emitter():
 
 
 def the_skill_log():
-    call = f'set -e; . "{ROOT}/scripts/lib/skill-mining-helpers.sh"; sm_audit_emit skill_promoted \'{{"a": 1}}\''
     p = Project()
-    done = p.run("bash", "-c", call, CONDUCTOR_STATE_PATH=p.state)
+    done = p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
     log = os.path.join(p.cache, "audit-events.jsonl")
     check(mode(p.cache) == "0o711" and mode(log) == "0o600", "the skill-mining log: folder 0711, file 0600", (mode(p.cache), mode(log), done.stderr))
     os.chmod(log, 0o644)
-    p.run("bash", "-c", call, CONDUCTOR_STATE_PATH=p.state)
+    p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
     with open(log, encoding="utf-8") as fh:
         lines = fh.readlines()
     check(mode(log) == "0o600" and len(lines) == 2, "a log of an older version becomes private and keeps its lines", (mode(log), lines))
@@ -150,7 +178,11 @@ def the_skill_log():
 
 def another_user():
     """The same with a real second user, where this one may become it."""
-    if subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode:
+    try:
+        can_not = subprocess.run(["sudo", "-n", "-u", "nobody", "true"], capture_output=True).returncode
+    except OSError:
+        can_not = True
+    if can_not:
         print("skip another user: no sudo without a password here")
         return
     with tempfile.TemporaryDirectory(dir="/tmp") as top:
