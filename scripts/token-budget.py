@@ -326,7 +326,7 @@ def copy_note(note, text=None):
         made = False
         if text is not None:
             with contextlib.suppress(FileExistsError):
-                os.mkdir(folder)
+                os.mkdir(folder, 0o755)
                 made = True
         opened.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
         if made:  # whatever the umask is; a folder that was there keeps its mode
@@ -351,7 +351,8 @@ def copy_note(note, text=None):
             with contextlib.suppress(OSError):
                 os.remove(new, dir_fd=opened[1])
         for fd in opened:
-            os.close(fd)
+            with contextlib.suppress(Exception):
+                os.close(fd)
 
 
 def write_note(event, where, facts, again):
@@ -529,6 +530,7 @@ def cmd_guard(event):
     with record(where) as rec:
         if not rec:
             rec.update(fresh("this run started before the count did"))
+        whole, dropped = rec, False
         state = own_state(event, rec)
         if mine and state:
             join(rec, event)
@@ -548,12 +550,13 @@ def cmd_guard(event):
                 rec.pop("old", None)
                 if not rec["paused"]:
                     drop_note(event, where)  # of the run before this one
+                    dropped = True
         if closed(rec, state, event):
             return
         count(rec, state, event)
         rec["done"] = finished(state) and not rec["paused"]
-        if not rec["paused"] and "before" not in rec:  # "before": the note can be that of the run before, until this one begins
-            copy_note(note_of(event, where))  # a stale one, from a failed removal or a commit
+        if not dropped and not part(whole, "paused") and not part(part(whole, "before"), "paused"):
+            copy_note(note_of(event, where))  # a stale one, from a failed removal or a commit: no run in this folder is paused
         if rec["done"]:
             return
         set_tier(rec, state)

@@ -314,6 +314,8 @@ real = getattr(os, what)
 def fault(*args, **more):
     if what == "replace" and "dst_dir_fd" not in more:  # the record is saved with it, too
         return real(*args, **more)
+    if what == "close":
+        real(*args)
     raise RuntimeError("x")
 setattr(os, what, fault)
 sys.argv = sys.argv[2:]
@@ -391,21 +393,58 @@ def the_copy_of_the_note():
         cache = os.path.join(r.work, ".conductor-cache")
         check(done.returncode == 0 and '"deny"' in done.stdout and r.data().get("paused") and "was not written: RuntimeError" in done.stderr and os.listdir(cache) == ["TOKEN-CAP-PAUSED.txt"],
               f"a fault in os.{what} stops the copy, not the pause, and leaves nothing", (done.stdout, done.stderr))
+    r = Run(phase="2")
+    r.start("new x --token-cap 1k")
+    r.reply(5000)
+    done = subprocess.run([sys.executable, "-c", FAULT, "close", SCRIPT, "guard"],
+                          input=json.dumps({**event, "cwd": r.work, "transcript_path": r.path()}), text=True, capture_output=True, env=r.variables())
+    check(done.returncode == 0 and '"deny"' in done.stdout and r.data().get("paused"), "nor does one in os.close", (done.stdout, done.stderr))
 
-    def linked_copy(run):
-        os.mkdir(os.path.join(run.work, ".conductor"))
-        with open(os.path.join(run.dir, "target"), "w", encoding="utf-8") as fh:
-            fh.write("mine")
-        os.symlink(os.path.join(run.dir, "target"), os.path.join(run.work, ".conductor", "TOKEN-CAP-PAUSED.txt"))
+    def two_runs(cap):
+        """An older run in session s1 and a newer one in s2 that has not saved a state yet."""
+        run = Run()
+        run.start("new x")
+        run.state(phase="2", phase_history=[{"phase": "0", "started_at": "2026-01-01T00:00:00Z"}])
+        run.reply(1000)
+        run.call()
+        time.sleep(0.05)
+        run.hook("UserPromptSubmit", session="s2", prompt=f"/conductor-dev:conduct new y --token-cap {cap}")
+        run.reply(200_000, session="s2")
+        return run, denied(run.call(session="s2")), *(os.path.join(run.work, where, "TOKEN-CAP-PAUSED.txt") for where in (".conductor-cache", ".conductor"))
 
-    r, held, note, copy = paused(linked_copy)
-    check(held and content(os.path.join(r.dir, "target")) == "mine" and not os.path.islink(copy) and content(copy) == content(note), "a link at the name of the copy is replaced, not followed")
+    r, held, note, copy = two_runs("100k")
+    r.reply(1000)
+    check(held and r.call() == {} and os.path.exists(note) and os.path.exists(copy), "a call of an older run in the folder leaves both notes of a paused newer one", (held, os.path.exists(note), os.path.exists(copy)))
+    r, held, note, copy = two_runs("90M")
+    stale(r)
+    r.reply(1000)
+    check(not held and r.call() == {} and not os.path.exists(copy), "when neither is paused it takes a stale copy away", held)
+    r = Run()
+    r.start("new x")
+    stale(r)
+    r.reply(1000)
+    check(r.call() == {} and r.total() == 1000 and not os.path.exists(os.path.join(r.work, ".conductor", "TOKEN-CAP-PAUSED.txt")), "so does a first run that has no state file yet", r.data())
+
+    r, held, note, copy = paused()
+    target = os.path.join(r.dir, "target")
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write("mine")
+    os.remove(copy)
+    os.symlink(target, copy)  # of a paused run, so that nothing clears it before the next note
+    check(denied(r.call("Agent")) and content(target) == "mine" and not os.path.islink(copy) and content(copy) == content(note), "a link at the name of the copy is replaced, not followed")
 
     if os.geteuid() != 0:
         r, held, note, copy = paused()
         os.chmod(os.path.dirname(copy), 0o500)
         r.start("resume --token-cap 200k")
         check(r.err.count("was not removed") == 1 and not os.path.exists(note) and r.call("Agent") == {}, "a copy that can not be removed is said once, and the run goes on", r.err)
+        os.chmod(os.path.dirname(copy), 0o700)
+        r, held, note, copy = paused()
+        os.chmod(os.path.dirname(copy), 0o500)
+        time.sleep(0.05)
+        r.start("new y")
+        r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
+        check(r.call() == {} and r.err.count("was not removed") == 1, "also once when a new run begins", r.err)
         os.chmod(os.path.dirname(copy), 0o700)
 
     r = Run(phase="2")
