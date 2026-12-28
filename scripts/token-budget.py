@@ -332,7 +332,11 @@ def write_note(event, where, facts, again):
         except Exception:  # a broken installation, or a folder that is not ours: the note holds without its mode
             with contextlib.suppress(FileExistsError):
                 os.makedirs(os.path.dirname(note), mode=0o700)
-                os.chmod(os.path.dirname(note), 0o711)
+                fd = os.open(os.path.dirname(note), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fchmod(fd, 0o711)
+                finally:
+                    os.close(fd)
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"

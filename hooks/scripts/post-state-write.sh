@@ -130,7 +130,8 @@ _find_state_file() {
 }
 _find_state_file "$FILE_PATH" || {
     # What an agent writes into the cache folder with a file tool, such as the findings of a review, is private at once.
-    case "$FILE_PATH" in
+    case "$FILE_PATH" in */*) _DIR="${FILE_PATH%/*}/" ;; *) _DIR=. ;; esac
+    case "$(cd -P -- "$_DIR" 2>/dev/null && pwd)/" in
         *-[cC][aA][cC][hH][eE]/*) python3 -I "$SCRIPT_DIR/lib/cache_folder.py" --written "$FILE_PATH" 2>/dev/null || true ;;
     esac
     _flush_notes; exit 0; }

@@ -722,6 +722,27 @@ def a_held_lock():
         check(time.time() - began < 1.5, "another session in the folder does not wait for the record", time.time() - began)
 
 
+def usual(path, text="", umask=0o022):
+    """A new file, with the mode that a file-writing tool gives it."""
+    if os.path.lexists(path):
+        os.remove(path)
+    before = os.umask(umask)
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    finally:
+        os.umask(before)
+    return path
+
+
+def new_folder(path, mode):
+    before = os.umask(0)
+    try:
+        os.mkdir(path, mode)
+    finally:
+        os.umask(before)
+
+
 def the_folder_of_the_note():
     """Another user, such as a status page, can see that the run is paused, and no more (0.6.2)."""
     def modes(folder):
@@ -734,11 +755,9 @@ def the_folder_of_the_note():
         cache = os.path.join(r.work, ".conductor-cache")
         target = os.path.join(r.dir, "elsewhere") if link else cache
         if before is not None:
-            os.mkdir(target)
-            with open(os.path.join(target, "findings.json"), "w", encoding="utf-8") as fh:
-                fh.write("[]")
-            os.chmod(fh.name, 0o644)
-            os.chmod(target, before)
+            new_folder(target, before)
+            if before & 0o200:
+                usual(os.path.join(target, "findings.json"), "[]")
             if link:
                 os.symlink(target, cache)
         r.reply(200_000)
@@ -752,11 +771,8 @@ def the_folder_of_the_note():
     check(held and modes(cache) == ["0o755", "0o600", "0o600"], "a folder with another mode keeps it", modes(cache))
     r, cache, held = paused(0o711)
     note = os.path.join(cache, "TOKEN-CAP-PAUSED.txt")
-    os.chmod(note, 0o644)
     r.start("resume --token-cap 201k")
-    with open(note, "w", encoding="utf-8") as fh:
-        fh.write("old")
-    os.chmod(note, 0o644)
+    usual(note, "old")
     r.reply(200_000, message="more")
     check(denied(r.call("Agent")) and modes(note)[0] == "0o600", "a readable note that is there already becomes private", modes(note))
     r, cache, held = paused(0o700, link=True)

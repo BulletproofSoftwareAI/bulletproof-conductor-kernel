@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HOOK = os.path.join(ROOT, "hooks", "scripts", "post-state-write.sh")
@@ -41,35 +42,50 @@ def modes(folder):
     return {name: mode(os.path.join(folder, name)) for name in sorted(os.listdir(folder))}
 
 
+def usual(path, text="", umask=0o022):
+    """A new file, with the mode that a file-writing tool gives it."""
+    if os.path.lexists(path):
+        os.remove(path)
+    before = os.umask(umask)
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    finally:
+        os.umask(before)
+    return path
+
+
+def new_folder(path, mode):
+    before = os.umask(0)
+    try:
+        os.mkdir(path, mode)
+    finally:
+        os.umask(before)
+
+
 class Project:
     def __init__(self, folder_mode=None, **files):
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = os.path.realpath(self.tmp.name)
-        os.chmod(self.dir, 0o755)
+        self.dir = os.path.join(os.path.realpath(self.tmp.name), "project")
+        new_folder(self.dir, 0o755)
         self.state = os.path.join(self.dir, "conductor-state.json")
         self.cache = os.path.join(self.dir, ".conductor-cache")
         with open(self.state, "w", encoding="utf-8") as fh:
             json.dump(STATE, fh)
         if folder_mode is not None:
-            os.mkdir(self.cache)
+            new_folder(self.cache, folder_mode)
             for name, text in files.items():
                 self.write(name, text)
-            os.chmod(self.cache, folder_mode)
 
-    def write(self, name, text="secret finding"):
-        """As a file-writing tool does: with the usual mode."""
-        path = os.path.join(self.cache, name)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.chmod(path, 0o644)
-        return path
+    def write(self, name, text="secret finding", umask=0o022):
+        return usual(os.path.join(self.cache, name), text, umask)
 
-    def run(self, *command, umask=0o022, tool_file=None, **variables):
+    def run(self, *command, umask=0o022, tool_file=None, cwd=None, **variables):
         home = os.path.join(self.dir, "home")
         os.makedirs(home, exist_ok=True)
         env = {**{k: v for k, v in os.environ.items() if k not in ("SESSION_DIR", "SHELLOPTS", "POSIXLY_CORRECT")},
                "HOME": home, "CLAUDE_PROJECT_DIR": self.dir, "CLAUDE_PLUGIN_ROOT": ROOT, **variables}
-        return subprocess.run(command, cwd=self.dir, env=env, text=True, capture_output=True, umask=umask,
+        return subprocess.run(command, cwd=cwd or self.dir, env=env, text=True, capture_output=True, umask=umask,
                               input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": tool_file or self.state}}))
 
     def save(self, **more):
@@ -99,9 +115,7 @@ def the_hook():
     notes = os.path.join(p.cache, "notes")
     os.mkdir(notes, 0o700)
     p.run("bash", HOOK, tool_file=os.path.join(notes, "x"))
-    readme = os.path.join(p.dir, "README")
-    open(readme, "w").close()
-    os.chmod(readme, 0o644)
+    readme = usual(os.path.join(p.dir, "README"))
     p.run("bash", HOOK, tool_file=os.path.join(p.cache, "..", "README"))
     other = os.path.join(p.dir, "other", ".conductor-cache")
     os.makedirs(other, 0o700)
@@ -109,16 +123,22 @@ def the_hook():
     p.run("bash", HOOK, tool_file=os.path.join(other, "x"))
     check((mode(notes), mode(readme), mode(other)) == ("0o700", "0o644", "0o700"), "a write elsewhere changes no mode", (mode(notes), mode(readme), mode(other)))
     for spelled in ("./round-findings.json", "notes/evidence"):
-        os.chmod(notes, 0o755)
+        shutil.rmtree(notes)
+        new_folder(notes, 0o755)
         path = p.write(spelled)
         p.run("bash", HOOK, tool_file=os.path.join(p.cache, spelled))
         check(mode(notes) == "0o700" and (mode(path) == "0o600" or "notes" in spelled), f"{spelled}: nothing in the folder is left for others", (mode(notes), mode(path)))
-    log = p.write("audit-events.jsonl")
-    os.chmod(log, 0o244)
+    alias = os.path.join(p.dir, "alias")
+    os.symlink(p.cache, alias)
+    for tool_file, cwd in ((os.path.join(alias, "found.json"), p.dir), ("found.json", p.cache)):
+        path = p.write("found.json")
+        p.run("bash", HOOK, tool_file=tool_file, cwd=cwd)
+        check(mode(path) == "0o600", f"private too when named as {os.path.relpath(tool_file, cwd)} from {os.path.basename(cwd)}", mode(path))
+    log = p.write("audit-events.jsonl", umask=0o422)
+    check(mode(log) == "0o244", "(a log its owner can only write)", mode(log))
     p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
     check(mode(log) == "0o200", "a log its owner can only write is private before the next event", mode(log))
-    run = p.write("run.sh")
-    os.chmod(run, 0o755)
+    run = shutil.copy("/bin/sh", os.path.join(p.cache, "run.sh"))
     p.save()
     check(mode(run) == "0o600", "a file with rights to run becomes 0600", mode(run))
     p = Project(0o711, **{"prior_state.json": "{}"})
@@ -128,8 +148,7 @@ def the_hook():
     check(mode(snapshot) == "0o0", "a file its owner can not read stays that way", mode(snapshot))
     p = Project(0o700)
     inner = os.path.join(p.cache, "sub")
-    os.mkdir(inner)
-    os.chmod(inner, 0o755)
+    new_folder(inner, 0o755)
     p.save()
     check((mode(p.cache), mode(inner)) == ("0o711", "0o700"), "a subfolder is closed before the folder is opened", (mode(p.cache), mode(inner)))
     helper = load("hooks", "scripts", "lib", "cache_folder.py")
@@ -137,6 +156,8 @@ def the_hook():
     helper.SECONDS = -1
     helper.prepare(p.cache)
     check(mode(p.cache) == "0o700", "a folder that takes too long to read stays closed", mode(p.cache))
+    helper.written(p.write("found.json"))
+    check(mode(os.path.join(p.cache, "found.json")) == "0o600", "but the file just written is private all the same")
     helper.SECONDS = 60
     real = os.geteuid
     here = os.stat(p.cache).st_uid
@@ -162,9 +183,7 @@ def links():
     p = Project()
     outside = os.path.join(p.dir, "outside")
     os.mkdir(outside, 0o700)
-    victim = os.path.join(outside, "file")
-    open(victim, "w").close()
-    os.chmod(victim, 0o644)
+    victim = usual(os.path.join(outside, "file"))
     os.symlink(outside, p.cache)
     p.save()
     check(mode(outside) == "0o700" and mode(victim) == "0o644", "a linked folder is not opened, nor are its files changed", (mode(outside), mode(victim)))
@@ -174,8 +193,14 @@ def links():
     check(mode(outside) == "0o700" and mode(victim) == "0o644", "nor by a review or the skill log", (mode(outside), mode(victim)))
     p = Project(0o700)
     victim = os.path.join(p.dir, "README")
-    open(victim, "w").close()
-    os.chmod(victim, 0o644)
+    os.symlink(victim, os.path.join(p.cache, "latest"))
+    p.save()
+    check(mode(p.cache) == "0o711", "a link to nothing keeps no folder closed", mode(p.cache))
+    os.chmod(p.cache, 0o700)
+    usual(victim)
+    p.save()
+    check((mode(p.cache), mode(victim)) == ("0o700", "0o644"), "a link to a readable file does, and that file keeps its mode", (mode(p.cache), mode(victim)))
+    usual(victim)
     os.symlink(victim, os.path.join(p.cache, "link"))
     os.link(victim, os.path.join(p.cache, "hard"))
     p.save()
@@ -230,7 +255,7 @@ def the_skill_log():
     done = p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
     log = os.path.join(p.cache, "audit-events.jsonl")
     check(mode(p.cache) == "0o711" and mode(log) == "0o600", "the skill-mining log: folder 0711, file 0600", (mode(p.cache), mode(log), done.stderr))
-    os.chmod(log, 0o644)
+    p.write("audit-events.jsonl", "{}\n")
     p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
     with open(log, encoding="utf-8") as fh:
         lines = fh.readlines()
@@ -246,8 +271,9 @@ def another_user():
     if can_not:
         print("skip another user: no sudo without a password here")
         return
-    with tempfile.TemporaryDirectory(dir="/tmp") as top:
-        os.chmod(top, 0o755)
+    top = os.path.join("/tmp", f"cache-folder-{uuid.uuid4().hex}")  # the other user has to get there
+    new_folder(top, 0o755)
+    try:
         cache = os.path.join(top, ".conductor-cache")
         with open(os.path.join(top, "conductor-state.json"), "w", encoding="utf-8") as fh:
             json.dump(STATE, fh)
@@ -261,6 +287,8 @@ def another_user():
         check(can("test", "-f", note), "another user sees that a file it can name is there")
         check(not can("test", "-f", note + "x"), "and that one is not")
         check(not can("cat", note) and not can("ls", cache) and not can("touch", os.path.join(cache, "new")), "but reads, lists and writes nothing")
+    finally:
+        shutil.rmtree(top)
 
 
 for part in (the_hook, links, review_rounds, without_the_helper, the_emitter, the_skill_log, another_user):

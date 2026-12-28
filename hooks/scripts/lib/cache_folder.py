@@ -25,7 +25,7 @@ def _private(folder, name):
     try:
         info = os.stat(name, dir_fd=folder, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
-            return True  # what a link names has a mode of its own
+            return not os.stat(name, dir_fd=folder).st_mode & 0o077  # what it names is not ours to change
         if info.st_uid != os.geteuid():
             return False
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
@@ -43,9 +43,9 @@ def _private(folder, name):
         return False
 
 
-def prepare(path):
+def prepare(path, first=None):
     """Create the folder, make what is in it private, and open a private folder of this user to 0711 once nothing in it
-    is left for others. A link is not followed and any other mode stays. Raises OSError."""
+    is left for others. A link is not followed and any other mode stays. first: the name to begin with. Raises OSError."""
     try:
         os.mkdir(path, 0o700)
         made = True
@@ -57,12 +57,13 @@ def prepare(path):
         if info.st_uid != os.geteuid() or info.st_mode & 0o022:
             return  # others can write in it
         until = time.monotonic() + SECONDS
-        private = True
-        for name in os.listdir(folder):
-            if time.monotonic() > until:
-                private = False
-                break
-            private = _private(folder, name) and private
+        private = first is None or _private(folder, first)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if time.monotonic() > until:
+                    private = False
+                    break
+                private = _private(folder, entry.name) and private
         if private and (made or info.st_mode & 0o777 == 0o700):
             os.fchmod(folder, stat.S_IMODE(info.st_mode) & ~0o777 | 0o711)
     finally:
@@ -71,15 +72,15 @@ def prepare(path):
 
 def written(path):
     """prepare() for the cache folder that the file is in, if that is the one next to a state file."""
-    folder = os.path.dirname(os.path.realpath(path))
+    inner, folder = os.path.split(os.path.realpath(path))[::-1]
     while os.path.dirname(folder) != folder:
         project = os.path.dirname(folder)
         cache = os.path.join(project, NAME)
         if os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache):
             if any(os.path.isfile(os.path.join(project, name)) for name in STATE_FILES):
-                prepare(cache)
+                prepare(cache, inner)
             return
-        folder = project
+        inner, folder = os.path.basename(folder), project
 
 
 if __name__ == "__main__":
