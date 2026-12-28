@@ -2,36 +2,40 @@
 """cache_folder.py: who may do what in .conductor-cache, the folder next to the state file.
 
 Another user, such as a status page, may pass through it to a name it knows (the note of a pause) and see that the file
-is there; it can not list the folder, write in it or read a file. So the folder is 0711 and each file is private by
+is there; it can not list the folder, write in it or read a file. So the folder is 0711 and what is in it is private by
 itself. hooks/scripts/post-state-write.sh and scripts/lib/skill-mining-helpers.sh run this file; scripts/token-budget.py
 and scripts/review-budget.py load it.
 
-Usage: cache_folder.py <folder>   creates the folder where it is not there. exit 0: done, or it is not ours to change;
-anything else: the folder could not be created or read.
+Usage: cache_folder.py <folder>           creates the folder where it is not there
+       cache_folder.py --written <file>   the same for the cache folder a file was just written in; no other folder
+exit 0: done, or nothing to change; anything else: the folder could not be created or read.
 """
 import os
 import stat
 import sys
+import time
 
-OTHERS = 0o077
+NAME = ".conductor-cache"
+STATE_FILES = ("conductor-state.json", "workflow-state.json")
+SECONDS = 1  # a pause waits for this, and its hook has ten
 
 
 def _private(folder, name):
-    """Take the rights of others off a file. Whether nothing is left there that they could use."""
+    """Take the rights of others off a file or subfolder. Whether they can use nothing there."""
     try:
-        seen = os.stat(name, dir_fd=folder, follow_symlinks=False)
-        if stat.S_ISLNK(seen.st_mode) or not stat.S_IMODE(seen.st_mode) & OTHERS:
+        info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
             return True  # what a link names has a mode of its own
-        if not stat.S_ISREG(seen.st_mode) or seen.st_nlink != 1:
-            return False  # a folder, or a file that has a name elsewhere too: not ours to change
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-        try:
-            now = os.fstat(fd)
-            if not stat.S_ISREG(now.st_mode) or now.st_nlink != 1:
-                return False
-            os.fchmod(fd, stat.S_IMODE(now.st_mode) & ~OTHERS)
-        finally:
-            os.close(fd)
+        if info.st_uid != os.geteuid():
+            return False
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            keep = 0o600
+        elif stat.S_ISDIR(info.st_mode):
+            keep = 0o700
+        else:  # a file that has a name elsewhere too is not changed
+            return not info.st_mode & 0o077
+        if info.st_mode & 0o777 & ~keep:
+            os.chmod(name, info.st_mode & keep, dir_fd=folder)  # by name: only this user can put another file there
         return True
     except FileNotFoundError:
         return True
@@ -40,27 +44,50 @@ def _private(folder, name):
 
 
 def prepare(path):
-    """Create the folder, make the files in it private, and open a private folder of this user to 0711 once nothing in it
-    is readable for others. A link is not followed and any other mode stays. Raises OSError."""
+    """Create the folder, make what is in it private, and open a private folder of this user to 0711 once nothing in it
+    is left for others. A link is not followed and any other mode stays. Raises OSError."""
     try:
-        os.mkdir(path, 0o700)  # opened below: the umask can not narrow that, and it is never wider
+        os.mkdir(path, 0o700)
+        made = True
     except FileExistsError:
-        pass
+        made = False
     folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(folder)
-        if info.st_uid != os.geteuid():
-            return
-        private = [_private(folder, name) for name in os.listdir(folder)]
-        if stat.S_IMODE(info.st_mode) == 0o700 and all(private):
-            os.fchmod(folder, 0o711)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            return  # others can write in it
+        until = time.monotonic() + SECONDS
+        private = True
+        for name in os.listdir(folder):
+            if time.monotonic() > until:
+                private = False
+                break
+            private = _private(folder, name) and private
+        if private and (made or info.st_mode & 0o777 == 0o700):
+            os.fchmod(folder, stat.S_IMODE(info.st_mode) & ~0o777 | 0o711)
     finally:
         os.close(folder)
 
 
+def written(path):
+    """prepare() for the cache folder that the file is in, if that is the one next to a state file."""
+    folder = os.path.dirname(os.path.realpath(path))
+    while os.path.dirname(folder) != folder:
+        project = os.path.dirname(folder)
+        cache = os.path.join(project, NAME)
+        if os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache):
+            if any(os.path.isfile(os.path.join(project, name)) for name in STATE_FILES):
+                prepare(cache)
+            return
+        folder = project
+
+
 if __name__ == "__main__":
     try:
-        prepare(sys.argv[1])
+        if sys.argv[1] == "--written":
+            written(sys.argv[2])
+        else:
+            prepare(sys.argv[1])
     except (OSError, IndexError) as exc:
         print(f"cache_folder: {exc}", file=sys.stderr)
         sys.exit(1)

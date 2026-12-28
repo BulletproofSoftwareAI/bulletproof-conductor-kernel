@@ -531,7 +531,8 @@ def _lock(state_path):
         _cache_folder().prepare(cache)
     except Exception:  # a broken installation, or a folder that is not ours: the round is recorded all the same
         with contextlib.suppress(FileExistsError):
-            os.mkdir(cache, 0o711)
+            os.mkdir(cache, 0o700)
+            os.chmod(cache, 0o711)
     fd = os.open(os.path.join(cache, "review-budget.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd

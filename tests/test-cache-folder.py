@@ -103,7 +103,24 @@ def the_hook():
     open(readme, "w").close()
     os.chmod(readme, 0o644)
     p.run("bash", HOOK, tool_file=os.path.join(p.cache, "..", "README"))
-    check(mode(notes) == "0o700" and mode(readme) == "0o644", "a write elsewhere changes no mode", (mode(notes), mode(readme)))
+    other = os.path.join(p.dir, "other", ".conductor-cache")
+    os.makedirs(other, 0o700)
+    os.chmod(other, 0o700)
+    p.run("bash", HOOK, tool_file=os.path.join(other, "x"))
+    check((mode(notes), mode(readme), mode(other)) == ("0o700", "0o644", "0o700"), "a write elsewhere changes no mode", (mode(notes), mode(readme), mode(other)))
+    for spelled in ("./round-findings.json", "notes/evidence"):
+        os.chmod(notes, 0o755)
+        path = p.write(spelled)
+        p.run("bash", HOOK, tool_file=os.path.join(p.cache, spelled))
+        check(mode(notes) == "0o700" and (mode(path) == "0o600" or "notes" in spelled), f"{spelled}: nothing in the folder is left for others", (mode(notes), mode(path)))
+    log = p.write("audit-events.jsonl")
+    os.chmod(log, 0o244)
+    p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
+    check(mode(log) == "0o200", "a log its owner can only write is private before the next event", mode(log))
+    run = p.write("run.sh")
+    os.chmod(run, 0o755)
+    p.save()
+    check(mode(run) == "0o600", "a file with rights to run becomes 0600", mode(run))
     p = Project(0o711, **{"prior_state.json": "{}"})
     snapshot = os.path.join(p.cache, "prior_state.json")
     os.chmod(snapshot, 0o000)
@@ -111,10 +128,29 @@ def the_hook():
     check(mode(snapshot) == "0o0", "a file its owner can not read stays that way", mode(snapshot))
     p = Project(0o700)
     inner = os.path.join(p.cache, "sub")
-    os.mkdir(inner, 0o755)
+    os.mkdir(inner)
     os.chmod(inner, 0o755)
     p.save()
-    check(mode(p.cache) == "0o700", "a folder with something in it that others could read stays closed", mode(p.cache))
+    check((mode(p.cache), mode(inner)) == ("0o711", "0o700"), "a subfolder is closed before the folder is opened", (mode(p.cache), mode(inner)))
+    helper = load("hooks", "scripts", "lib", "cache_folder.py")
+    p = Project(0o700, x="1")
+    helper.SECONDS = -1
+    helper.prepare(p.cache)
+    check(mode(p.cache) == "0o700", "a folder that takes too long to read stays closed", mode(p.cache))
+    helper.SECONDS = 60
+    real = os.geteuid
+    here = os.stat(p.cache).st_uid
+    asked = []
+
+    def another():
+        asked.append(1)
+        return here if len(asked) == 1 else here + 1
+    helper.os.geteuid = another
+    try:
+        helper.prepare(p.cache)
+    finally:
+        helper.os.geteuid = real
+    check(mode(p.cache) == "0o700", "one with a file of another user in it too", mode(p.cache))
     for other in (0o750, 0o755, 0o500):
         p = Project(other)
         p.save()
@@ -169,7 +205,9 @@ def without_the_helper():
     os.makedirs(alone)
     shutil.copy(os.path.join(ROOT, "scripts", "review-budget.py"), alone)
     budget = load(alone, "review-budget.py")
+    before = os.umask(0o077)
     os.close(budget._lock(p.state))
+    os.umask(before)
     check(mode(p.cache) == "0o711", "without cache_folder.py the lock is taken all the same", mode(p.cache))
 
 
