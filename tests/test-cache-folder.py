@@ -117,7 +117,7 @@ def the_hook():
     p.run("bash", HOOK, tool_file=os.path.join(notes, "x"))
     readme = usual(os.path.join(p.dir, "README"))
     p.run("bash", HOOK, tool_file=os.path.join(p.cache, "..", "README"))
-    other = os.path.join(p.dir, "other", ".conductor-cache")
+    other = os.path.join(p.dir, "other", "my.conductor-cache")
     os.makedirs(other, 0o700)
     os.chmod(other, 0o700)
     p.run("bash", HOOK, tool_file=os.path.join(other, "x"))
@@ -133,7 +133,20 @@ def the_hook():
     for tool_file, cwd in ((os.path.join(alias, "found.json"), p.dir), ("found.json", p.cache)):
         path = p.write("found.json")
         p.run("bash", HOOK, tool_file=tool_file, cwd=cwd)
-        check(mode(path) == "0o600", f"private too when named as {os.path.relpath(tool_file, cwd)} from {os.path.basename(cwd)}", mode(path))
+        check(mode(path) == "0o600", f"private too when named as {os.path.basename(os.path.dirname(tool_file))}/found.json from {os.path.basename(cwd)}", mode(path))
+    path = p.write("found.json")
+    link = os.path.join(p.dir, "alias.json")
+    os.symlink(path, link)
+    p.run("bash", HOOK, tool_file=link)
+    check(mode(path) == "0o600", "and when written through a link to the file", mode(path))
+    early = Project(0o711)
+    os.remove(early.state)
+    path = early.write("found.json")
+    early.run("bash", HOOK, tool_file=path)
+    check(mode(path) == "0o600", "and before there is a state file", mode(path))
+    early = Project()
+    early.save(umask=0o422)
+    check(mode(early.cache) == "0o711", "an umask that takes the owner's own rights does not break the folder", mode(early.cache))
     log = p.write("audit-events.jsonl", umask=0o422)
     check(mode(log) == "0o244", "(a log its owner can only write)", mode(log))
     p.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=p.state)
@@ -156,7 +169,9 @@ def the_hook():
     helper.SECONDS = -1
     helper.prepare(p.cache)
     check(mode(p.cache) == "0o700", "a folder that takes too long to read stays closed", mode(p.cache))
+    os.chmod(p.cache, 0o711)
     helper.written(p.write("found.json"))
+    check(mode(p.cache) == "0o700", "and an open one is closed again", mode(p.cache))
     check(mode(os.path.join(p.cache, "found.json")) == "0o600", "but the file just written is private all the same")
     helper.SECONDS = 60
     real = os.geteuid
@@ -199,14 +214,14 @@ def links():
     os.chmod(p.cache, 0o700)
     usual(victim)
     p.save()
-    check((mode(p.cache), mode(victim)) == ("0o700", "0o644"), "a link to a readable file does, and that file keeps its mode", (mode(p.cache), mode(victim)))
+    check((mode(p.cache), mode(victim)) == ("0o711", "0o644"), "nor does one to a file outside, which keeps its mode", (mode(p.cache), mode(victim)))
     usual(victim)
     os.symlink(victim, os.path.join(p.cache, "link"))
     os.link(victim, os.path.join(p.cache, "hard"))
     p.save()
     p.run(sys.executable, os.path.join(ROOT, "scripts", "review-budget.py"), "report", "--state", p.state)
     check(mode(victim) == "0o644", "a file outside that a link in the folder names keeps its mode", mode(victim))
-    check(mode(p.cache) == "0o700", "and a folder in which it can be read by a second name stays closed", mode(p.cache))
+    check(mode(p.cache) == "0o700", "and an open folder in which it can be read by a second name is closed", mode(p.cache))
 
 
 def review_rounds():
@@ -233,7 +248,7 @@ def without_the_helper():
     before = os.umask(0o077)
     os.close(budget._lock(p.state))
     os.umask(before)
-    check(mode(p.cache) == "0o711", "without cache_folder.py the lock is taken all the same", mode(p.cache))
+    check(mode(p.cache) == "0o700", "without cache_folder.py the lock is taken all the same, and the folder is closed", mode(p.cache))
 
 
 def the_emitter():

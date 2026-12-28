@@ -529,14 +529,9 @@ def _lock(state_path):
     # Not makedirs: the folder of a state file that is not there stays away. A linked one is used as it is.
     try:
         _cache_folder().prepare(cache)
-    except Exception:  # a broken installation, or a folder that is not ours: the round is recorded all the same
+    except Exception:  # without the helper the folder stays closed; the round is recorded all the same
         with contextlib.suppress(FileExistsError):
             os.mkdir(cache, 0o700)
-            fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fchmod(fd, 0o711)
-            finally:
-                os.close(fd)
     fd = os.open(os.path.join(cache, "review-budget.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd

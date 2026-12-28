@@ -131,7 +131,9 @@ _find_state_file() {
 _find_state_file "$FILE_PATH" || {
     # What an agent writes into the cache folder with a file tool, such as the findings of a review, is private at once.
     case "$FILE_PATH" in */*) _DIR="${FILE_PATH%/*}/" ;; *) _DIR=. ;; esac
-    case "$(cd -P -- "$_DIR" 2>/dev/null && pwd)/" in
+    _DIR="$(cd -P -- "$_DIR" 2>/dev/null && pwd)/"
+    [ -L "$FILE_PATH" ] && _DIR=-cache/  # a link may lead there: the script looks
+    case "$_DIR" in
         *-[cC][aA][cC][hH][eE]/*) python3 -I "$SCRIPT_DIR/lib/cache_folder.py" --written "$FILE_PATH" 2>/dev/null || true ;;
     esac
     _flush_notes; exit 0; }
@@ -816,7 +818,7 @@ _enforce_phase_gates() {
     # Created where it is missing, its files private, and passable for other users (lib/cache_folder.py says why).
     # Without the folder there is no phase on record: judged below, never skipped. A failure never blocks the write.
     python3 -I "$SCRIPT_DIR/lib/cache_folder.py" "$CACHE_DIR" 2>/dev/null \
-        || [ -d "$CACHE_DIR" ] || mkdir -p -m 711 "$CACHE_DIR" 2>/dev/null || true
+        || [ -d "$CACHE_DIR" ] || mkdir -p -m 700 "$CACHE_DIR" 2>/dev/null || true
     # A file of this version's own: an older copy of this hook (conductor-dev) goes on with conductor_last_phase, names no
     # run there and saves even what this one blocks, so its line proves nothing here.
     local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_run_phase" OLDER_FILE="${CACHE_DIR}/conductor_last_phase"

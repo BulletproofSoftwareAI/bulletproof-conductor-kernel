@@ -775,6 +775,10 @@ def the_folder_of_the_note():
     usual(note, "old")
     r.reply(200_000, message="more")
     check(denied(r.call("Agent")) and modes(note)[0] == "0o600", "a readable note that is there already becomes private", modes(note))
+    usual(os.path.join(cache, "more.json"))
+    os.chmod(note, 0o640)
+    r.call("Agent")
+    check(modes(note)[0] == "0o600" and "0o644" in modes(cache), "a later call writes the note, but does not look through the folder again", modes(cache))
     r, cache, held = paused(0o700, link=True)
     check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
     if os.geteuid():

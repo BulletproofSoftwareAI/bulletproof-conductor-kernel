@@ -324,21 +324,19 @@ def prepare(folder):
     module.prepare(folder)
 
 
-def write_note(event, where, facts, again):
+def write_note(event, where, facts, again, begins=True):
+    """begins: only then the folder is looked through, for the other hooks of the run wait for the record meanwhile."""
     note = note_of(event, where)
     with contextlib.suppress(OSError):  # the pause holds without the note
         try:
-            prepare(os.path.dirname(note))
-        except Exception:  # a broken installation, or a folder that is not ours: the note holds without its mode
+            if begins or not os.path.isdir(os.path.dirname(note)):
+                prepare(os.path.dirname(note))
+        except Exception:  # a broken installation, or a folder that is not ours: it stays closed
             with contextlib.suppress(FileExistsError):
                 os.makedirs(os.path.dirname(note), mode=0o700)
-                fd = os.open(os.path.dirname(note), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    os.fchmod(fd, 0o711)
-                finally:
-                    os.close(fd)
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
+                os.fchmod(fh.fileno(), 0o600)  # one that was there already
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
                          f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
 
@@ -551,12 +549,13 @@ def cmd_guard(event):
             return
         if tool in STOPS:
             return
-        if not rec["paused"]:
+        begins = not rec["paused"]
+        if begins:
             rec["paused"] = {"at": now(), "phase": phase, "used": total, "cap": limit}
             rec["calls"] = {}
         facts = f"{show(total)} tokens used, cap {show(limit)} ({source}), phase {phase}"
         again = f"To go on, {resume_command(total)}"
-        write_note(event, where, facts, again)
+        write_note(event, where, facts, again, begins)
         if rec["paused"].get("talk") and not agent:
             if tool in STARTS:
                 deny(f"The run is paused at its token cap ({facts}), so no agent starts. {again}.")

@@ -599,7 +599,7 @@ sm_audit_emit() {
     audit_dir="$(dirname "$state_path")/.conductor-cache"
     mkdir -p "$(dirname "$audit_dir")"
     # Creates it and makes its files private; where it cannot, the event is written all the same.
-    python3 -I "$SM_SCRIPT_DIR/../../hooks/scripts/lib/cache_folder.py" "$audit_dir" 2>/dev/null || mkdir -p -m 711 "$audit_dir"
+    python3 -I "$SM_SCRIPT_DIR/../../hooks/scripts/lib/cache_folder.py" "$audit_dir" 2>/dev/null || mkdir -p -m 700 "$audit_dir"
     local audit_file="${audit_dir}/audit-events.jsonl"
     local ts
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)

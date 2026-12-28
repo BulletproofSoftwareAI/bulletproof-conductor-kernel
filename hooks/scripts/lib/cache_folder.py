@@ -2,8 +2,8 @@
 """cache_folder.py: who may do what in .conductor-cache, the folder next to the state file.
 
 Another user, such as a status page, may pass through it to a name it knows (the note of a pause) and see that the file
-is there; it can not list the folder, write in it or read a file. So the folder is 0711 and what is in it is private by
-itself. hooks/scripts/post-state-write.sh and scripts/lib/skill-mining-helpers.sh run this file; scripts/token-budget.py
+is there; it can not list the folder, write in it or read a file. So the folder is 0711 while everything in it is
+private by itself, and 0700 while that is not so or not known. hooks/scripts/post-state-write.sh and scripts/lib/skill-mining-helpers.sh run this file; scripts/token-budget.py
 and scripts/review-budget.py load it.
 
 Usage: cache_folder.py <folder>           creates the folder where it is not there
@@ -16,7 +16,6 @@ import sys
 import time
 
 NAME = ".conductor-cache"
-STATE_FILES = ("conductor-state.json", "workflow-state.json")
 SECONDS = 1  # a pause waits for this, and its hook has ten
 
 
@@ -25,7 +24,7 @@ def _private(folder, name):
     try:
         info = os.stat(name, dir_fd=folder, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
-            return not os.stat(name, dir_fd=folder).st_mode & 0o077  # what it names is not ours to change
+            return True  # not followed: it gives nobody a right that the file it names does not give them anyway
         if info.st_uid != os.geteuid():
             return False
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
@@ -44,13 +43,16 @@ def _private(folder, name):
 
 
 def prepare(path, first=None):
-    """Create the folder, make what is in it private, and open a private folder of this user to 0711 once nothing in it
-    is left for others. A link is not followed and any other mode stays. first: the name to begin with. Raises OSError."""
+    """Create the folder, make what is in it private, and give a folder of this user that is 0700 or 0711 the one of
+    these two that fits. A link is not followed and any other mode stays. first: the name to begin with. Raises OSError."""
+    before = os.umask(0o077)
     try:
         os.mkdir(path, 0o700)
         made = True
     except FileExistsError:
         made = False
+    finally:
+        os.umask(before)
     folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(folder)
@@ -64,21 +66,21 @@ def prepare(path, first=None):
                     private = False
                     break
                 private = _private(folder, entry.name) and private
-        if private and (made or info.st_mode & 0o777 == 0o700):
-            os.fchmod(folder, stat.S_IMODE(info.st_mode) & ~0o777 | 0o711)
+        fits = 0o711 if private else 0o700
+        if (made or info.st_mode & 0o777 in (0o700, 0o711)) and info.st_mode & 0o777 != fits:
+            os.fchmod(folder, stat.S_IMODE(info.st_mode) & ~0o777 | fits)
     finally:
         os.close(folder)
 
 
 def written(path):
-    """prepare() for the cache folder that the file is in, if that is the one next to a state file."""
+    """prepare() for the cache folder that the file is in, if it is in one."""
     inner, folder = os.path.split(os.path.realpath(path))[::-1]
     while os.path.dirname(folder) != folder:
         project = os.path.dirname(folder)
         cache = os.path.join(project, NAME)
         if os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache):
-            if any(os.path.isfile(os.path.join(project, name)) for name in STATE_FILES):
-                prepare(cache, inner)
+            prepare(cache, inner)
             return
         inner, folder = os.path.basename(folder), project
 
