@@ -704,6 +704,7 @@ _in_repository() {
 #   .conductor/change-log.jsonl                conductor-dev's change tracker
 #   .conductor-cache/...                       the hook's and emitter's cache
 #   .conductor-phase-not-saved                 the hook's note on a failed save
+#   .conductor/TOKEN-CAP-PAUSED.txt            the note of a run paused at its cap
 #   the audit emitter's fallback files, in the exact forms it writes them:
 #     .conductor-audit-outbox.json, .conductor-audit-outbox.lock,
 #     .conductor-audit-outbox.spill-<32 hex>.json,
@@ -728,7 +729,7 @@ _ratchet_dirty() {
         path="${path#"$prefix"}"
         case "$path" in
             conductor-state.json|workflow-state.json|.conductor/change-log.jsonl) continue ;;
-            .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved) continue ;;
+            .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved|.conductor/TOKEN-CAP-PAUSED.txt) continue ;;
         esac
         if [[ "$path" =~ $re ]] || [[ "$path" =~ $re_tmp ]]; then
             continue

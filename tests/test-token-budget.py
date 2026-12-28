@@ -7,6 +7,7 @@ import glob
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -281,6 +282,104 @@ def pause():
     check("stays paused" in r.start("resume").get("systemMessage", "") and denied(r.call("Agent")) and denied(r.call("Bash")), "resume without a higher cap stays paused")
     r.start("resume --token-cap 200k")
     check(r.call("Agent") == {} and "PAUSED" not in r.run("report") and not os.path.exists(note), "resume with a higher cap goes on, and the note is gone")
+
+
+def paused(before=lambda run: None, umask=0o022):
+    """A run at its cap; `before` prepares the project folder."""
+    r = Run(phase="2")
+    before(r)
+    old = os.umask(umask)
+    try:
+        r.start("new x --token-cap 1k")
+        r.reply(5000)
+        held = denied(r.call())
+    finally:
+        os.umask(old)
+    return r, held, os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt"), os.path.join(r.work, ".conductor", "TOKEN-CAP-PAUSED.txt")
+
+
+def content(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def mode(path):
+    return oct(os.lstat(path).st_mode & 0o7777)
+
+
+def the_copy_of_the_note():
+    for umask in (0o022, 0o077):
+        r, held, note, copy = paused(umask=umask)
+        check(held and content(copy) == content(note) and mode(copy) == "0o644", f"the note is also in .conductor, for others to read (umask {umask:03o})")
+        check(mode(note) == "0o600" and os.listdir(os.path.dirname(copy)) == ["TOKEN-CAP-PAUSED.txt"], "the first one stays private, and nothing else is left", mode(note))
+        if umask == 0o022:
+            r.start("resume --token-cap 200k")
+        else:
+            time.sleep(0.05)
+            r.start("new y")
+            r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
+            r.call()
+        check(not os.path.exists(note) and not os.path.exists(copy) and r.err == "", f"both are gone after {'a resume' if umask == 0o022 else 'a new run'}", r.err)
+
+    def linked(run):
+        os.mkdir(os.path.join(run.dir, "other"))
+        os.symlink(os.path.join(run.dir, "other"), os.path.join(run.work, ".conductor"))
+
+    def a_file(run):
+        with open(os.path.join(run.work, ".conductor"), "w", encoding="utf-8") as fh:
+            fh.write("mine")
+
+    def closed(run):
+        os.mkdir(os.path.join(run.work, ".conductor"), 0o500)
+
+    for before, what in ((linked, "a link"), (a_file, "a file"), (closed, "not writable")):
+        if before is closed and os.geteuid() == 0:
+            continue
+        r, held, note, copy = paused(before)
+        told = [line for line in r.err.splitlines() if "TOKEN-CAP-PAUSED.txt was not written" in line]
+        check(held and r.code == 0 and "PAUSED" in content(note) and not os.path.exists(copy) and len(told) == 1, f".conductor is {what}: the pause and the first note hold, with one line about it", r.err)
+        if before is linked:
+            outside = os.path.join(r.dir, "other", "TOKEN-CAP-PAUSED.txt")
+            with open(outside, "w", encoding="utf-8") as fh:
+                fh.write("mine")
+            r.start("resume --token-cap 200k")
+            check(content(outside) == "mine" and r.err.count("was not removed") == 1 and r.call("Agent") == {}, "a resume removes nothing behind the link, says so and goes on", r.err)
+
+    def linked_copy(run):
+        os.mkdir(os.path.join(run.work, ".conductor"))
+        with open(os.path.join(run.dir, "target"), "w", encoding="utf-8") as fh:
+            fh.write("mine")
+        os.symlink(os.path.join(run.dir, "target"), os.path.join(run.work, ".conductor", "TOKEN-CAP-PAUSED.txt"))
+
+    r, held, note, copy = paused(linked_copy)
+    check(held and content(os.path.join(r.dir, "target")) == "mine" and not os.path.islink(copy) and content(copy) == content(note), "a link at the name of the copy is replaced, not followed")
+
+    if os.geteuid() != 0:
+        r, held, note, copy = paused()
+        os.chmod(os.path.dirname(copy), 0o500)
+        r.start("resume --token-cap 200k")
+        check(r.err.count("was not removed") == 1 and not os.path.exists(note) and r.call("Agent") == {}, "a copy that can not be removed is said once, and the run goes on", r.err)
+        os.chmod(os.path.dirname(copy), 0o700)
+
+    r = Run(phase="2")
+    git = ["git", "-C", r.work, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    spec = importlib.util.spec_from_file_location("record_run", os.path.join(ROOT, "scripts", "record-run.py"))
+    runs = importlib.util.module_from_spec(spec)
+    sys.modules["record_run"] = runs
+    spec.loader.exec_module(runs)
+    first = runs.code_fingerprint(pathlib.Path(r.work))
+    r.start("new x --token-cap 1k")
+    r.reply(5000)
+    check(denied(r.call()) and runs.code_fingerprint(pathlib.Path(r.work)) == first, "the copy does not make a recorded check look out of date")
+    with open(os.path.join(ROOT, "hooks", "scripts", "post-state-write.sh"), encoding="utf-8") as fh:
+        body = re.search(r"^_ratchet_dirty\(\) \{.*?^\}\n", fh.read(), re.M | re.S).group(0)
+    dirty = ["bash", "-c", body + '_ratchet_dirty "$1"', "x", r.work]
+    clean = subprocess.run(dirty, capture_output=True).returncode
+    with open(os.path.join(r.work, ".conductor", "other.txt"), "w", encoding="utf-8") as fh:
+        fh.write("x")
+    check(clean == 1 and subprocess.run(dirty, capture_output=True).returncode == 0, "nor does it count as a change to commit; another file there does", clean)
 
 
 def the_right_run():
@@ -740,7 +839,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, the_copy_of_the_note, never_stops_a_build):
     try:
         part()
     except Exception as exc:

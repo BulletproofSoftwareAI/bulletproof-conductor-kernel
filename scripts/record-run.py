@@ -97,7 +97,7 @@ def _run_me(project: Path, what: str) -> str:
 # The build's own bookkeeping changes during a build without changing the code a check ran on.
 FINGERPRINT_EXCLUDE = (".conductor/runs/", ".conductor/change-log.jsonl", ".conductor/change-log-archive/",
                        ".conductor-cache/", "conductor-state.json", "workflow-state.json", "BRD-tracker.json",
-                       "claude_progress.txt")
+                       "claude_progress.txt", ".conductor/TOKEN-CAP-PAUSED.txt")
 NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800

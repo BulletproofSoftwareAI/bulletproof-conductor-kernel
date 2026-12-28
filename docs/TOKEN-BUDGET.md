@@ -32,7 +32,7 @@ The defaults are a judgment, not measured. For STANDARD and MAJOR they lie insid
 
 **The cap is not exact.** The hook sees a run only when an agent calls a tool. Replies without a tool call, the closing turns and one shortened context come on top, each about the size of the context (up to 150,000 tokens). Measured on one small run without the reserve: a cap of 700k ended at 1.2M, so 0.5M above it. Each agent still at work can add its own closing turns.
 
-**Without a terminal** (`claude -p`) nothing is asked and the default cap holds. A paused run ends with exit code 0, like any `claude -p` run whose agent ends its turn. If an agent had to be stopped, Claude Code prints an empty result. So a script should check `token-budget.py report --json` (`paused` is not null) or the file `.conductor-cache/TOKEN-CAP-PAUSED.txt` in the project, which has the count and the resume command. Resume removes that file.
+**Without a terminal** (`claude -p`) nothing is asked and the default cap holds. A paused run ends with exit code 0, like any `claude -p` run whose agent ends its turn. If an agent had to be stopped, Claude Code prints an empty result. So a script should check `token-budget.py report --json` (`paused` is not null) or the file `.conductor-cache/TOKEN-CAP-PAUSED.txt` in the project, which has the count and the resume command. A script that runs as another user reads the same text in `.conductor/TOKEN-CAP-PAUSED.txt`; if that copy cannot be written, the hook says so on stderr and the pause holds. Resume removes both files.
 
 ## The count
 

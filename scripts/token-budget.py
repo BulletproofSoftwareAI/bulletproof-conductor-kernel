@@ -314,19 +314,54 @@ def note_of(event, where):
     return os.path.join(above(event.get("cwd") or ".", "conductor-state.json", "workflow-state.json") or where, NOTE)
 
 
+def copy_note(note, text=None):
+    """The same note as .conductor/TOKEN-CAP-PAUSED.txt, for a reader that runs as another user; no text: take it away.
+    Neither .conductor nor the copy is followed when it is a link. The pause holds without the copy."""
+    folder = os.path.join(os.path.dirname(os.path.dirname(note)), ".conductor")
+    name, new, at = os.path.basename(note), f".{os.path.basename(note)}.{os.urandom(8).hex()}", None
+    try:
+        if text is not None:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(folder)
+        at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if text is None:
+            os.remove(name, dir_fd=at)
+            return
+        try:
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=at), "w", encoding="utf-8") as fh:
+                fh.write(text)
+                os.fchmod(fh.fileno(), 0o644)  # whatever the umask is
+            os.replace(new, name, src_dir_fd=at, dst_dir_fd=at)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(new, dir_fd=at)
+            raise
+    except OSError as exc:
+        if text is not None or not isinstance(exc, FileNotFoundError):
+            with contextlib.suppress(OSError):
+                print(f"token-budget: .conductor/{name} was not {'removed' if text is None else 'written'}: {exc.strerror}", file=sys.stderr, flush=True)
+    finally:
+        if at is not None:
+            os.close(at)
+
+
 def write_note(event, where, facts, again):
     note = note_of(event, where)
+    text = (f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
+            f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
     with contextlib.suppress(OSError):  # the pause holds without the note
         os.makedirs(os.path.dirname(note), exist_ok=True)
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
-                fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
-                         f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
+                fh.write(text)
+    copy_note(note, text)
 
 
 def drop_note(event, where):
+    note = note_of(event, where)
     with contextlib.suppress(OSError):
-        os.remove(note_of(event, where))
+        os.remove(note)
+    copy_note(note)
 
 
 def unpause(rec, event, where):

@@ -166,6 +166,8 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.6.2** — the note of a paused run is also in `.conductor/TOKEN-CAP-PAUSED.txt`, for a status page that runs as another user.
+
 **v0.6.1** — fixes:
 
 - Hooks and scripts no longer load Python modules from the project folder.
