@@ -149,7 +149,18 @@ def the_hook():
     p.run("bash", HOOK, tool_file=os.path.join(p.cache, "latest"))
     check(mode(p.cache) == "0o700", "a write through a link that leads out of the folder closes it", mode(p.cache))
     os.remove(os.path.join(p.cache, "latest"))
+    nested = os.path.join(p.cache, "archive", ".conductor-cache")
+    os.makedirs(nested)
+    os.chmod(p.cache, 0o711)
+    p.run("bash", HOOK, tool_file=usual(os.path.join(nested, "found.json")))
+    check(mode(os.path.join(p.cache, "archive")) == "0o700", "a folder of the same name inside it hides nothing", mode(os.path.join(p.cache, "archive")))
+    foreign = Project(0o711)
+    os.remove(foreign.state)
+    path = foreign.write("build.sh")
+    foreign.run("bash", HOOK, tool_file=foreign.write("x"))
+    check(mode(path) == "0o644", "one of that name without a run is left alone, whatever its mode", mode(path))
     early = Project(0o711)
+    early.write("TOKEN-CAP-PAUSED.txt")
     os.remove(early.state)
     path = early.write("found.json")
     early.run("bash", HOOK, tool_file=path)
@@ -195,6 +206,15 @@ def the_hook():
     finally:
         helper.os.scandir = read
     check(mode(p.cache) == "0o700", "one that can not be read is closed as well", mode(p.cache))
+    def no_locks(fd, how):
+        raise OSError("not supported")
+    os.chmod(p.cache, 0o711)
+    lock, helper.fcntl.flock = helper.fcntl.flock, no_locks
+    try:
+        helper.prepare(p.cache)
+    finally:
+        helper.fcntl.flock = lock
+    check(mode(p.cache) == "0o700", "on a disk without locks the folder is closed", mode(p.cache))
     fd = os.open(p.cache, os.O_RDONLY)
     helper.fcntl.flock(fd, helper.fcntl.LOCK_EX)
     helper.SECONDS = 0.1
@@ -247,8 +267,8 @@ def links():
     usual(victim)
     p.save()
     check((mode(p.cache), mode(victim)) == ("0o700", "0o644"), "an open one is closed, and the file outside keeps its mode", (mode(p.cache), mode(victim)))
-    usual(victim)
-    os.symlink(victim, os.path.join(p.cache, "link"))
+    p = Project(0o711)
+    victim = usual(os.path.join(p.dir, "README"))
     os.link(victim, os.path.join(p.cache, "hard"))
     p.save()
     p.run(sys.executable, os.path.join(ROOT, "scripts", "review-budget.py"), "report", "--state", p.state)
@@ -293,14 +313,11 @@ def the_emitter():
     before = os.umask(0o027)
     fd, why = emitter.acquire_lock(p.state)
     os.umask(before)
-    check(fd is not None and mode(p.cache) == "0o711", "the audit emitter creates the folder with 0711", (mode(p.cache), why))
+    check(fd is not None and mode(p.cache) == "0o700", "the audit emitter creates the folder closed", (mode(p.cache), why))
     if fd is not None:
         emitter.release_lock(fd)
-    strict = Project()
-    before = os.umask(0o422)
-    emitter.make_cache_dir(strict.state)
-    after = os.umask(before)
-    check((mode(strict.cache), after) == ("0o711", 0o422), "whatever the umask, which stays", (mode(strict.cache), oct(after)))
+    p.save()
+    check(mode(p.cache) == "0o711", "and the next state write opens it", mode(p.cache))
     os.environ["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = os.path.join(p.dir, "none.json")
     emitter.effective_sink(p.state, {"audit_sink": {"enabled": True, "transport": "file", "syslog_target": "/nowhere"}})
     check(modes(p.cache).get(emitter.SINK_NOTICE_MARKER) == "0o600", "its marker is private", modes(p.cache))

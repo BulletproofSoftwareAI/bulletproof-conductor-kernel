@@ -330,7 +330,7 @@ def write_note(event, where, facts, again):
                 os.umask(before)
         folder = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # a linked one is not ours
         SWEEP.append(cache)
-        new = f".{name}.{os.getpid()}"
+        new = f".{name}.{os.urandom(8).hex()}"
         try:
             with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder), "w", encoding="utf-8") as fh:
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"

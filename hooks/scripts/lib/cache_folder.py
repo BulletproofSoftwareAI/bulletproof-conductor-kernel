@@ -17,27 +17,38 @@ import sys
 import time
 
 NAME = ".conductor-cache"
-STATE_FILES = ("conductor-state.json", "workflow-state.json")
+OURS = ("conductor-state.json", "workflow-state.json", os.path.join(NAME, "TOKEN-CAP-PAUSED.txt"))  # one is there
 SECONDS = 1  # a hook waits for this
+
+
+def _open(folder, name):
+    for way in (os.O_RDONLY, os.O_WRONLY):  # a log may be one its owner can only write
+        try:
+            return os.open(name, way | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except PermissionError:
+            pass
+    raise PermissionError(name)
 
 
 def _private(folder, name):
     """Take the rights of others off a file or subfolder. Whether they can use nothing there."""
     try:
         info = os.stat(name, dir_fd=folder, follow_symlinks=False)
-        if stat.S_ISLNK(info.st_mode):
-            return False  # not followed: who can read what it names is not known
-        if info.st_uid != os.geteuid():
+        if info.st_uid != os.geteuid() or stat.S_ISLNK(info.st_mode):
+            return False  # a link is not followed: who can read what it names is not known
+        if not info.st_mode & 0o077 and (stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o100):
+            return True
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
             return False
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-            keep = 0o600
-        elif stat.S_ISDIR(info.st_mode):
-            keep = 0o700
-        else:  # a file that has a name elsewhere too is not changed
-            return not info.st_mode & 0o077
-        if info.st_mode & 0o777 & ~keep:
-            os.chmod(name, info.st_mode & keep, dir_fd=folder)  # by name: only this user can put another file there
-        return True
+        item = _open(folder, name)
+        try:
+            info = os.fstat(item)  # of what was opened: the name can be another file by now
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                return not info.st_mode & 0o077  # it has a name elsewhere too, so it is not changed
+            os.fchmod(item, info.st_mode & (0o700 if stat.S_ISDIR(info.st_mode) else 0o600))
+            return True
+        finally:
+            os.close(item)
     except FileNotFoundError:
         return True
     except OSError:
@@ -55,7 +66,7 @@ def _alone(folder, until):
                 return False
             time.sleep(0.02)
         except OSError:
-            return True  # a disk without locks
+            return False  # a disk without locks
 
 
 def prepare(path, first=None):
@@ -95,17 +106,16 @@ def prepare(path, first=None):
 
 def written(path):
     """prepare() for the cache folder that the file is in, and for the one that a link there leads to. That is one next
-    to a state file, or an open one: a pause can come before the state file. Another folder of that name is not ours."""
+    to a state file or with the note of a pause in it, which can come before that. Another of that name is not ours."""
     named = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
     for start in dict.fromkeys((named, os.path.realpath(path))):
         folder, inner = os.path.split(start)
         while os.path.dirname(folder) != folder:
             project = os.path.dirname(folder)
             cache = os.path.join(project, NAME)
-            if os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache):
-                if (os.stat(cache).st_mode & 0o777 == 0o711
-                        or any(os.path.isfile(os.path.join(project, name)) for name in STATE_FILES)):
-                    prepare(cache, inner)
+            if (os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache)
+                    and any(os.path.isfile(os.path.join(project, name)) for name in OURS)):
+                prepare(cache, inner)
                 break
             folder, inner = project, os.path.basename(folder)
 

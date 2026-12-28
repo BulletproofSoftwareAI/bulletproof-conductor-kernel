@@ -794,7 +794,7 @@ def the_folder_of_the_note():
         module.main(["guard"])
     finally:
         module.json.load = load
-    check(seen == ["saved and said", "folder"], "the folder is looked through when the pause is saved and said", seen)
+    check(seen == ["saved and said", "folder"], "the folder is looked through after the guard has come back, which saves the pause and says it", seen)
     r, cache, held = paused(0o700, link=True)
     check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
     if os.geteuid():
