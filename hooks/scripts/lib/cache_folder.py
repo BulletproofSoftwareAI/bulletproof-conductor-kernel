@@ -24,7 +24,7 @@ def _private(folder, name):
     try:
         info = os.stat(name, dir_fd=folder, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
-            return True  # not followed: it gives nobody a right that the file it names does not give them anyway
+            return False  # not followed: who can read what it names is not known
         if info.st_uid != os.geteuid():
             return False
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
@@ -60,12 +60,15 @@ def prepare(path, first=None):
             return  # others can write in it
         until = time.monotonic() + SECONDS
         private = first is None or _private(folder, first)
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                if time.monotonic() > until:
-                    private = False
-                    break
-                private = _private(folder, entry.name) and private
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if time.monotonic() > until:
+                        private = False
+                        break
+                    private = _private(folder, entry.name) and private
+        except OSError:
+            private = False
         fits = 0o711 if private else 0o700
         if (made or info.st_mode & 0o777 in (0o700, 0o711)) and info.st_mode & 0o777 != fits:
             os.fchmod(folder, stat.S_IMODE(info.st_mode) & ~0o777 | fits)

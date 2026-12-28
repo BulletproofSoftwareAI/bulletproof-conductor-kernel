@@ -139,6 +139,11 @@ def the_hook():
     os.symlink(path, link)
     p.run("bash", HOOK, tool_file=link)
     check(mode(path) == "0o600", "and when written through a link to the file", mode(path))
+    done = p.run("bash", HOOK, tool_file=os.path.join(p.dir, "gone", "x.txt"))
+    check((done.returncode, done.stdout, done.stderr) == (0, "", ""), "a folder that is not there stops no hook", (done.returncode, done.stderr))
+    path = p.write("workflow-state.json", "{}")
+    p.run("bash", HOOK, tool_file=path)
+    check(mode(path) == "0o600", "and with the name of a state file", mode(path))
     early = Project(0o711)
     os.remove(early.state)
     path = early.write("found.json")
@@ -174,6 +179,17 @@ def the_hook():
     check(mode(p.cache) == "0o700", "and an open one is closed again", mode(p.cache))
     check(mode(os.path.join(p.cache, "found.json")) == "0o600", "but the file just written is private all the same")
     helper.SECONDS = 60
+    os.chmod(p.cache, 0o711)
+    read = os.scandir
+
+    def broken(folder):
+        raise OSError("input/output error")
+    helper.os.scandir = broken
+    try:
+        helper.prepare(p.cache)
+    finally:
+        helper.os.scandir = read
+    check(mode(p.cache) == "0o700", "one that can not be read is closed as well", mode(p.cache))
     real = os.geteuid
     here = os.stat(p.cache).st_uid
     asked = []
@@ -210,11 +226,11 @@ def links():
     victim = os.path.join(p.dir, "README")
     os.symlink(victim, os.path.join(p.cache, "latest"))
     p.save()
-    check(mode(p.cache) == "0o711", "a link to nothing keeps no folder closed", mode(p.cache))
-    os.chmod(p.cache, 0o700)
+    check(mode(p.cache) == "0o700", "a folder with a link in it stays closed", mode(p.cache))
+    os.chmod(p.cache, 0o711)
     usual(victim)
     p.save()
-    check((mode(p.cache), mode(victim)) == ("0o711", "0o644"), "nor does one to a file outside, which keeps its mode", (mode(p.cache), mode(victim)))
+    check((mode(p.cache), mode(victim)) == ("0o700", "0o644"), "an open one is closed, and the file outside keeps its mode", (mode(p.cache), mode(victim)))
     usual(victim)
     os.symlink(victim, os.path.join(p.cache, "link"))
     os.link(victim, os.path.join(p.cache, "hard"))
@@ -260,6 +276,11 @@ def the_emitter():
     check(fd is not None and mode(p.cache) == "0o711", "the audit emitter creates the folder with 0711", (mode(p.cache), why))
     if fd is not None:
         emitter.release_lock(fd)
+    strict = Project()
+    before = os.umask(0o422)
+    emitter.make_cache_dir(strict.state)
+    after = os.umask(before)
+    check((mode(strict.cache), after) == ("0o711", 0o422), "whatever the umask, which stays", (mode(strict.cache), oct(after)))
     os.environ["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = os.path.join(p.dir, "none.json")
     emitter.effective_sink(p.state, {"audit_sink": {"enabled": True, "transport": "file", "syslog_target": "/nowhere"}})
     check(modes(p.cache).get(emitter.SINK_NOTICE_MARKER) == "0o600", "its marker is private", modes(p.cache))

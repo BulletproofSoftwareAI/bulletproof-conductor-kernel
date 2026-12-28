@@ -789,14 +789,15 @@ def make_cache_dir(state_path):
     """Create the cache folder where it is missing: other users can pass through to a name they know, not list it.
     One that is there keeps its mode."""
     path = cache_dir(state_path)
+    before = os.umask(0o077)
     try:
+        os.umask(before & 0o077)  # one that takes the owner's own rights would shut the kernel out, too
         os.makedirs(path, mode=0o700)
     except FileExistsError:
         return
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return  # an umask that takes the owner's own rights
+    finally:
+        os.umask(before)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fchmod(fd, 0o711)  # apart, since the umask narrows the mode of makedirs
     finally:

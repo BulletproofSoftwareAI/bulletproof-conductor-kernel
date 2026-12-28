@@ -779,6 +779,11 @@ def the_folder_of_the_note():
     os.chmod(note, 0o640)
     r.call("Agent")
     check(modes(note)[0] == "0o600" and "0o644" in modes(cache), "a later call writes the note, but does not look through the folder again", modes(cache))
+    twin = os.path.join(r.dir, "report")
+    os.remove(note)
+    os.link(usual(twin), note)
+    r.call("Agent")
+    check(modes(twin) == ["0o644"], "a file elsewhere that is the note by a second name keeps its mode", modes(twin))
     r, cache, held = paused(0o700, link=True)
     check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
     if os.geteuid():

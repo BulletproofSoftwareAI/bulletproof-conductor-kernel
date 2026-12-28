@@ -336,7 +336,8 @@ def write_note(event, where, facts, again, begins=True):
                 os.makedirs(os.path.dirname(note), mode=0o700)
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
-                os.fchmod(fh.fileno(), 0o600)  # one that was there already
+                if os.fstat(fh.fileno()).st_nlink == 1:
+                    os.fchmod(fh.fileno(), 0o600)  # one that was there already
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
                          f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
 
