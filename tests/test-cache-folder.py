@@ -8,6 +8,7 @@ How the pause opens a folder of an older version is in tests/test-token-budget.p
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -92,6 +93,17 @@ def the_hook():
     path = p.write("escalation-question.txt")
     done = p.run("bash", HOOK, tool_file=path)
     check(mode(path) == "0o600" and done.returncode == 0 and not done.stdout, "and at once where a file tool wrote it", (mode(path), done.stdout, done.stderr))
+    path = p.write("backlog-evidence.txt")
+    p.run("bash", HOOK, tool_file=".conductor-cache/backlog-evidence.txt")
+    check(mode(path) == "0o600", "also where the tool named it from the project folder", mode(path))
+    notes = os.path.join(p.cache, "notes")
+    os.mkdir(notes, 0o700)
+    p.run("bash", HOOK, tool_file=os.path.join(notes, "x"))
+    readme = os.path.join(p.dir, "README")
+    open(readme, "w").close()
+    os.chmod(readme, 0o644)
+    p.run("bash", HOOK, tool_file=os.path.join(p.cache, "..", "README"))
+    check(mode(notes) == "0o700" and mode(readme) == "0o644", "a write elsewhere changes no mode", (mode(notes), mode(readme)))
     p = Project(0o711, **{"prior_state.json": "{}"})
     snapshot = os.path.join(p.cache, "prior_state.json")
     os.chmod(snapshot, 0o000)
@@ -150,6 +162,17 @@ def review_rounds():
     check(set(modes(p.cache).values()) == {"0o600"}, "and makes the findings an agent wrote there private", modes(p.cache))
 
 
+def without_the_helper():
+    """A copy of review-budget.py alone still records a round."""
+    p = Project()
+    alone = os.path.join(p.dir, "alone", "scripts")
+    os.makedirs(alone)
+    shutil.copy(os.path.join(ROOT, "scripts", "review-budget.py"), alone)
+    budget = load(alone, "review-budget.py")
+    os.close(budget._lock(p.state))
+    check(mode(p.cache) == "0o711", "without cache_folder.py the lock is taken all the same", mode(p.cache))
+
+
 def the_emitter():
     p = Project()
     emitter = load("hooks", "scripts", "lib", "audit_emitter.py")
@@ -202,7 +225,7 @@ def another_user():
         check(not can("cat", note) and not can("ls", cache) and not can("touch", os.path.join(cache, "new")), "but reads, lists and writes nothing")
 
 
-for part in (the_hook, links, review_rounds, the_emitter, the_skill_log, another_user):
+for part in (the_hook, links, review_rounds, without_the_helper, the_emitter, the_skill_log, another_user):
     try:
         part()
     except Exception as exc:

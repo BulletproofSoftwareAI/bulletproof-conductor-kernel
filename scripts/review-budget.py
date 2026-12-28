@@ -527,8 +527,11 @@ def _cache_folder():
 def _lock(state_path):
     cache = os.path.join(os.path.dirname(os.path.abspath(state_path)), ".conductor-cache")
     # Not makedirs: the folder of a state file that is not there stays away. A linked one is used as it is.
-    with contextlib.suppress(OSError):
+    try:
         _cache_folder().prepare(cache)
+    except Exception:  # a broken installation, or a folder that is not ours: the round is recorded all the same
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(cache, 0o711)
     fd = os.open(os.path.join(cache, "review-budget.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd

@@ -793,7 +793,11 @@ def make_cache_dir(state_path):
         os.makedirs(path, mode=0o700)
     except FileExistsError:
         return
-    os.chmod(path, 0o711)  # apart, since the umask narrows the mode of makedirs
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, 0o711)  # apart, since the umask narrows the mode of makedirs
+    finally:
+        os.close(fd)
 
 
 def state_dir(state_path):

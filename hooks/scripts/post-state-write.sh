@@ -130,8 +130,8 @@ _find_state_file() {
 }
 _find_state_file "$FILE_PATH" || {
     # What an agent writes into the cache folder with a file tool, such as the findings of a review, is private at once.
-    case "$FILE_PATH" in
-        */.conductor-cache/*) python3 -I "$SCRIPT_DIR/lib/cache_folder.py" "${FILE_PATH%/*}" 2>/dev/null || true ;;
+    case "${FILE_PATH%/*}" in
+        .conductor-cache|*/.conductor-cache) python3 -I "$SCRIPT_DIR/lib/cache_folder.py" "${FILE_PATH%/*}" 2>/dev/null || true ;;
     esac
     _flush_notes; exit 0; }
 
@@ -274,8 +274,7 @@ _mark_phase_entered() {
     local m
     m="$CACHE_DIR/phase_entered_$1"  # kept beside the phase cache
     [ -e "$m" ] || [ -L "$m" ] && return 0
-    : 2>/dev/null > "$m" || true
-    chmod 600 "$m" 2>/dev/null || true
+    (umask 077; : > "$m") 2>/dev/null || true
     return 0
 }
 
