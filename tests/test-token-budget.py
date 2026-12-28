@@ -362,26 +362,14 @@ def the_copy_of_the_note():
             r.start("resume --token-cap 200k")
             check(content(outside) == "mine" and r.err.count("was not removed") == 1 and r.call("Agent") == {}, "a resume removes nothing behind the link, says so and goes on", r.err)
 
-    def stale(run):
-        os.mkdir(os.path.join(run.work, ".conductor"), 0o700)
-        with open(os.path.join(run.work, ".conductor", "TOKEN-CAP-PAUSED.txt"), "w", encoding="utf-8") as fh:
-            fh.write("old")
-
-    r = Run(phase="2")
-    r.start("new x --token-cap 100k")
-    stale(r)
-    copy = os.path.join(r.work, ".conductor", "TOKEN-CAP-PAUSED.txt")
-    r.reply(1000)
-    check(r.call() == {} and not os.path.exists(copy) and r.err == "", "a stale copy beside a run that is not paused goes at the next count", r.err)
-    r.reply(200_000)
-    check(denied(r.call()) and "PAUSED" in content(copy) and mode(os.path.dirname(copy)) == "0o700", "a folder that was there keeps its mode", mode(os.path.dirname(copy)))
-    r.hook("UserPromptSubmit", prompt="show me the diff")
-    check(r.call("Bash") == {} and os.path.exists(copy), "the copy beside a paused run stays")
-    time.sleep(0.05)
-    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new --prd missing.md")
-    r.hook("UserPromptSubmit", prompt="fix the typo")
-    r.call("Bash")
-    check(os.path.exists(copy), "also after a `new` that never began")
+    r, held, note, copy = paused(lambda run: os.mkdir(os.path.join(run.work, ".conductor"), 0o700))
+    check(held and "PAUSED" in content(copy) and mode(os.path.dirname(copy)) == "0o700", "a folder that was there keeps its mode", mode(os.path.dirname(copy)))
+    child = os.path.join(r.work, "child")
+    os.mkdir(child)
+    r.work = child
+    r.hook("UserPromptSubmit", session="s2", prompt="/conductor-dev:conduct new y")
+    r.reply(1000, session="s2")
+    check(r.call(session="s2") == {} and os.path.exists(note) and os.path.exists(copy), "a run in a folder below leaves both", (os.path.exists(note), os.path.exists(copy)))
 
     event = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Agent", "tool_input": {}}
     for what in ("urandom", "replace"):  # any fault, not only one of the files
@@ -399,31 +387,6 @@ def the_copy_of_the_note():
     done = subprocess.run([sys.executable, "-c", FAULT, "close", SCRIPT, "guard"],
                           input=json.dumps({**event, "cwd": r.work, "transcript_path": r.path()}), text=True, capture_output=True, env=r.variables())
     check(done.returncode == 0 and '"deny"' in done.stdout and r.data().get("paused"), "nor does one in os.close", (done.stdout, done.stderr))
-
-    def two_runs(cap):
-        """An older run in session s1 and a newer one in s2 that has not saved a state yet."""
-        run = Run()
-        run.start("new x")
-        run.state(phase="2", phase_history=[{"phase": "0", "started_at": "2026-01-01T00:00:00Z"}])
-        run.reply(1000)
-        run.call()
-        time.sleep(0.05)
-        run.hook("UserPromptSubmit", session="s2", prompt=f"/conductor-dev:conduct new y --token-cap {cap}")
-        run.reply(200_000, session="s2")
-        return run, denied(run.call(session="s2")), *(os.path.join(run.work, where, "TOKEN-CAP-PAUSED.txt") for where in (".conductor-cache", ".conductor"))
-
-    r, held, note, copy = two_runs("100k")
-    r.reply(1000)
-    check(held and r.call() == {} and os.path.exists(note) and os.path.exists(copy), "a call of an older run in the folder leaves both notes of a paused newer one", (held, os.path.exists(note), os.path.exists(copy)))
-    r, held, note, copy = two_runs("90M")
-    stale(r)
-    r.reply(1000)
-    check(not held and r.call() == {} and not os.path.exists(copy), "when neither is paused it takes a stale copy away", held)
-    r = Run()
-    r.start("new x")
-    stale(r)
-    r.reply(1000)
-    check(r.call() == {} and r.total() == 1000 and not os.path.exists(os.path.join(r.work, ".conductor", "TOKEN-CAP-PAUSED.txt")), "so does a first run that has no state file yet", r.data())
 
     r, held, note, copy = paused()
     target = os.path.join(r.dir, "target")

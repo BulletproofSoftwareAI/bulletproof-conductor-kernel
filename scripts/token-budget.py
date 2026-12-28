@@ -316,7 +316,7 @@ def note_of(event, where):
 
 def copy_note(note, text=None):
     """The same note as .conductor/TOKEN-CAP-PAUSED.txt, for a reader that runs as another user; no text: take it away.
-    It is written in .conductor-cache, which the gates leave out, and moved into place. No link is followed.
+    It is written in .conductor-cache, which the gates leave out, and moved into place. Nothing is written or removed through a link.
     The pause holds without the copy."""
     cache, name = os.path.split(note)
     folder, new, opened = os.path.join(os.path.dirname(cache), ".conductor"), None, []
@@ -530,7 +530,6 @@ def cmd_guard(event):
     with record(where) as rec:
         if not rec:
             rec.update(fresh("this run started before the count did"))
-        whole, dropped = rec, False
         state = own_state(event, rec)
         if mine and state:
             join(rec, event)
@@ -550,13 +549,10 @@ def cmd_guard(event):
                 rec.pop("old", None)
                 if not rec["paused"]:
                     drop_note(event, where)  # of the run before this one
-                    dropped = True
         if closed(rec, state, event):
             return
         count(rec, state, event)
         rec["done"] = finished(state) and not rec["paused"]
-        if not dropped and not part(whole, "paused") and not part(part(whole, "before"), "paused"):
-            copy_note(note_of(event, where))  # a stale one, from a failed removal or a commit: no run in this folder is paused
         if rec["done"]:
             return
         set_tier(rec, state)
