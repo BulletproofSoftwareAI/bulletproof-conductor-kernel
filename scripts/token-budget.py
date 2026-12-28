@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -314,10 +315,30 @@ def note_of(event, where):
     return os.path.join(above(event.get("cwd") or ".", "conductor-state.json", "workflow-state.json") or where, NOTE)
 
 
+def open_folder(folder):
+    """Let other users pass through a private folder of ours to a name they know, so that a status page of another
+    user sees that the note is there. They cannot list it, and the files in it are made private first."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            return
+        for name in os.listdir(fd):
+            with contextlib.suppress(FileNotFoundError):
+                file = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(file.st_mode) and file.st_nlink == 1 and file.st_mode & 0o077:
+                    os.chmod(name, 0o600, dir_fd=fd)
+        os.fchmod(fd, 0o711)
+    finally:
+        os.close(fd)
+
+
 def write_note(event, where, facts, again):
     note = note_of(event, where)
     with contextlib.suppress(OSError):  # the pause holds without the note
-        os.makedirs(os.path.dirname(note), exist_ok=True)
+        os.makedirs(os.path.dirname(note), mode=0o711, exist_ok=True)
+        with contextlib.suppress(OSError):  # and the note without the folder's mode
+            open_folder(os.path.dirname(note))
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"

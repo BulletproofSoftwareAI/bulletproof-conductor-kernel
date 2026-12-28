@@ -2,6 +2,13 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## 0.6.2 — 2026-12-27
+
+### Fixed
+
+- **A process of another user can see that a run is paused.** `.conductor-cache` in the project had the mode 0700, so a status page that runs as its own user could not tell whether `TOKEN-CAP-PAUSED.txt` is there. The kernel now creates the folder with 0711: others can pass through to a name they know, but not list the folder or write in it. At each state write, and when a run pauses, it also changes a folder of its own user from 0700 to 0711. Any other mode stays as it is.
+- **The files in that folder are private by themselves.** The skill-mining audit log, the marker of the audit notice and the files an agent writes there, such as the findings of a review round, could get the usual mode 0644 and relied on the folder. The kernel now creates its own with 0600, and makes all files there 0600 before it opens the folder, at each state write and at each call of `review-budget.py` that takes its lock. A file that an agent just wrote has its usual mode until then. The other files of a project, the state file among them, keep their modes.
+
 ## 0.6.1 — 2026-12-27
 
 ### Fixed

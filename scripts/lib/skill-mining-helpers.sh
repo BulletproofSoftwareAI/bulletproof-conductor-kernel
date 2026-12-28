@@ -597,7 +597,7 @@ sm_audit_emit() {
     local state_path="${CONDUCTOR_STATE_PATH:-$(pwd)/conductor-state.json}"
     local audit_dir
     audit_dir="$(dirname "$state_path")/.conductor-cache"
-    mkdir -p "$audit_dir"
+    mkdir -p -m 711 "$audit_dir"  # others pass through, but cannot list it; the files are private
     local audit_file="${audit_dir}/audit-events.jsonl"
     local ts
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -616,7 +616,8 @@ record = {
     "payload": payload,
 }
 os.makedirs(os.path.dirname(audit_file), exist_ok=True)
-with open(audit_file, 'a', encoding='utf-8') as f:
+with open(os.open(audit_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), 'a', encoding='utf-8') as f:
+    os.fchmod(f.fileno(), 0o600)  # an older version made it readable for others
     f.write(json.dumps(record) + '\n')
 PYEOF
 }

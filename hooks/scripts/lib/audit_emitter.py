@@ -705,8 +705,8 @@ def effective_sink(state_path, current):
                 except Exception:
                     pass
                 try:
-                    os.makedirs(os.path.dirname(marker), exist_ok=True)
-                    with open(marker, "w") as f:
+                    os.makedirs(os.path.dirname(marker), mode=0o711, exist_ok=True)
+                    with os.fdopen(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                         f.write(datetime.now(timezone.utc).isoformat() + "\n")
                 except OSError:
                     pass
@@ -997,7 +997,7 @@ def acquire_lock(state_path):
     candidates = [os.path.join(cache_dir(state_path), LOCK_FILE),
                   os.path.join(state_dir(state_path), FALLBACK_LOCK_FILE)]
     try:
-        os.makedirs(cache_dir(state_path), mode=0o700, exist_ok=True)
+        os.makedirs(cache_dir(state_path), mode=0o711, exist_ok=True)
     except OSError:
         pass
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
@@ -1607,7 +1607,7 @@ class Outbox:
             try_primary, err1 = False, "prior_state.json is unreadable and was left in place"
         if try_primary:
             try:
-                os.makedirs(cache_dir(self.state_path), mode=0o700, exist_ok=True)
+                os.makedirs(cache_dir(self.state_path), mode=0o711, exist_ok=True)
                 obj, pins = self._serial(OUTBOX_FILE)
                 obj["snap_seq"] = (snap_seq if new or move or self.base_home == "primary"
                                    else self.home_snap.get("primary", 0))

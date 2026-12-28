@@ -722,6 +722,42 @@ def a_held_lock():
         check(time.time() - began < 1.5, "another session in the folder does not wait for the record", time.time() - began)
 
 
+def the_folder_of_the_note():
+    """Another user, such as a status page, can see that the run is paused, and no more (0.6.2)."""
+    def modes(folder):
+        return [oct(os.lstat(p).st_mode & 0o777) for p in (folder, *sorted(glob.glob(os.path.join(glob.escape(folder), "*"))))]
+
+    def paused(before=None, link=False):
+        r = Run(phase="2")
+        r.reply(1000)
+        r.start("new a thing --token-cap 100k")
+        cache = os.path.join(r.work, ".conductor-cache")
+        target = os.path.join(r.dir, "elsewhere") if link else cache
+        if before is not None:
+            os.mkdir(target)
+            with open(os.path.join(target, "findings.json"), "w", encoding="utf-8") as fh:
+                fh.write("[]")
+            os.chmod(fh.name, 0o644)
+            os.chmod(target, before)
+            if link:
+                os.symlink(target, cache)
+        r.reply(200_000)
+        return r, target, denied(r.call("Agent"))
+
+    r, cache, held = paused()
+    check(held and modes(cache) == ["0o711", "0o600"], "the pause creates the folder with 0711 and the note with 0600", modes(cache))
+    r, cache, held = paused(0o700)
+    check(held and modes(cache) == ["0o711", "0o600", "0o600"], "it opens a folder of an older version, whose files are private then", modes(cache))
+    r, cache, held = paused(0o755)
+    check(held and modes(cache) == ["0o755", "0o600", "0o644"], "a folder with another mode keeps it", modes(cache))
+    r, cache, held = paused(0o700, link=True)
+    check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
+    if os.geteuid():
+        r, cache, held = paused(0o500)
+        check(held and modes(cache)[0] == "0o500", "a folder that takes no note does not undo the pause", modes(cache))
+        os.chmod(cache, 0o700)
+
+
 def tier_event():
     spec = importlib.util.spec_from_file_location("audit_emitter", os.path.join(ROOT, "hooks", "scripts", "lib", "audit_emitter.py"))
     emitter = importlib.util.module_from_spec(spec)
@@ -740,7 +776,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, the_folder_of_the_note, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:

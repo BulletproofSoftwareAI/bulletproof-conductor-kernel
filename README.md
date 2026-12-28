@@ -166,6 +166,10 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.6.2** — another user, such as a status page, can see that a run is paused:
+
+- `.conductor-cache` lets other users through to a file name they know, but they cannot list it. The files in it are private.
+
 **v0.6.1** — fixes:
 
 - Hooks and scripts no longer load Python modules from the project folder.

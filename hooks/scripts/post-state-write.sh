@@ -810,8 +810,13 @@ _enforce_phase_gates() {
     local CACHE_DIR="${STATE_DIR}/.conductor-cache"
     if [ ! -d "$CACHE_DIR" ]; then
         # Without the folder there is no phase on record: judged below, never skipped.
-        { mkdir -p "$CACHE_DIR" && chmod 700 "$CACHE_DIR"; } 2>/dev/null || true
+        { mkdir -p "$CACHE_DIR" && chmod 711 "$CACHE_DIR"; } 2>/dev/null || true
     fi
+    # Another user, such as a status page, may pass through to a name it knows (the pause note), not list the folder.
+    # So every file in it is made private first, whoever wrote it, then a folder of an older version is opened.
+    # find does not follow a link; a failure never blocks the write.
+    find "$CACHE_DIR" -type f -links 1 ! -perm 600 -exec chmod 600 {} + 2>/dev/null \
+        && find "$CACHE_DIR" -prune -type d -user "$(id -u)" -perm 700 -exec chmod 711 {} + 2>/dev/null || true
     # A file of this version's own: an older copy of this hook (conductor-dev) goes on with conductor_last_phase, names no
     # run there and saves even what this one blocks, so its line proves nothing here.
     local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_run_phase" OLDER_FILE="${CACHE_DIR}/conductor_last_phase"
