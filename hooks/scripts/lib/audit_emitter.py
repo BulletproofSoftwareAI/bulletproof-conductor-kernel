@@ -77,6 +77,7 @@ import errno
 import fcntl
 import hashlib
 import hmac
+import importlib.util
 import json
 import logging
 import logging.handlers
@@ -705,7 +706,7 @@ def effective_sink(state_path, current):
                 except Exception:
                     pass
                 try:
-                    os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+                    make_cache_dir(state_path)
                     with os.fdopen(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                         f.write(datetime.now(timezone.utc).isoformat() + "\n")
                 except OSError:
@@ -783,6 +784,22 @@ def emit_event(record, sink_config, state_path=None):
 # ---------- Cache management ----------
 def cache_dir(state_path):
     return os.path.join(os.path.dirname(state_path), ".conductor-cache")
+
+
+def make_cache_dir(state_path):
+    """Create the cache folder where it is missing. lib/cache_folder.py lets other users pass through to a name they know
+    and looks after the folder; a copy of this file without it creates the folder closed."""
+    path = cache_dir(state_path)
+    if os.path.isdir(path):
+        return
+    helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache_folder.py")
+    try:
+        spec = importlib.util.spec_from_file_location("cache_folder", helper)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.prepare(path)
+    except Exception:
+        os.makedirs(path, mode=0o700, exist_ok=True)
 
 
 def state_dir(state_path):
@@ -997,7 +1014,7 @@ def acquire_lock(state_path):
     candidates = [os.path.join(cache_dir(state_path), LOCK_FILE),
                   os.path.join(state_dir(state_path), FALLBACK_LOCK_FILE)]
     try:
-        os.makedirs(cache_dir(state_path), mode=0o700, exist_ok=True)
+        make_cache_dir(state_path)
     except OSError:
         pass
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
@@ -1607,7 +1624,7 @@ class Outbox:
             try_primary, err1 = False, "prior_state.json is unreadable and was left in place"
         if try_primary:
             try:
-                os.makedirs(cache_dir(self.state_path), mode=0o700, exist_ok=True)
+                make_cache_dir(self.state_path)
                 obj, pins = self._serial(OUTBOX_FILE)
                 obj["snap_seq"] = (snap_seq if new or move or self.base_home == "primary"
                                    else self.home_snap.get("primary", 0))

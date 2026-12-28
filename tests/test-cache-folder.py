@@ -154,6 +154,12 @@ def the_hook():
     os.chmod(p.cache, 0o711)
     p.run("bash", HOOK, tool_file=usual(os.path.join(nested, "found.json")))
     check(mode(os.path.join(p.cache, "archive")) == "0o700", "a folder of the same name inside it hides nothing", mode(os.path.join(p.cache, "archive")))
+    logged = Project()
+    os.remove(logged.state)
+    logged.run("bash", "-c", LOG_CALL, CONDUCTOR_STATE_PATH=logged.state)
+    path = logged.write("found.json")
+    logged.run("bash", HOOK, tool_file=path)
+    check(mode(path) == "0o600", "and in the folder that the skill log made", mode(path))
     foreign = Project(0o711)
     os.remove(foreign.state)
     path = foreign.write("build.sh")
@@ -225,6 +231,23 @@ def the_hook():
     helper.SECONDS = 60
     helper.prepare(p.cache)
     check(mode(p.cache) == "0o711", "and the next one alone does", mode(p.cache))
+    change, late = helper.os.fchmod, []
+
+    def stalled(item, wanted):
+        if wanted == 0o711 and not late:  # another call adds a file, waits in vain for this one and goes
+            late.append(p.write("late.json"))
+            os.link(late[0], os.path.join(p.dir, "second-name"))
+        change(item, wanted)
+    helper.os.fchmod = stalled
+    try:
+        helper.prepare(p.cache)
+    finally:
+        helper.os.fchmod = change
+    check(late and mode(p.cache) == "0o700", "what was added while it looked has the last word", mode(p.cache))
+    os.remove(late[0])
+    os.chmod(p.cache, 0o1700)
+    helper.prepare(p.cache)
+    check(mode(p.cache) == "0o1700", "a folder with another mode, such as 1700, keeps it", mode(p.cache))
     os.chmod(p.cache, 0o700)
     real = os.geteuid
     here = os.stat(p.cache).st_uid
@@ -313,11 +336,15 @@ def the_emitter():
     before = os.umask(0o027)
     fd, why = emitter.acquire_lock(p.state)
     os.umask(before)
-    check(fd is not None and mode(p.cache) == "0o700", "the audit emitter creates the folder closed", (mode(p.cache), why))
+    check(fd is not None and mode(p.cache) == "0o711", "the audit emitter creates the folder with 0711", (mode(p.cache), why))
     if fd is not None:
         emitter.release_lock(fd)
-    p.save()
-    check(mode(p.cache) == "0o711", "and the next state write opens it", mode(p.cache))
+    single = Project()
+    alone = os.path.join(single.dir, "alone")
+    os.makedirs(alone)
+    shutil.copy(os.path.join(ROOT, "hooks", "scripts", "lib", "audit_emitter.py"), alone)
+    load(alone, "audit_emitter.py").make_cache_dir(single.state)
+    check(mode(single.cache) == "0o700", "a copy of it alone creates the folder closed", mode(single.cache))
     os.environ["CONDUCTOR_AUDIT_SUBSTRATE_CONFIG"] = os.path.join(p.dir, "none.json")
     emitter.effective_sink(p.state, {"audit_sink": {"enabled": True, "transport": "file", "syslog_target": "/nowhere"}})
     check(modes(p.cache).get(emitter.SINK_NOTICE_MARKER) == "0o600", "its marker is private", modes(p.cache))

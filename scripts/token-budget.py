@@ -316,6 +316,7 @@ def note_of(event, where):
 
 
 SWEEP = []  # the folders of the notes written
+PASS = getattr(os, "O_PATH", 0x40000000 if sys.platform == "darwin" else os.O_RDONLY)  # no right to list it is needed; macOS: O_EXEC
 
 
 def write_note(event, where, facts, again):
@@ -328,13 +329,20 @@ def write_note(event, where, facts, again):
                 os.mkdir(cache, 0o700)
             finally:
                 os.umask(before)
-        folder = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # a linked one is not ours
+        folder = os.open(cache, PASS | os.O_DIRECTORY | os.O_NOFOLLOW)  # a linked one is not ours
         SWEEP.append(cache)
+        text = (f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
+                f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
         new = f".{name}.{os.urandom(8).hex()}"
         try:
-            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder), "w", encoding="utf-8") as fh:
-                fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
-                         f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
+            try:
+                fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+            except PermissionError:  # a folder that takes no new file: the note that is there is brought up to date
+                with open(os.open(name, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, dir_fd=folder), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                return
+            with open(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
             os.replace(new, name, src_dir_fd=folder, dst_dir_fd=folder)
         finally:
             with contextlib.suppress(OSError):

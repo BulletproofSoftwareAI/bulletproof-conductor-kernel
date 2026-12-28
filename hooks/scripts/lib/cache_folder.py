@@ -3,8 +3,8 @@
 
 Another user, such as a status page, may pass through it to a name it knows (the note of a pause) and see that the file
 is there; it can not list the folder, write in it or read a file. So the folder is 0711 while everything in it is
-private by itself, and 0700 while that is not so or not known. hooks/scripts/post-state-write.sh and scripts/lib/skill-mining-helpers.sh run this file; scripts/token-budget.py
-and scripts/review-budget.py load it.
+private by itself, and 0700 while that is not so or not known. hooks/scripts/post-state-write.sh and scripts/lib/skill-mining-helpers.sh run this file; scripts/token-budget.py,
+scripts/review-budget.py and hooks/scripts/lib/audit_emitter.py load it.
 
 Usage: cache_folder.py <folder>           creates the folder where it is not there
        cache_folder.py --written <file>   the same for the cache folder a file was just written in; no other folder
@@ -17,7 +17,8 @@ import sys
 import time
 
 NAME = ".conductor-cache"
-OURS = ("conductor-state.json", "workflow-state.json", os.path.join(NAME, "TOKEN-CAP-PAUSED.txt"))  # one is there
+OURS = ("conductor-state.json", "workflow-state.json",  # one of these is there
+        os.path.join(NAME, "TOKEN-CAP-PAUSED.txt"), os.path.join(NAME, "audit-events.jsonl"))
 SECONDS = 1  # a hook waits for this
 
 
@@ -69,6 +70,25 @@ def _alone(folder, until):
             return False  # a disk without locks
 
 
+def _look_through(folder, until, private):
+    """Set the mode that fits what is in the folder now. Whether to do it again: something was added or replaced meanwhile."""
+    seen = os.fstat(folder).st_mtime_ns
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if time.monotonic() > until:
+                    private = False
+                    break
+                private = _private(folder, entry.name) and private
+    except OSError:
+        private = False
+    now = stat.S_IMODE(os.fstat(folder).st_mode)
+    if now & ~stat.S_ISGID not in (0o700, 0o711):
+        return False
+    os.fchmod(folder, now & stat.S_ISGID | (0o711 if private else 0o700))
+    return private and os.fstat(folder).st_mtime_ns != seen
+
+
 def prepare(path, first=None):
     """Create the folder, make what is in it private, and give a folder of this user that is 0700 or 0711 the one of
     these two that fits. A link is not followed and any other mode stays. first: the name to begin with. Raises OSError."""
@@ -85,28 +105,17 @@ def prepare(path, first=None):
         if info.st_uid != os.geteuid() or info.st_mode & 0o022:
             return  # others can write in it
         until = time.monotonic() + SECONDS
-        private = first is None or _private(folder, first)
-        private = _alone(folder, until) and private
-        try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if time.monotonic() > until:
-                        private = False
-                        break
-                    private = _private(folder, entry.name) and private
-        except OSError:
-            private = False
-        now = os.fstat(folder).st_mode
-        fits = 0o711 if private else 0o700
-        if now & 0o777 in (0o700, 0o711) and now & 0o777 != fits:
-            os.fchmod(folder, stat.S_IMODE(now) & ~0o777 | fits)
+        done = first is None or _private(folder, first)
+        done = _alone(folder, until) and done
+        while _look_through(folder, until, done):
+            pass
     finally:
         os.close(folder)
 
 
 def written(path):
     """prepare() for the cache folder that the file is in, and for the one that a link there leads to. That is one next
-    to a state file or with the note of a pause in it, which can come before that. Another of that name is not ours."""
+    to a state file or with the note of a pause or the skill log in it, which can come before that. Another of that name is not ours."""
     named = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
     for start in dict.fromkeys((named, os.path.realpath(path))):
         folder, inner = os.path.split(start)

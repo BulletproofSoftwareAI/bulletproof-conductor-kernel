@@ -743,6 +743,17 @@ def new_folder(path, mode):
         os.umask(before)
 
 
+KILLED_LATE = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("cache_folder_user", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+load = importlib.util.spec_from_file_location
+importlib.util.spec_from_file_location = lambda name, path: os._exit(7) if name == "cache_folder" else load(name, path)
+module.main(["guard"])
+"""
+
+
 def the_folder_of_the_note():
     """Another user, such as a status page, can see that the run is paused, and no more (0.6.2)."""
     def modes(folder):
@@ -783,23 +794,29 @@ def the_folder_of_the_note():
         text = fh.read()
     check((modes(twin), text, modes(note)[0]) == (["0o644"], "mine", "0o600"), "a file elsewhere that was the note by a second name is left alone", (modes(twin), text))
     check(sorted(os.listdir(cache)) == ["TOKEN-CAP-PAUSED.txt", "findings.json"], "and nothing else stays in the folder", os.listdir(cache))
-    budget = importlib.util.spec_from_file_location("token_budget", os.path.join(ROOT, "scripts", "token-budget.py"))
-    module = importlib.util.module_from_spec(budget)
-    budget.loader.exec_module(module)
-    seen = []
-    module.cmd_guard = lambda event: seen.append("saved and said")
-    module.open_folders = lambda: seen.append("folder")
-    module.json.load, load = lambda fh: {}, module.json.load
-    try:
-        module.main(["guard"])
-    finally:
-        module.json.load = load
-    check(seen == ["saved and said", "folder"], "the folder is looked through after the guard has come back, which saves the pause and says it", seen)
+    r = Run(phase="2")
+    r.start("new a thing --token-cap 100k")
+    r.reply(200_000)
+    event = {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": r.work, "transcript_path": r.path("s1"), "tool_name": "Agent", "tool_input": {}}
+    done = subprocess.run([sys.executable, "-c", KILLED_LATE, SCRIPT], input=json.dumps(event), text=True, capture_output=True, env=r.variables())
+    with open(r.record(), encoding="utf-8") as fh:
+        saved = json.load(fh)["paused"]
+    check(done.returncode == 7 and '"deny"' in done.stdout and saved, "a call killed while it looks through the folder has saved the pause and said it", (done.returncode, done.stdout, done.stderr))
     r, cache, held = paused(0o700, link=True)
     check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
     if os.geteuid():
         r, cache, held = paused(0o500)
         check(held and modes(cache)[0] == "0o500", "a folder that takes no note does not undo the pause", modes(cache))
+        os.chmod(cache, 0o700)
+        r, cache, held = paused(0o300)
+        check(held and modes(os.path.join(cache, "TOKEN-CAP-PAUSED.txt"))[0] == "0o600", "one that can not be listed takes the note")
+        note = os.path.join(cache, "TOKEN-CAP-PAUSED.txt")
+        with open(note, "w", encoding="utf-8") as fh:
+            fh.write("old")
+        os.chmod(cache, 0o500)
+        r.call("Agent")
+        with open(note, encoding="utf-8") as fh:
+            check("PAUSED" in fh.read(), "one that takes no new file has its note brought up to date")
         os.chmod(cache, 0o700)
 
 
