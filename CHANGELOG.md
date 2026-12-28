@@ -6,7 +6,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Fixed
 
-- **A status page that runs as another user can see that a run is paused.** The note of a token cap pause is in `.conductor-cache/`, which only its owner can open. The same text is now also in `.conductor/TOKEN-CAP-PAUSED.txt` (mode 0644) until the run goes on or a new one starts. The gate checks do not count this file as a change to the project.
+- **A status page that runs as another user can see that a run is paused.** The note of a token cap pause is in `.conductor-cache/`, which the state hook closes to other users. The same text is now also in `.conductor/TOKEN-CAP-PAUSED.txt` (mode 0644) until the run goes on or a new one starts. The gate checks do not count this file as a change to the project, and a stale one beside a run that is not paused is removed.
 
 ## 0.6.1 — 2026-12-27
 

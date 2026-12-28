@@ -316,33 +316,42 @@ def note_of(event, where):
 
 def copy_note(note, text=None):
     """The same note as .conductor/TOKEN-CAP-PAUSED.txt, for a reader that runs as another user; no text: take it away.
-    Neither .conductor nor the copy is followed when it is a link. The pause holds without the copy."""
-    folder = os.path.join(os.path.dirname(os.path.dirname(note)), ".conductor")
-    name, new, at = os.path.basename(note), f".{os.path.basename(note)}.{os.urandom(8).hex()}", None
+    It is written in .conductor-cache, which the gates leave out, and moved into place. No link is followed.
+    The pause holds without the copy."""
+    cache, name = os.path.split(note)
+    folder, new, opened = os.path.join(os.path.dirname(cache), ".conductor"), None, []
+    if text is None and not os.path.lexists(os.path.join(folder, name)):
+        return
     try:
+        made = False
         if text is not None:
             with contextlib.suppress(FileExistsError):
                 os.mkdir(folder)
-        at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                made = True
+        opened.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        if made:  # whatever the umask is; a folder that was there keeps its mode
+            os.fchmod(opened[0], 0o755)
         if text is None:
-            os.remove(name, dir_fd=at)
+            os.remove(name, dir_fd=opened[0])
             return
-        try:
-            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=at), "w", encoding="utf-8") as fh:
-                fh.write(text)
-                os.fchmod(fh.fileno(), 0o644)  # whatever the umask is
-            os.replace(new, name, src_dir_fd=at, dst_dir_fd=at)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.remove(new, dir_fd=at)
-            raise
-    except OSError as exc:
-        if text is not None or not isinstance(exc, FileNotFoundError):
-            with contextlib.suppress(OSError):
-                print(f"token-budget: .conductor/{name} was not {'removed' if text is None else 'written'}: {exc.strerror}", file=sys.stderr, flush=True)
+        opened.append(os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        wanted = f".{name}.{os.urandom(8).hex()}"
+        fd = os.open(wanted, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=opened[1])
+        new = wanted
+        with open(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            os.fchmod(fd, 0o644)  # whatever the umask is
+        os.replace(new, name, src_dir_fd=opened[1], dst_dir_fd=opened[0])
+        new = None
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            print(f"token-budget: .conductor/{name} was not {'removed' if text is None else 'written'}: {getattr(exc, 'strerror', None) or type(exc).__name__}", file=sys.stderr, flush=True)
     finally:
-        if at is not None:
-            os.close(at)
+        if new:
+            with contextlib.suppress(OSError):
+                os.remove(new, dir_fd=opened[1])
+        for fd in opened:
+            os.close(fd)
 
 
 def write_note(event, where, facts, again):
@@ -543,6 +552,8 @@ def cmd_guard(event):
             return
         count(rec, state, event)
         rec["done"] = finished(state) and not rec["paused"]
+        if not rec["paused"] and "before" not in rec:  # "before": the note can be that of the run before, until this one begins
+            copy_note(note_of(event, where))  # a stale one, from a failed removal or a commit
         if rec["done"]:
             return
         set_tier(rec, state)

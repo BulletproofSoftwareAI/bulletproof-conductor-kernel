@@ -729,7 +729,8 @@ _ratchet_dirty() {
         path="${path#"$prefix"}"
         case "$path" in
             conductor-state.json|workflow-state.json|.conductor/change-log.jsonl) continue ;;
-            .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved|.conductor/TOKEN-CAP-PAUSED.txt) continue ;;
+            .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved) continue ;;
+            .conductor/TOKEN-CAP-PAUSED.txt) continue ;;
         esac
         if [[ "$path" =~ $re ]] || [[ "$path" =~ $re_tmp ]]; then
             continue

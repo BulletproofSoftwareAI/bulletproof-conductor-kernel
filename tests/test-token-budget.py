@@ -307,10 +307,25 @@ def mode(path):
     return oct(os.lstat(path).st_mode & 0o7777)
 
 
+FAULT = """
+import os, runpy, sys
+what = sys.argv[1]
+real = getattr(os, what)
+def fault(*args, **more):
+    if what == "replace" and "dst_dir_fd" not in more:  # the record is saved with it, too
+        return real(*args, **more)
+    raise RuntimeError("x")
+setattr(os, what, fault)
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 def the_copy_of_the_note():
     for umask in (0o022, 0o077):
         r, held, note, copy = paused(umask=umask)
         check(held and content(copy) == content(note) and mode(copy) == "0o644", f"the note is also in .conductor, for others to read (umask {umask:03o})")
+        check(mode(os.path.dirname(copy)) == "0o755", f"in a folder that others can enter (umask {umask:03o})", mode(os.path.dirname(copy)))
         check(mode(note) == "0o600" and os.listdir(os.path.dirname(copy)) == ["TOKEN-CAP-PAUSED.txt"], "the first one stays private, and nothing else is left", mode(note))
         if umask == 0o022:
             r.start("resume --token-cap 200k")
@@ -337,13 +352,45 @@ def the_copy_of_the_note():
             continue
         r, held, note, copy = paused(before)
         told = [line for line in r.err.splitlines() if "TOKEN-CAP-PAUSED.txt was not written" in line]
-        check(held and r.code == 0 and "PAUSED" in content(note) and not os.path.exists(copy) and len(told) == 1, f".conductor is {what}: the pause and the first note hold, with one line about it", r.err)
+        check(held and r.code == 0 and "PAUSED" in content(note) and not os.path.exists(copy) and len(told) == len(r.err.splitlines()) == 1, f".conductor is {what}: the pause and the first note hold, with one line about it", r.err)
         if before is linked:
             outside = os.path.join(r.dir, "other", "TOKEN-CAP-PAUSED.txt")
             with open(outside, "w", encoding="utf-8") as fh:
                 fh.write("mine")
             r.start("resume --token-cap 200k")
             check(content(outside) == "mine" and r.err.count("was not removed") == 1 and r.call("Agent") == {}, "a resume removes nothing behind the link, says so and goes on", r.err)
+
+    def stale(run):
+        os.mkdir(os.path.join(run.work, ".conductor"), 0o700)
+        with open(os.path.join(run.work, ".conductor", "TOKEN-CAP-PAUSED.txt"), "w", encoding="utf-8") as fh:
+            fh.write("old")
+
+    r = Run(phase="2")
+    r.start("new x --token-cap 100k")
+    stale(r)
+    copy = os.path.join(r.work, ".conductor", "TOKEN-CAP-PAUSED.txt")
+    r.reply(1000)
+    check(r.call() == {} and not os.path.exists(copy) and r.err == "", "a stale copy beside a run that is not paused goes at the next count", r.err)
+    r.reply(200_000)
+    check(denied(r.call()) and "PAUSED" in content(copy) and mode(os.path.dirname(copy)) == "0o700", "a folder that was there keeps its mode", mode(os.path.dirname(copy)))
+    r.hook("UserPromptSubmit", prompt="show me the diff")
+    check(r.call("Bash") == {} and os.path.exists(copy), "the copy beside a paused run stays")
+    time.sleep(0.05)
+    r.hook("UserPromptSubmit", prompt="/conductor-dev:conduct new --prd missing.md")
+    r.hook("UserPromptSubmit", prompt="fix the typo")
+    r.call("Bash")
+    check(os.path.exists(copy), "also after a `new` that never began")
+
+    event = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Agent", "tool_input": {}}
+    for what in ("urandom", "replace"):  # any fault, not only one of the files
+        r = Run(phase="2")
+        r.start("new x --token-cap 1k")
+        r.reply(5000)
+        done = subprocess.run([sys.executable, "-c", FAULT, what, SCRIPT, "guard"],
+                              input=json.dumps({**event, "cwd": r.work, "transcript_path": r.path()}), text=True, capture_output=True, env=r.variables())
+        cache = os.path.join(r.work, ".conductor-cache")
+        check(done.returncode == 0 and '"deny"' in done.stdout and r.data().get("paused") and "was not written: RuntimeError" in done.stderr and os.listdir(cache) == ["TOKEN-CAP-PAUSED.txt"],
+              f"a fault in os.{what} stops the copy, not the pause, and leaves nothing", (done.stdout, done.stderr))
 
     def linked_copy(run):
         os.mkdir(os.path.join(run.work, ".conductor"))
@@ -375,6 +422,9 @@ def the_copy_of_the_note():
     check(denied(r.call()) and runs.code_fingerprint(pathlib.Path(r.work)) == first, "the copy does not make a recorded check look out of date")
     with open(os.path.join(ROOT, "hooks", "scripts", "post-state-write.sh"), encoding="utf-8") as fh:
         body = re.search(r"^_ratchet_dirty\(\) \{.*?^\}\n", fh.read(), re.M | re.S).group(0)
+    with open(os.path.join(r.work, ".conductor-cache", ".TOKEN-CAP-PAUSED.txt.0123456789abcdef"), "w", encoding="utf-8") as fh:
+        fh.write("half")
+    check(runs.code_fingerprint(pathlib.Path(r.work)) == first, "nor does the file it is written as")
     dirty = ["bash", "-c", body + '_ratchet_dirty "$1"', "x", r.work]
     clean = subprocess.run(dirty, capture_output=True).returncode
     with open(os.path.join(r.work, ".conductor", "other.txt"), "w", encoding="utf-8") as fh:
