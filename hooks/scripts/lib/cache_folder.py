@@ -10,13 +10,15 @@ Usage: cache_folder.py <folder>           creates the folder where it is not the
        cache_folder.py --written <file>   the same for the cache folder a file was just written in; no other folder
 exit 0: done, or nothing to change; anything else: the folder could not be created or read.
 """
+import fcntl
 import os
 import stat
 import sys
 import time
 
 NAME = ".conductor-cache"
-SECONDS = 1  # a pause waits for this, and its hook has ten
+STATE_FILES = ("conductor-state.json", "workflow-state.json")
+SECONDS = 1  # a hook waits for this
 
 
 def _private(folder, name):
@@ -42,15 +44,28 @@ def _private(folder, name):
         return False
 
 
+def _alone(folder, until):
+    """Wait until no other call looks through the folder: one that saw less must not have the last word."""
+    while True:
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() > until:
+                return False
+            time.sleep(0.02)
+        except OSError:
+            return True  # a disk without locks
+
+
 def prepare(path, first=None):
     """Create the folder, make what is in it private, and give a folder of this user that is 0700 or 0711 the one of
     these two that fits. A link is not followed and any other mode stays. first: the name to begin with. Raises OSError."""
     before = os.umask(0o077)
     try:
         os.mkdir(path, 0o700)
-        made = True
     except FileExistsError:
-        made = False
+        pass
     finally:
         os.umask(before)
     folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -60,6 +75,7 @@ def prepare(path, first=None):
             return  # others can write in it
         until = time.monotonic() + SECONDS
         private = first is None or _private(folder, first)
+        private = _alone(folder, until) and private
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
@@ -69,23 +85,29 @@ def prepare(path, first=None):
                     private = _private(folder, entry.name) and private
         except OSError:
             private = False
+        now = os.fstat(folder).st_mode
         fits = 0o711 if private else 0o700
-        if (made or info.st_mode & 0o777 in (0o700, 0o711)) and info.st_mode & 0o777 != fits:
-            os.fchmod(folder, stat.S_IMODE(info.st_mode) & ~0o777 | fits)
+        if now & 0o777 in (0o700, 0o711) and now & 0o777 != fits:
+            os.fchmod(folder, stat.S_IMODE(now) & ~0o777 | fits)
     finally:
         os.close(folder)
 
 
 def written(path):
-    """prepare() for the cache folder that the file is in, if it is in one."""
-    inner, folder = os.path.split(os.path.realpath(path))[::-1]
-    while os.path.dirname(folder) != folder:
-        project = os.path.dirname(folder)
-        cache = os.path.join(project, NAME)
-        if os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache):
-            prepare(cache, inner)
-            return
-        inner, folder = os.path.basename(folder), project
+    """prepare() for the cache folder that the file is in, and for the one that a link there leads to. That is one next
+    to a state file, or an open one: a pause can come before the state file. Another folder of that name is not ours."""
+    named = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    for start in dict.fromkeys((named, os.path.realpath(path))):
+        folder, inner = os.path.split(start)
+        while os.path.dirname(folder) != folder:
+            project = os.path.dirname(folder)
+            cache = os.path.join(project, NAME)
+            if os.path.basename(folder).lower() == NAME and os.path.lexists(cache) and os.path.samefile(folder, cache):
+                if (os.stat(cache).st_mode & 0o777 == 0o711
+                        or any(os.path.isfile(os.path.join(project, name)) for name in STATE_FILES)):
+                    prepare(cache, inner)
+                break
+            folder, inner = project, os.path.basename(folder)
 
 
 if __name__ == "__main__":

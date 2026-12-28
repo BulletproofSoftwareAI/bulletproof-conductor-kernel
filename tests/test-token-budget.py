@@ -775,15 +775,26 @@ def the_folder_of_the_note():
     usual(note, "old")
     r.reply(200_000, message="more")
     check(denied(r.call("Agent")) and modes(note)[0] == "0o600", "a readable note that is there already becomes private", modes(note))
-    usual(os.path.join(cache, "more.json"))
-    os.chmod(note, 0o640)
-    r.call("Agent")
-    check(modes(note)[0] == "0o600" and "0o644" in modes(cache), "a later call writes the note, but does not look through the folder again", modes(cache))
     twin = os.path.join(r.dir, "report")
     os.remove(note)
-    os.link(usual(twin), note)
+    os.link(usual(twin, "mine"), note)
     r.call("Agent")
-    check(modes(twin) == ["0o644"], "a file elsewhere that is the note by a second name keeps its mode", modes(twin))
+    with open(twin, encoding="utf-8") as fh:
+        text = fh.read()
+    check((modes(twin), text, modes(note)[0]) == (["0o644"], "mine", "0o600"), "a file elsewhere that was the note by a second name is left alone", (modes(twin), text))
+    check(sorted(os.listdir(cache)) == ["TOKEN-CAP-PAUSED.txt", "findings.json"], "and nothing else stays in the folder", os.listdir(cache))
+    budget = importlib.util.spec_from_file_location("token_budget", os.path.join(ROOT, "scripts", "token-budget.py"))
+    module = importlib.util.module_from_spec(budget)
+    budget.loader.exec_module(module)
+    seen = []
+    module.cmd_guard = lambda event: seen.append("saved and said")
+    module.open_folders = lambda: seen.append("folder")
+    module.json.load, load = lambda fh: {}, module.json.load
+    try:
+        module.main(["guard"])
+    finally:
+        module.json.load = load
+    check(seen == ["saved and said", "folder"], "the folder is looked through when the pause is saved and said", seen)
     r, cache, held = paused(0o700, link=True)
     check(held and modes(cache) == ["0o700", "0o644"], "a linked folder is left alone, and the run is paused all the same", modes(cache))
     if os.geteuid():

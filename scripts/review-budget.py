@@ -518,7 +518,7 @@ def _one_line(text):
 
 def _cache_folder():
     spec = importlib.util.spec_from_file_location("cache_folder", os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scripts", "lib", "cache_folder.py"))
+        os.path.dirname(os.path.realpath(__file__)), "..", "hooks", "scripts", "lib", "cache_folder.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

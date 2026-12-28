@@ -315,31 +315,44 @@ def note_of(event, where):
     return os.path.join(above(event.get("cwd") or ".", "conductor-state.json", "workflow-state.json") or where, NOTE)
 
 
-def prepare(folder):
-    """The folder of the note, created where it is missing: another user can see that the note is there, no more."""
-    spec = importlib.util.spec_from_file_location("cache_folder", os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scripts", "lib", "cache_folder.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.prepare(folder)
+SWEEP = []  # the folders of the notes written
 
 
-def write_note(event, where, facts, again, begins=True):
-    """begins: only then the folder is looked through, for the other hooks of the run wait for the record meanwhile."""
-    note = note_of(event, where)
+def write_note(event, where, facts, again):
+    path = note_of(event, where)
+    cache, name = os.path.split(path)
     with contextlib.suppress(OSError):  # the pause holds without the note
+        with contextlib.suppress(FileExistsError):
+            before = os.umask(0o077)
+            try:
+                os.mkdir(cache, 0o700)
+            finally:
+                os.umask(before)
+        folder = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # a linked one is not ours
+        SWEEP.append(cache)
+        new = f".{name}.{os.getpid()}"
         try:
-            if begins or not os.path.isdir(os.path.dirname(note)):
-                prepare(os.path.dirname(note))
-        except Exception:  # a broken installation, or a folder that is not ours: it stays closed
-            with contextlib.suppress(FileExistsError):
-                os.makedirs(os.path.dirname(note), mode=0o700)
-        if not os.path.islink(os.path.dirname(note)):
-            with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
-                if os.fstat(fh.fileno()).st_nlink == 1:
-                    os.fchmod(fh.fileno(), 0o600)  # one that was there already
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder), "w", encoding="utf-8") as fh:
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
                          f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
+            os.replace(new, name, src_dir_fd=folder, dst_dir_fd=folder)
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(new, dir_fd=folder)
+            os.close(folder)
+
+
+def open_folders():
+    """Another user may see that the note is there, no more. Last, when the pause is saved and said: it can take a while."""
+    if SWEEP:
+        sys.stdout.flush()
+        with contextlib.suppress(Exception):  # the pause holds without it, and the folder stays closed
+            spec = importlib.util.spec_from_file_location("cache_folder", os.path.join(
+                os.path.dirname(os.path.realpath(__file__)), "..", "hooks", "scripts", "lib", "cache_folder.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            for folder in SWEEP:
+                module.prepare(folder)
 
 
 def drop_note(event, where):
@@ -550,13 +563,12 @@ def cmd_guard(event):
             return
         if tool in STOPS:
             return
-        begins = not rec["paused"]
-        if begins:
+        if not rec["paused"]:
             rec["paused"] = {"at": now(), "phase": phase, "used": total, "cap": limit}
             rec["calls"] = {}
         facts = f"{show(total)} tokens used, cap {show(limit)} ({source}), phase {phase}"
         again = f"To go on, {resume_command(total)}"
-        write_note(event, where, facts, again, begins)
+        write_note(event, where, facts, again)
         if rec["paused"].get("talk") and not agent:
             if tool in STARTS:
                 deny(f"The run is paused at its token cap ({facts}), so no agent starts. {again}.")
@@ -692,6 +704,7 @@ def main(argv):
         {"prompt": cmd_prompt, "guard": cmd_guard, "answer": cmd_answer}[argv[0]](json.load(sys.stdin))
     except Exception as exc:  # a failure to count never stops a build
         print(f"token-budget: tokens not counted for this call: {type(exc).__name__}: {exc}", file=sys.stderr)
+    open_folders()
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ def the_hook():
     p.run("bash", HOOK, tool_file=os.path.join(notes, "x"))
     readme = usual(os.path.join(p.dir, "README"))
     p.run("bash", HOOK, tool_file=os.path.join(p.cache, "..", "README"))
-    other = os.path.join(p.dir, "other", "my.conductor-cache")
+    other = os.path.join(p.dir, "other", ".conductor-cache")
     os.makedirs(other, 0o700)
     os.chmod(other, 0o700)
     p.run("bash", HOOK, tool_file=os.path.join(other, "x"))
@@ -144,6 +144,11 @@ def the_hook():
     path = p.write("workflow-state.json", "{}")
     p.run("bash", HOOK, tool_file=path)
     check(mode(path) == "0o600", "and with the name of a state file", mode(path))
+    os.symlink(p.state, os.path.join(p.cache, "latest"))
+    os.chmod(p.cache, 0o711)
+    p.run("bash", HOOK, tool_file=os.path.join(p.cache, "latest"))
+    check(mode(p.cache) == "0o700", "a write through a link that leads out of the folder closes it", mode(p.cache))
+    os.remove(os.path.join(p.cache, "latest"))
     early = Project(0o711)
     os.remove(early.state)
     path = early.write("found.json")
@@ -190,6 +195,17 @@ def the_hook():
     finally:
         helper.os.scandir = read
     check(mode(p.cache) == "0o700", "one that can not be read is closed as well", mode(p.cache))
+    fd = os.open(p.cache, os.O_RDONLY)
+    helper.fcntl.flock(fd, helper.fcntl.LOCK_EX)
+    helper.SECONDS = 0.1
+    os.chmod(p.cache, 0o711)
+    helper.prepare(p.cache)
+    check(mode(p.cache) == "0o700", "while another call looks through it, nobody else opens it", mode(p.cache))
+    os.close(fd)
+    helper.SECONDS = 60
+    helper.prepare(p.cache)
+    check(mode(p.cache) == "0o711", "and the next one alone does", mode(p.cache))
+    os.chmod(p.cache, 0o700)
     real = os.geteuid
     here = os.stat(p.cache).st_uid
     asked = []
@@ -249,6 +265,10 @@ def review_rounds():
         os.close(budget._lock(p.state))
         os.umask(before)
         check(mode(p.cache) == "0o711", f"review-budget.py creates the folder with 0711 (umask {umask:03o})", mode(p.cache))
+    linked = Project()
+    os.symlink(os.path.join(ROOT, "scripts", "review-budget.py"), os.path.join(linked.dir, "rb"))
+    linked.run(sys.executable, os.path.join(linked.dir, "rb"), "report", "--state", linked.state)
+    check(mode(linked.cache) == "0o711", "also when it is called by a link", mode(linked.cache))
     p.write("round-findings.json")
     os.close(budget._lock(p.state))
     check(set(modes(p.cache).values()) == {"0o600"}, "and makes the findings an agent wrote there private", modes(p.cache))

@@ -787,7 +787,7 @@ def cache_dir(state_path):
 
 def make_cache_dir(state_path):
     """Create the cache folder where it is missing: other users can pass through to a name they know, not list it.
-    One that is there keeps its mode."""
+    One that is there keeps its mode, and so does one in which there is something already: lib/cache_folder.py looks at it."""
     path = cache_dir(state_path)
     before = os.umask(0o077)
     try:
@@ -799,7 +799,11 @@ def make_cache_dir(state_path):
         os.umask(before)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.fchmod(fd, 0o711)  # apart, since the umask narrows the mode of makedirs
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.listdir(fd):
+            os.fchmod(fd, 0o711)  # apart, since the umask narrows the mode of makedirs
+    except OSError:
+        pass  # it stays closed until the next state write
     finally:
         os.close(fd)
 
