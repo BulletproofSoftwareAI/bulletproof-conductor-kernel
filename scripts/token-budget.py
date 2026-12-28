@@ -364,14 +364,15 @@ def write_note(event, where, facts, again):
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
                 fh.write(text)
-    copy_note(note, text)
+            copy_note(note, text)  # only beside a first note with the same text
 
 
 def drop_note(event, where):
     note = note_of(event, where)
     with contextlib.suppress(OSError):
-        os.remove(note)
-    copy_note(note)
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            os.remove(note)
+        copy_note(note)  # only when the first note is gone
 
 
 def unpause(rec, event, where):

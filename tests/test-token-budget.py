@@ -309,13 +309,15 @@ def mode(path):
 
 FAULT = """
 import os, runpy, sys
-what = sys.argv[1]
+what, _, stop = sys.argv[1].partition(":")
 real = getattr(os, what)
 def fault(*args, **more):
     if what == "replace" and "dst_dir_fd" not in more:  # the record is saved with it, too
         return real(*args, **more)
     if what == "close":
         real(*args)
+    if stop:
+        os._exit(9)
     raise RuntimeError("x")
 setattr(os, what, fault)
 sys.argv = sys.argv[2:]
@@ -387,6 +389,13 @@ def the_copy_of_the_note():
     done = subprocess.run([sys.executable, "-c", FAULT, "close", SCRIPT, "guard"],
                           input=json.dumps({**event, "cwd": r.work, "transcript_path": r.path()}), text=True, capture_output=True, env=r.variables())
     check(done.returncode == 0 and '"deny"' in done.stdout and r.data().get("paused"), "nor does one in os.close", (done.stdout, done.stderr))
+    r = Run(phase="2")
+    r.start("new x --token-cap 1k")
+    r.reply(5000)
+    done = subprocess.run([sys.executable, "-c", FAULT, "replace:stop", SCRIPT, "guard"],
+                          input=json.dumps({**event, "cwd": r.work, "transcript_path": r.path()}), text=True, capture_output=True, env=r.variables())
+    left = [sorted(os.listdir(os.path.join(r.work, folder))) for folder in (".conductor-cache", ".conductor")]
+    check(done.returncode == 9 and len(left[0]) == 2 and "TOKEN-CAP-PAUSED.txt" in left[0] and left[1] == [], "until it is moved into place the copy is in .conductor-cache, not in .conductor", (done.returncode, left))
 
     r, held, note, copy = paused()
     target = os.path.join(r.dir, "target")
@@ -409,6 +418,16 @@ def the_copy_of_the_note():
         r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
         check(r.call() == {} and r.err.count("was not removed") == 1, "also once when a new run begins", r.err)
         os.chmod(os.path.dirname(copy), 0o700)
+        r, held, note, copy = paused()
+        first = content(note)
+        os.chmod(note, 0o400)
+        r.reply(3000)
+        check(denied(r.call("Agent")) and content(note) == first and content(copy) == first, "when the first note can not be written again, the copy keeps the same text", (content(note), content(copy)))
+        r, held, note, copy = paused()
+        os.chmod(os.path.dirname(note), 0o500)
+        r.start("resume --token-cap 200k")
+        check(os.path.exists(note) and os.path.exists(copy) and r.call("Agent") == {}, "when the first note can not be removed, the copy stays with it, and the run goes on", (os.path.exists(note), os.path.exists(copy)))
+        os.chmod(os.path.dirname(note), 0o700)
 
     r = Run(phase="2")
     git = ["git", "-C", r.work, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
@@ -429,6 +448,18 @@ def the_copy_of_the_note():
     check(runs.code_fingerprint(pathlib.Path(r.work)) == first, "nor does the file it is written as")
     dirty = ["bash", "-c", body + '_ratchet_dirty "$1"', "x", r.work]
     clean = subprocess.run(dirty, capture_output=True).returncode
+    below = os.path.join(r.work, "a", "child", ".conductor")
+    os.makedirs(below)
+    with open(os.path.join(below, "TOKEN-CAP-PAUSED.txt"), "w", encoding="utf-8") as fh:
+        fh.write("PAUSED")
+    check(runs.code_fingerprint(pathlib.Path(r.work)) == first, "the copy of a project in a folder below does not change the fingerprint either")
+    check(subprocess.run(dirty, capture_output=True).returncode == 1, "nor does that one count as a change to commit")
+    near = os.path.join(r.work, "a", "x.conductor")
+    os.mkdir(near)
+    with open(os.path.join(near, "TOKEN-CAP-PAUSED.txt"), "w", encoding="utf-8") as fh:
+        fh.write("x")
+    check(runs.code_fingerprint(pathlib.Path(r.work)) != first and subprocess.run(dirty, capture_output=True).returncode == 0, "the same name in a folder of another name counts in both")
+    os.remove(os.path.join(near, "TOKEN-CAP-PAUSED.txt"))
     with open(os.path.join(r.work, ".conductor", "other.txt"), "w", encoding="utf-8") as fh:
         fh.write("x")
     check(clean == 1 and subprocess.run(dirty, capture_output=True).returncode == 0, "nor does it count as a change to commit; another file there does", clean)

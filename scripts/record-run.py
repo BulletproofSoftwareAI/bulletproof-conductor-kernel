@@ -245,6 +245,8 @@ _RELEASE_OUTPUT = re.compile(
 def _excluded(rel: str) -> bool:
     if _OUTBOX.match(rel) or _RELEASE_OUTPUT.fullmatch(rel):
         return True
+    if rel.endswith("/.conductor/TOKEN-CAP-PAUSED.txt"):  # of a project in a folder below
+        return True
     return any(rel == p.rstrip("/") or (p.endswith("/") and rel.startswith(p)) for p in FINGERPRINT_EXCLUDE)
 
 
