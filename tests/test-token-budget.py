@@ -294,46 +294,93 @@ def the_copy_for_a_status_page():
             held = denied(r.call())
         finally:
             os.umask(old)
-        return r, held, os.path.join(r.work, ".conductor", "token-cap-paused.json")
+        return r, held, os.path.join(r.work, ".conductor", "runs", "token-cap-paused.json")
 
     def mode(path):
         return os.lstat(path).st_mode & 0o777
 
-    for umask in (0o022, 0o077):
+    def read(path):
+        with contextlib.suppress(OSError, ValueError), open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    not_paused = {"paused": False}
+    for umask in (0o000, 0o022, 0o077):
         r, held, copy = paused(umask=umask)
-        with open(copy, encoding="utf-8") as fh:
-            got = json.load(fh)
         rec = r.data()["paused"]
-        check(held and got == {"paused": True, "since": rec["at"], "used": 5000, "cap": 1000}, f"a paused run has a copy with the figures only (umask {umask:03o})", got)
-        cache = os.path.join(r.work, ".conductor-cache")
-        check(mode(copy) == 0o644 and mode(os.path.dirname(copy)) == 0o755 and mode(os.path.join(cache, "TOKEN-CAP-PAUSED.txt")) == 0o600
-              and os.listdir(cache) == ["TOKEN-CAP-PAUSED.txt"], "others can read it, the note stays private, and nothing else is left")
+        check(held and read(copy) == {"paused": True, "since": rec["at"], "used": 5000, "cap": 1000}, f"a paused run has a copy with the figures only (umask {umask:03o})", read(copy))
+        cache, runs = os.path.join(r.work, ".conductor-cache"), os.path.dirname(copy)
+        check((mode(copy), mode(runs), mode(os.path.dirname(runs))) == (0o644, 0o755, 0o755) and mode(cache) == 0o700
+              and mode(os.path.join(cache, "TOKEN-CAP-PAUSED.txt")) == 0o600 and sorted(os.listdir(runs)) == [".gitignore", "token-cap-paused.json"],
+              "others can read it, the cache folder and its note stay private, and nothing else is left", oct(mode(cache)))
         r.start("resume")
-        check(os.path.exists(copy), "a resume that does not lift the pause keeps it")
+        check(read(copy)["paused"] is True, "a resume that does not lift the pause keeps it")
         r.start("resume --token-cap 200k")
-        check(not os.path.exists(copy) and r.err == "", "a resume that lifts it takes the copy away", r.err)
+        check(read(copy) == not_paused and r.err == "", "a resume that lifts it says so", r.err)
     r, held, copy = paused()
     time.sleep(0.05)
     r.start("new y")
+    check(read(copy)["paused"] is True, "a new run that has not begun leaves it, like the note")
     r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
     r.call()
-    check(not os.path.exists(copy), "so does a new run")
+    check(read(copy) == not_paused, "one that has begun does not")
 
-    def closed_cache(run):
-        os.mkdir(os.path.join(run.work, ".conductor-cache"), 0o700)
-    r, held, copy = paused(closed_cache)
-    check(os.path.exists(copy) and mode(os.path.join(r.work, ".conductor-cache")) == 0o700, "the cache folder stays closed")
+    r = Run(phase="2")
+    copy = os.path.join(r.work, ".conductor", "runs", "token-cap-paused.json")
+    r.call()
+    check(not os.path.exists(os.path.dirname(os.path.dirname(copy))), "a session outside a run writes nothing")
+    r.start()
+    r.call()
+    check(read(copy) == not_paused, "a run that is not paused says so from its first call on")
+    was = os.lstat(copy)
+    r.call()
+    check(os.lstat(copy).st_ino == was.st_ino, "and does not write it again")
+    for wrong in ("", "{", json.dumps({"paused": True})):
+        with open(copy, "w", encoding="utf-8") as fh:
+            fh.write(wrong)
+        r.call()
+        check(read(copy) == not_paused, f"something else there is put right: {wrong!r}")
+    os.remove(copy)
+    os.mkfifo(copy)
+    check(r.call() == {} and read(copy) == not_paused, "a pipe at its name holds nothing up")
+
+    r = Run(phase="2")
+    subprocess.run(["git", "init", "-q", r.work], check=True)
+    r.start()
+    r.call()
+    seen = subprocess.run(["git", "-C", r.work, "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True).stdout
+    check(seen == "?? conductor-state.json\n", "git does not see it, so the phase hook and a release gate find nothing uncommitted", seen)
+
+    # A damaged record of the pause: the pause holds, and only checked values are published.
+    good = {"at": "2026-12-29T12:00:00Z", "used": 5000, "cap": 1000}
+    for damage in ({}, {"at": "/Users/somebody/secret"}, {"at": 5}, {"at": None}, {"at": "2026-12-29T12:00:00Z\n/x"}, {"used": "/x"}, {"used": True}, {"used": -1},
+                   {"used": 1.5}, {"cap": [1]}, {"cap": None}, "at", "used", "cap", "all", "text"):
+        r, held, copy = paused()
+        with open(r.record(), encoding="utf-8") as fh:
+            rec = json.load(fh)
+        broken = dict(good, **damage) if isinstance(damage, dict) else {k: v for k, v in good.items() if damage not in (k, "all")}
+        rec["paused"] = "yes" if damage == "text" else {**broken, "phase": "2"}
+        with open(r.record(), "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        os.remove(copy)
+        still = denied(r.call("Agent"))
+        bad = set(good) if damage in ("all", "text") else {damage} if isinstance(damage, str) else set(damage)
+        want = {"paused": True, **{name: None if key in bad else good[key] for key, name in (("at", "since"), ("used", "used"), ("cap", "cap"))}}
+        check(held and still and read(copy) == want, f"a damaged record of the pause: still refused, nothing unchecked published: {damage!r}", (still, read(copy), r.err))
 
     def linked(run):
-        os.mkdir(os.path.join(run.dir, "other"))
+        os.mkdir(os.path.join(run.dir, "other"), 0o700)
         os.symlink(os.path.join(run.dir, "other"), os.path.join(run.work, ".conductor"))
-    r, held, copy = paused(linked)
-    other = os.path.join(r.dir, "other", "token-cap-paused.json")
-    check(held and not os.path.exists(other) and "was not written" in r.err, "a linked folder is not written to, one line says so, and the pause holds", r.err)
-    with open(other, "w", encoding="utf-8") as fh:
-        fh.write("mine")
-    r.start("resume --token-cap 200k")
-    check(os.path.exists(other) and "was not removed" in r.err and r.call("Agent") == {}, "nor is anything removed behind the link, and the run goes on", r.err)
+
+    def linked_runs(run):
+        os.mkdir(os.path.join(run.work, ".conductor"))
+        os.mkdir(os.path.join(run.dir, "other"), 0o700)
+        os.symlink(os.path.join(run.dir, "other"), os.path.join(run.work, ".conductor", "runs"))
+    for link in (linked, linked_runs):
+        r, held, copy = paused(link)
+        other = os.path.join(r.dir, "other")
+        check(held and os.listdir(other) == [] and mode(other) == 0o700 and "was not written" in r.err, "a linked folder is not touched, one line says so, and the pause holds", r.err)
+        r.start("resume --token-cap 200k")
+        check(os.listdir(other) == [] and r.call("Agent") == {}, "and the run goes on after a resume", r.err)
     r, held, copy = paused()
     target = os.path.join(r.dir, "target")
     with open(target, "w", encoding="utf-8") as fh:
@@ -342,13 +389,19 @@ def the_copy_for_a_status_page():
     os.symlink(target, copy)
     r.call("Agent")
     with open(target, encoding="utf-8") as fh:
-        check(fh.read() == "mine" and not os.path.islink(copy) and os.path.isfile(copy), "a link at its name is replaced, not followed")
+        check(fh.read() == "mine" and not os.path.islink(copy) and read(copy)["paused"] is True, "a link at its name is replaced, not followed")
 
-    spec = importlib.util.spec_from_file_location("record_run", os.path.join(ROOT, "scripts", "record-run.py"))
-    runs = importlib.util.module_from_spec(spec)
-    sys.modules["record_run"] = runs
-    spec.loader.exec_module(runs)
-    check(runs._excluded(".conductor/token-cap-paused.json") and not runs._excluded(".conductor/other.json"), "it does not make a recorded check look out of date")
+    def no_note(run):
+        os.makedirs(os.path.join(run.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt"))
+    r, held, copy = paused(no_note)
+    check(held and read(copy)["paused"] is True and r.err == "", "it does not depend on the private note", r.err)
+
+    def kept(run):
+        for name in (".conductor", ".conductor-cache"):
+            os.mkdir(os.path.join(run.work, name))
+            os.chmod(os.path.join(run.work, name), 0o750)
+    r, held, copy = paused(kept)
+    check(read(copy)["paused"] is True and [mode(os.path.join(r.work, n)) for n in (".conductor", ".conductor-cache")] == [0o750] * 2, "folders that were there keep their mode")
 
 
 def the_right_run():
@@ -552,7 +605,9 @@ def leaves_the_project_alone():
     for name in ("b" * 32, "other"):
         for file in ("token-use.json", "token-use.json.lock"):
             os.remove(os.path.join(folder, name, file))
-    check(sorted(os.listdir(r.work)) == before and os.path.exists(r.record()), "the count writes nothing in the project, so an older release gate finds nothing new", os.listdir(r.work))
+    found = sorted(os.listdir(r.work))
+    check(found == sorted([*before, ".conductor"]) and os.listdir(os.path.join(r.work, ".conductor")) == ["runs"] and os.path.exists(r.record()),
+          "the count writes nothing in the project but whether the run is paused, in the folder that git ignores", found)
 
 
 def a_long_pause():
@@ -757,6 +812,8 @@ def a_damaged_state_file():
         check(held and denied(r.call()), f"a state file that cannot be read does not lift the pause: {text!r}")
     os.remove(state)
     check(r.call() == {}, "a reset does")
+    with open(os.path.join(r.work, ".conductor", "runs", "token-cap-paused.json"), encoding="utf-8") as fh:
+        check(json.load(fh) == {"paused": False} and not os.path.exists(os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")), "and nothing goes on saying paused")
     r = Run(phase="2")
     r.start("new x --token-cap 100k")
     r.reply(10_000)

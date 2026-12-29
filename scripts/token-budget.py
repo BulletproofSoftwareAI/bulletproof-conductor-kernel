@@ -31,7 +31,8 @@ from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECORD, NOTE = "token-use.json", os.path.join(".conductor-cache", "TOKEN-CAP-PAUSED.txt")
-COPY = "token-cap-paused.json"  # in .conductor, for a status page that runs as another user
+COPY = "token-cap-paused.json"  # in .conductor/runs, for a status page that runs as another user
+MOMENT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # what now() writes
 FIELDS = ("cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "input_tokens")
 LABELS = ("re-read context", "new context", "new text", "uncached input")
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}
@@ -376,35 +377,48 @@ def note_of(event, where):
     return os.path.join(above(event.get("cwd") or ".", "conductor-state.json", "workflow-state.json") or where, NOTE)
 
 
-def copy_pause(note, paused=None):
-    """The figures of the pause in .conductor, for a reader that may not enter .conductor-cache; without `paused` they are taken away.
-    Written beside the note and moved into place; nothing is written or removed through a link. The pause holds without it."""
-    cache, opened, new = os.path.dirname(note), [], None
-    folder, flags = os.path.join(os.path.dirname(cache), ".conductor"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    if not paused and not os.path.lexists(os.path.join(folder, COPY)):
-        return
+def publish(event, where, paused=None):
+    """Whether the run is paused, for a reader that may not enter .conductor-cache: only checked figures, written in one step,
+    through no link. In .conductor/runs, which git ignores, because the file stays there during a run. Nothing that goes wrong
+    here reaches the hook's decision."""
+    opened, new, flags = [], None, os.O_RDONLY | os.O_DIRECTORY
     try:
-        if paused and not os.path.lexists(folder):
-            os.mkdir(folder)
-            os.chmod(folder, 0o755)  # whatever the umask is; a folder that was there keeps its mode
-        opened.append(os.open(folder, flags))
-        if not paused:
-            os.remove(COPY, dir_fd=opened[0])
-            return
-        opened.append(os.open(cache, flags))
+        doc = {"paused": bool(paused)}
+        if paused:
+            at, *figures = (paused.get(k) if isinstance(paused, dict) else None for k in ("at", "used", "cap"))
+            used_, cap = (n if type(n) is int and n >= 0 else None for n in figures)
+            doc.update(since=at if isinstance(at, str) and MOMENT.fullmatch(at) else None, used=used_, cap=cap)
+        opened.append(os.open(os.path.dirname(os.path.dirname(note_of(event, where))), flags))
+        for name in (".conductor", "runs"):
+            made = False
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, 0o755, dir_fd=opened[-1])
+                made = True
+            opened.append(os.open(name, flags | os.O_NOFOLLOW, dir_fd=opened[-1]))
+            if made:
+                os.fchmod(opened[-1], 0o755)  # whatever the umask is; a folder that was there keeps its mode
+        into = opened[-1]
+
+        def create(name):
+            return open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=into), "w", encoding="utf-8")
+        with contextlib.suppress(FileExistsError), create(".gitignore") as fh:  # as record-run.py writes it
+            fh.write("# recorded runs (scripts/record-run.py): evidence, not code\n*\n")
+        with contextlib.suppress(OSError, ValueError), open(os.open(COPY, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=into), encoding="utf-8") as fh:
+            if fh.read(1000) == json.dumps(doc):
+                return
         name = f".{COPY}.{os.urandom(8).hex()}"
-        with open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=opened[1]), "w", encoding="utf-8") as fh:
+        with create(name) as fh:
             new = name
-            json.dump({"paused": True, "since": paused["at"], "used": paused["used"], "cap": paused["cap"]}, fh)
+            fh.write(json.dumps(doc))
             os.fchmod(fh.fileno(), 0o644)
-        os.replace(new, COPY, src_dir_fd=opened[1], dst_dir_fd=opened[0])
+        os.replace(new, COPY, src_dir_fd=into, dst_dir_fd=into)
         new = None
-    except OSError as exc:
-        print(f"token-budget: .conductor/{COPY} was not {'written' if paused else 'removed'}: {exc.strerror}", file=sys.stderr)
+    except Exception as exc:
+        print(f"token-budget: .conductor/runs/{COPY} was not written: {getattr(exc, 'strerror', None) or type(exc).__name__}", file=sys.stderr)
     finally:
         with contextlib.suppress(OSError):
             if new:
-                os.remove(new, dir_fd=opened[1])
+                os.remove(new, dir_fd=opened[-1])
         for fd in opened:
             os.close(fd)
 
@@ -412,19 +426,19 @@ def copy_pause(note, paused=None):
 def write_note(event, where, facts, again, paused):
     note = note_of(event, where)
     with contextlib.suppress(OSError):  # the pause holds without the note
-        os.makedirs(os.path.dirname(note), exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(os.path.dirname(note), 0o700)
         if not os.path.islink(os.path.dirname(note)):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
                          f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
-            copy_pause(note, paused)
+    publish(event, where, paused)
 
 
 def drop_note(event, where):
-    note = note_of(event, where)
     with contextlib.suppress(OSError):
-        os.remove(note)
-    copy_pause(note)
+        os.remove(note_of(event, where))
+    publish(event, where)
 
 
 def unpause(rec, event, where):
@@ -606,6 +620,8 @@ def cmd_guard(event):
                 if not rec["paused"]:
                     drop_note(event, where)  # of the run before this one
         if closed(rec, state, event):
+            if rec.get("paused"):  # reset by the user
+                drop_note(event, where)
             return
         count(rec, state, event)
         rec["done"] = finished(state) and not rec["paused"]
@@ -622,7 +638,11 @@ def cmd_guard(event):
             deny("A nested session cannot set the token cap: only the user raises it, with --token-cap in a prompt of their own.")
             return
         bound = limit - (reserve(limit) if tool in STARTS else 0)
+        if rec["paused"] and not isinstance(rec["paused"], dict):  # damaged, and still a pause
+            rec["paused"] = {"at": None}
         if not rec["paused"] and (not limit or total < bound):
+            if state and not os.path.lexists(note_of(event, where)):
+                publish(event, where)
             if state and not agent and escalate(rec, state, limit, tool):  # an agent's is given at the conductor's next call
                 return
             if limit and total >= 0.8 * limit and not (rec.get("warned") if agent else rec.get("told")):

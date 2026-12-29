@@ -6,7 +6,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Fixed
 
-- **A status page that runs as another user can see that a run is paused at its token cap.** The note of the pause is in `.conductor-cache/`, which only its owner can enter. While a run is paused there is now also `.conductor/token-cap-paused.json`, readable by others, with only the time of the pause, the tokens used and the cap. A resume that lifts the pause, or a new run, removes it. `.conductor-cache/` stays closed. The code fingerprint of recorded checks leaves the file out; the phase hook counts it as an uncommitted change while the run is paused ([`docs/TOKEN-BUDGET.md`](docs/TOKEN-BUDGET.md)).
+- **A status page that runs as another user can see whether a run is paused at its token cap.** The note of the pause is in `.conductor-cache/`, which only its owner can enter. A run now also keeps `.conductor/runs/token-cap-paused.json`, readable by others: `{"paused": false}`, or during a pause its time, the tokens used and the cap. Git ignores that folder. A damaged record of the pause, or a file that cannot be written, does not lift the pause ([`docs/TOKEN-BUDGET.md`](docs/TOKEN-BUDGET.md)).
+- `.conductor-cache/` is closed to others (0700) also when the token budget is the first to create it. One that is there keeps its mode.
 
 ## 0.7.0 — 2026-12-29
 
