@@ -2,7 +2,7 @@
 """tests/test-efficiency-guard.py: the token-saving hook, run the way hooks.json runs it (MC-1, MC-2).
 
 It moves agents of a headless workflow to the foreground. Its rule for Bash (a command that only sleeps and looks) is tested
-here by giving the same command a Bash event; hooks.json does not register it for Bash.
+here by giving the same command a Bash event; hooks.json starts it for Bash with the same command.
 """
 
 import glob
@@ -73,11 +73,15 @@ def refused(command, **more):
 
 
 for command in ("sleep 60; cat x", "sleep 60", "sleep 5m && tail -n 5 out.log | grep -c done", "sleep 540; ls -la docs 2>/dev/null; git log --oneline | head -3",
-                "cat x\nsleep 6\nsleep 6\ncat x", "/bin/sleep 30; ps aux 2>&1 | grep agent"):
+                "cat x\nsleep 6\nsleep 6\ncat x", "/bin/sleep 30; ps aux 2>&1 | grep agent",
+                "sleep 60; date -u +%T; sort -k 2 x | uniq -c; sed -n 1,5p x; git log --oneline"):
     check(refused(command), f"main session: refused, it only sleeps and looks: {command!r}")
 check(refused("sleep 60; cat x", entry="cli") and refused("sleep 60; cat x", permission_mode="auto"), "also in an interactive session and in auto mode")
 for command in ("npm test", "sleep 2; cat server.log", "until [ -f done ]; do sleep 5; done", "while sleep 30; do cat x; done", "sleep 60; npm test", "sleep 20; curl -sf localhost:1/healthz",
-                "sleep 60; echo ok > done", "sleep 60; sed -i s/a/b/ x", "sleep 60 & cat x", "sleep $(cat n); cat x", "echo 'sleep 60; cat x'", "sleep 60; cat 'open", "git commit -m 'sleep 60'"):
+                "sleep 60; echo ok > done", "sleep 60; sed -i s/a/b/ x", "sleep 10 && sort -o sorted.txt input.txt", "sleep 60; sort -uo out in", "sleep 60; sort --output=out in",
+                "sleep 60; sort --outp out in", "sleep 60; uniq in out", "sleep 60; sed -n 'w out' in", "sleep 60; sed s/a/b/w x", "sleep 60; awk '{print > \"out\"}' in", "sleep 60; git diff --output=out",
+                "sleep 60; git log -p --output out", "sleep 60; rg --pre ./run x", "sleep 60; date 010100002030", "sleep 60; date -s 12:00", "sleep 60; jobs -x ./run", "sleep 60; file -C -m magic",
+                "sleep 60 & cat x", "sleep $(cat n); cat x", "echo 'sleep 60; cat x'", "sleep 60; cat 'open", "git commit -m 'sleep 60'"):
     check(hook("Bash", {"command": command}) == {}, f"left alone: {command!r}")
 check(hook("Bash", {"command": "sleep 60; cat x"}, agent_id="a", agent_type="conductor-dev:conductor-builder") == {}, "left alone: an agent that waits for its own command")
 check(hook("Bash", {"command": "sleep 60; cat x", "run_in_background": True}) == {}, "left alone: a command in the background")
@@ -111,6 +115,7 @@ for path in ("CHANGELOG.md", "docs/EFFICIENCY.md", "skills/workflow-reference/SK
 check("performance(sized)" not in texts and "short concurrency" not in texts and "- `conductor-performance` agent: Load tests" in texts,
       "the performance phase is the full one: no text names a check that conductor-dev does not ship")
 check("Every figure includes the full performance phase" in texts, "the savings are stated with the full performance phase")
+check("polling is only discouraged" not in texts and "refused, in headless and in interactive sessions" in texts, "EFFICIENCY.md says that a polling shell command is refused in an interactive session too")
 check("Agent SDK sessions that a person attends" in texts, "EFFICIENCY.md names attended SDK sessions, which the hook leaves alone")
 
 # Every place that limits what a dispatch passes on: L1, L2 and the fresh context list; the rows MONITOR, APPROACHING, CRITICAL.

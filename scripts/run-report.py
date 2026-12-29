@@ -10,8 +10,10 @@ It reads Claude Code's transcripts of the run (the sessions in the record of tok
   - turns of the main session that only slept and looked (the rule of efficiency-guard.py),
   - every document an agent wrote, with the agents that read it afterwards, and those that nobody read.
 
-It only reads and changes no gate. It does not see a document written by a shell command or a script, and takes a shell command
-that names a document for a reader. Paths outside the project are left out. What cannot be read is "unknown", never zero.
+It only reads and changes no gate. It counts the replies that token-budget.py counted for this run: not what a session did before
+it joined, nor after the end. A call that failed, or whose result is not there, wrote and read nothing. It does not see a document
+written by a shell command or a script, and takes a shell command that names a document for a reader. Paths outside the project are
+left out. When a transcript is missing or cannot be read, all but the gates is "unknown".
 """
 
 import contextlib
@@ -27,7 +29,7 @@ DOCUMENTS = (".md", ".txt", ".rst", ".html", ".pdf", ".json", ".yaml", ".yml")
 NO_DOCUMENT = {"conductor-state.json", "workflow-state.json", "BRD-tracker.json", "claude_progress.txt", "feature_list.json", "package.json", "package-lock.json",
                "tsconfig.json", "requirements.txt"}  # the state of the run and files that programs read
 FOR_PEOPLE = {"README.md", "CHANGELOG.md", "SUMMARY.md", "OPEN-ITEMS.md", "COMPLIANCE-OVERVIEW.md", "LICENSE.txt"}  # an agent need not read them
-SKIPPED = ("skipped", "unavailable", "error")
+SKIPPED = ("skipped", "skip", "unavailable", "error")
 
 
 def load(name):
@@ -44,20 +46,22 @@ def plain(value, limit=200):
 def skipped_gates(state):
     """[{gate, status, reason}] for each gate that the state file shows as not run."""
     found = []
+    entries = [one for one in state.get("skipped_gates") if isinstance(one, dict) and one.get("gate")] if isinstance(state.get("skipped_gates"), list) else []
+    reasons = {plain(one["gate"], 80): one.get("reason") for one in entries}
 
-    def add(gate, status, reason):
-        found.append({"gate": plain(gate, 80), "status": plain(status, 60), "reason": plain(reason) or "no reason recorded"})
+    def add(gate, status, reason, otherwise="no reason recorded"):
+        found.append({"gate": plain(gate, 80), "status": plain(status, 60), "reason": plain(reason or reasons.get(plain(gate, 80)) or "") or otherwise})
 
     hardening = state.get("hardening") if isinstance(state.get("hardening"), dict) else {}
-    if str(hardening.get("status")).startswith("skipped"):
+    if str(hardening.get("status")).startswith("skip"):
         where = f" ({plain(hardening['resolved_url'], 100)})" if hardening.get("resolved_url") else ""
-        add("hardening", hardening["status"], f"{hardening.get('reason') or 'no reason recorded'}{where}")
+        add("hardening", hardening["status"], f"{hardening.get('reason') or reasons.get('hardening') or 'no reason recorded'}{where}")
     review = state.get("adversarialReview") if isinstance(state.get("adversarialReview"), dict) else {}
     if str(review.get("geminiStatus")).lower() in SKIPPED:
-        add("adversarial review, second model", review["geminiStatus"], review.get("geminiReason") or "the reviewer did not run")
+        add("adversarial review, second model", review["geminiStatus"], review.get("geminiReason"), "the reviewer did not run")
     status = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     for gate, value in status.items():
-        if value == "skipped":
+        if value in ("skipped", "skip"):
             add(gate, value, "")
     last = {}
     for one in state.get("gemini_validations") if isinstance(state.get("gemini_validations"), list) else []:
@@ -67,8 +71,8 @@ def skipped_gates(state):
         if one.get("verdict") == "ERROR":
             add(f"validation of {one.get('agent_validated')}", "ERROR", one.get("summary") or "no verdict")
     named = {one["gate"] for one in found}
-    for one in state.get("skipped_gates") if isinstance(state.get("skipped_gates"), list) else []:
-        if isinstance(one, dict) and one.get("gate") and plain(one["gate"], 80) not in named:
+    for one in entries:
+        if plain(one["gate"], 80) not in named:
             add(one["gate"], one.get("status") or "skipped", one.get("reason") or "")
     return found
 
@@ -82,7 +86,7 @@ def name_of(path, main):
 
 
 def entries(path):
-    with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             with contextlib.suppress(ValueError):
                 entry = json.loads(line)
@@ -90,22 +94,23 @@ def entries(path):
                     yield entry
 
 
-def read_run(files, project, since, polls, refused):
-    """Agents, tokens per model, polls and document events of the transcripts [(path, its main)]."""
-    agents, models, events, seen, polled = [], {}, [], set(), {}
+def read_run(files, project, counted, polls, refused):
+    """Agents, tokens per model, polling turns and document events of the transcripts [(path, its main)]. counted: {id of a reply: whether it is the run's}."""
+    agents, models, events, seen, waiting, replies = [], {}, [], set(), {}, {}
     for path, main in files:
         who = {"agent": name_of(path, main), "id": os.path.basename(path)[:-len(".jsonl")], "models": [], "turns": 0, "peak_context": 0}
         for entry in entries(path):
             message, at = entry["message"], str(entry.get("timestamp") or "")
-            if since and at and at[:19] < since[:19]:
-                continue  # earlier work of the same session
             blocks = [b for b in message.get("content") if isinstance(b, dict)] if isinstance(message.get("content"), list) else []
             for block in blocks:
-                if block.get("type") == "tool_result" and block.get("tool_use_id") in polled and refused in json.dumps(block.get("content")):
-                    polled[block["tool_use_id"]] = True
-            if entry.get("type") != "assistant":
-                continue
+                call = waiting.pop(str(block.get("tool_use_id")), None) if block.get("type") == "tool_result" else None
+                if call and call["poll"] and refused in json.dumps(block.get("content")):
+                    replies[call["reply"]]["refused"] = True
+                elif call and call["did"] and block.get("is_error") is not True:
+                    events.append((at, *call["did"]))
             usage, key = message.get("usage"), message.get("id")
+            if entry.get("type") != "assistant" or not counted.get(key):
+                continue
             if isinstance(usage, dict) and key and key not in seen:
                 seen.add(key)
                 sent = sum(int(usage.get(f) or 0) for f in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
@@ -120,20 +125,22 @@ def read_run(files, project, since, polls, refused):
                 if block.get("type") != "tool_use" or not call or call in seen:
                     continue
                 seen.add(call)
-                given = block.get("input") if isinstance(block.get("input"), dict) else {}
+                given, did, poll = block.get("input") if isinstance(block.get("input"), dict) else {}, None, False
                 if block.get("name") == "Bash":
                     command = str(given.get("command") or "")
-                    if path == main and given.get("run_in_background") is not True and polls(command):
-                        polled[call] = False
-                    events.append((at, who["id"], who["agent"], "command", command))
+                    poll = path == main and given.get("run_in_background") is not True and polls(command)
+                    did = (who["id"], who["agent"], "command", command)
                 elif block.get("name") in ("Write", "Edit", "MultiEdit", "Read") and given.get("file_path"):
                     full = os.path.realpath(os.path.join(project, str(given["file_path"])))
                     if full.startswith(project + os.sep):
-                        events.append((at, who["id"], who["agent"], "read" if block["name"] == "Read" else "write", os.path.relpath(full, project)))
+                        did = (who["id"], who["agent"], "read" if block["name"] == "Read" else "write", os.path.relpath(full, project))
+                waiting[str(call)] = {"did": did, "poll": poll, "reply": key}
+                reply = replies.setdefault(key, {"only": True, "refused": False})
+                reply["only"] = reply["only"] and poll
         if who["turns"]:
             who["over_cap"] = who["peak_context"] > CONTEXT_CAP
             agents.append(who)
-    return agents, models, list(polled.values()), events
+    return agents, models, [reply["refused"] for reply in replies.values() if reply["only"]], events
 
 
 def is_document(path):
@@ -166,15 +173,23 @@ def report():
     rec, state = budget.peek(where), budget.read_state({})
     if rec.get("before") and not budget.own_state({}, rec):
         rec = rec["before"]
-    sessions, files = rec.get("sessions") or {}, []
+    sessions, files, whole = rec.get("sessions") or {}, [], True
     base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"), "projects")
     for session in sessions:
-        for main in budget.glob.glob(f"{budget.glob.escape(base)}/*/{budget.glob.escape(session)}.jsonl"):
+        mains = budget.glob.glob(f"{budget.glob.escape(base)}/*/{budget.glob.escape(session)}.jsonl")
+        whole = whole and bool(mains)
+        for main in mains:
             files += [(path, main) for path in budget.transcripts(main)]
+            for folder in (main[:-len(".jsonl")], os.path.join(main[:-len(".jsonl")], "subagents")):
+                whole = whole and (not os.path.isdir(folder) or os.access(folder, os.R_OK | os.X_OK))
     out = {"gates_not_run": skipped_gates(state), "transcripts": len(files)}
-    if not files:
-        return {**out, "agents": None, "models": None, "polls": None, "documents": None, "unread": None}
-    agents, models, polled, events = read_run(files, where, str(rec.get("started") or ""), guard.polls, guard.REFUSED)
+    agents, unknown = [], "no transcript of this run was found" if not files else "a transcript of this run is missing or cannot be read"
+    if files and whole:
+        with contextlib.suppress(OSError):
+            agents, models, polled, events = read_run(files, where, rec.get("seen") or {}, guard.polls, guard.REFUSED)
+            unknown = "token-budget.py has counted nothing of this run"
+    if not agents:
+        return {**out, "unknown": unknown, "agents": None, "models": None, "polls": None, "documents": None, "unread": None}
     papers = documents(events)
     return {**out, "agents": agents, "models": models, "polls": {"made": polled.count(False), "refused": polled.count(True)}, "documents": papers,
             "unread": [row["path"] for row in papers if not row["readers"] and not row["for_people"]]}
@@ -187,7 +202,7 @@ def show(out):
     if not out["gates_not_run"]:
         print("The state file names none.")
     if out["agents"] is None:
-        print("\nAgents, models, polling and documents: unknown (no transcript of this run was found).")
+        print(f"\nAgents, models, polling and documents: unknown ({out['unknown']}).")
         return
     print(f"\n## Agents\n\n| Agent | Model | Turns | Largest context | Over {CONTEXT_CAP:,} |\n|---|---|---|---|---|")
     for who in out["agents"]:

@@ -7,9 +7,8 @@ Every model turn re-sends the whole conversation, so a run costs mostly turns ×
 Foreground agents sent in one message run at the same time. The call returns when they are done and costs no turn.
 
 - **Headless runs (`claude -p`, the Agent SDK without a person attending): polling between the conductor and its agents is prevented.** The hook `scripts/efficiency-guard.py` changes every agent dispatch in a conductor workflow to a foreground one, so there is nothing to wait for. It changes the dispatch and denies none, it is not a security control, and on an internal error the call goes through unchanged.
-- **Everywhere else polling is only discouraged,** by the prompt (`lib/dispatcher-core.md` §2.10): in interactive sessions, in Agent SDK sessions that a person attends, in auto permission mode (Claude Code can refuse a call that a hook changed), for forks, and inside an agent that waits for its own command. An interactive session has less reason to poll: Claude Code wakes it when a background agent is done. The hook leaves it alone because it could change nothing there: by default (fork mode) an interactive session starts every agent in the background and ignores a request to wait (tested on 2.1.354).
-
-- **A shell command that only polls is refused.** In a conductor workflow `scripts/efficiency-guard.py` also refuses a shell command of the main session that only sleeps and looks (`sleep 60; cat out.log`), with the text what to do instead. A loop that ends by itself, a background command, an agent's command and anything that does work are left alone. A poll written in another way goes through. The report below counts such turns.
+- **Everywhere else the hook leaves agents alone,** and only the prompt (`lib/dispatcher-core.md` §2.10) asks not to wait for them by polling: in interactive sessions, in Agent SDK sessions that a person attends, in auto permission mode (Claude Code can refuse a call that a hook changed), for forks, and inside an agent that waits for its own command. An interactive session has less reason to poll: Claude Code wakes it when a background agent is done. The hook does not move its agents to the foreground because that would change nothing: by default (fork mode) an interactive session starts every agent in the background and ignores a request to wait (tested on 2.1.354).
+- **A shell command that only polls is refused, in headless and in interactive sessions.** In a conductor workflow `scripts/efficiency-guard.py` also refuses a shell command of the main session that only sleeps and looks (`sleep 60; cat out.log`), with the text what to do instead. A loop that ends by itself, a background command, an agent's command and anything that does work or writes a file (`sort -o`) are left alone. A poll written in another way goes through. The report below counts such turns.
 
 ## 2. A context cap of 150,000 tokens
 
@@ -33,7 +32,7 @@ Without it nothing caps the orchestrator; the run works, but costs more. To make
 - turns of the main session that only slept and looked,
 - each document that an agent wrote, who read it afterwards, and those that nobody read.
 
-It only reads. A document written by a shell command is not seen. A shell command that names a document counts as a reader, so "read" can be too high. An unread document is a question, not a fault: files for people, such as the README, are marked. Without a transcript the report says "unknown".
+It only reads. It counts the replies that `token-budget.py` counted for the run, so not what a session did before it joined the run or after the end; of a run that was started with a version before 0.7.0, earlier work of its sessions can be in it. A call that failed wrote and read nothing. A document written by a shell command is not seen. A shell command that names a document counts as a reader, so "read" can be too high. An unread document is a question, not a fault: files for people, such as the README, are marked. When a transcript is missing or cannot be read, the report says "unknown" for all but the gates.
 
 ## What it saves
 

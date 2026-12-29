@@ -46,7 +46,8 @@ This division is a judgment from three runs, and other tiers use the same one be
 
 - The estimate prints the budgets, and the conductor writes them into the state file (`token_budget.by_phase`). The hook works them out itself and does not read them from there.
 - The first time a phase goes over its budget, the conductor gets an `ESCALATE` with the figures, at its next tool call. An agent at work is not interrupted.
-- **With a person there,** no new agent starts until you answered the question "Phase budget" or typed a message. Everything else goes on.
+- **With a person there,** no new agent starts until you answered the question "Phase budget" or typed a message, in a session of the run. That holds in the next phase too. Everything else goes on.
+- What is used before the state file names a phase has no budget. The report shows it as `start`.
 - **Unattended,** nothing waits: the report names the phase, and the cap still holds.
 - It skips no check, and going over a phase budget is no failure.
 

@@ -214,6 +214,9 @@ jobs:
       - name: One run per folder, and the phase on record counts only for its run (the job gate-contract has the other part)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-one-run.py alone
+      - name: A state file reached through a link
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-linked-state.py
       - name: Design gate (failing tests before Phase 3 code, passing after it, accepted plans, closed findings)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-design-gate.py

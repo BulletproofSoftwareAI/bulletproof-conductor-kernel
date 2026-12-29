@@ -37,23 +37,36 @@ def state(**fields):
         json.dump({"tier": "STANDARD", "current_phase": {"number": 3}, **fields}, fh)
 
 
-def turn(agent=None, kind="", model="model-a", context=1000, tool=None, year="2099", result=None, **given):
-    """One reply with one tool call. Transcripts repeat a reply on several lines; so does this."""
+def turn(agent=None, kind="", model="model-a", context=1000, tool=None, year="2099", result="done", error=False, more=(), session="s1", **given):
+    """One reply with one tool call, and `more` of them: (tool, input). Transcripts repeat a reply on several lines; so does this."""
     clock[0] += 1
     n = clock[0]
-    path = MAIN if agent is None else os.path.join(MAIN[:-len(".jsonl")], "subagents", f"agent-{agent}.jsonl")
+    main = MAIN.replace("s1.jsonl", session + ".jsonl")
+    path = main if agent is None else os.path.join(main[:-len(".jsonl")], "subagents", f"agent-{agent}.jsonl")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if agent and kind:
         with open(path[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as fh:
             json.dump({"agentType": kind}, fh)
     at = f"{year}-01-01T{n // 60:02d}:{n % 60:02d}:00.000Z"
     content = [{"type": "tool_use", "id": f"t{n}", "name": tool, "input": given}] if tool else [{"type": "text", "text": "x"}]
+    content += [{"type": "tool_use", "id": f"t{n}-{i}", "name": name, "input": what} for i, (name, what) in enumerate(more)]
     entry = {"type": "assistant", "timestamp": at, "message": {"id": f"m{n}", "model": model, "content": content,
              "usage": {"input_tokens": 1, "cache_read_input_tokens": context - 1, "cache_creation_input_tokens": 0, "output_tokens": 10}}}
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(2 * (json.dumps(entry) + "\n"))
-        if result:
-            fh.write(json.dumps({"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": result}]}}) + "\n")
+        for call in content if result else ():
+            if call["type"] == "tool_use":
+                fh.write(json.dumps({"type": "user", "timestamp": at, "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": call["id"], "content": result, "is_error": error}]}}) + "\n")
+
+
+def report():
+    run("token-budget.py", "report")  # counts the run, as the conductor does before it asks for this report
+    return json.loads(run("run-report.py", "--json"))
+
+
+def hook(session):
+    run("token-budget.py", "guard", given={"hook_event_name": "PreToolUse", "session_id": session, "cwd": WORK, "transcript_path": MAIN.replace("s1.jsonl", session + ".jsonl"), "tool_name": "Bash", "tool_input": {}})
 
 
 # Without a record: unknown, not zero, and the gates are still named.
@@ -68,6 +81,10 @@ check("adversarial review, second model: UNAVAILABLE" in text and "post_qa: skip
 check("validation of y: ERROR: no answer" in text and "validation of x" not in text, "a validation without a verdict is named, one that was repeated with a verdict is not", text)
 check(text.count("gate skipped: hardening") == 1 and "post_ciso" not in text and "post_architect" not in text, "each once, and no gate that passed or is still to come", text)
 check("unknown (no transcript" in text and json.loads(run("run-report.py", "--json"))["agents"] is None, "without a transcript the rest is unknown, not zero")
+state(verification_status={"post_qa": "skipped", "post_ciso": "skip"}, skipped_gates=[{"gate": "post_qa", "reason": "test lab unavailable"}])
+text = run("run-report.py")
+check("post_qa: skipped: test lab unavailable" in text and text.count("post_qa") == 1, "a skipped gate has the reason that the state records elsewhere", text)
+check("post_ciso: skip: no reason recorded" in text, "the older status skip counts too", text)
 state()
 check("The state file names none." in run("run-report.py"), "no skipped gate, none named")
 
@@ -87,7 +104,7 @@ for name in ("conductor-state.json", ".conductor/design.json", "src/app.py", "/e
 turn("b", "conductor-dev:conductor-builder", context=150_000, tool="Read", file_path="docs/PLAN.md")
 turn("b", tool="Bash", command="sleep 60; cat docs/LOGGED.md")
 turn("b", tool="Bash", command="ls docs/NOTES.md.bak old-docs/NOTES.md")
-out = json.loads(run("run-report.py", "--json"))
+out = report()
 rows = {row["path"]: row for row in out["documents"]}
 check(set(rows) == {"docs/PLAN.md", "docs/NOTES.md", "docs/LOGGED.md", "README.md"}, "documents only: no state, no record, no code, nothing outside the project or before the run", sorted(rows))
 check(rows["docs/PLAN.md"]["readers"] == ["conductor-dev:conductor-builder"] and rows["docs/PLAN.md"]["writers"] == ["conductor-dev:conductor-architect"],
@@ -102,6 +119,55 @@ check(out["models"] == {"model-a": 3 * 1010 + 150_010 + 2 * 1010, "model-b": 160
 text = run("run-report.py")
 check("docs/NOTES.md: written by conductor-dev:conductor-architect; read by NOBODY" in text and "README.md: written by conductor-dev:conductor-architect; read by for people" in text
       and "| conductor-dev:conductor-architect | model-b | 9 | 160,000 | YES |" in text and "only slept and looked: 1 (and 1 refused)" in text, "the text says the same", text)
+
+# A reply is a turn, however many calls it makes.
+wait = {"command": "sleep 10; ls"}
+turn(tool="Bash", **wait, more=[("Bash", wait)])
+turn(tool="Bash", **wait, more=[("Write", {"file_path": os.path.join(WORK, "docs", "MORE.md")})])
+turn(tool="Bash", **wait, more=[("Bash", wait)], result="POLLING REFUSED: nothing ran.", error=True)
+out = report()
+check(out["polls"] == {"made": 2, "refused": 2}, "two polls in one reply are one turn, and a reply that also writes is none", out["polls"])
+
+# What failed did nothing.
+turn("a", tool="Write", file_path=os.path.join(WORK, "docs", "DENIED.md"), model="model-b", result="permission denied", error=True)
+turn("a", tool="Write", file_path=os.path.join(WORK, "docs", "OPEN.md"), model="model-b", result=None)
+turn("b", tool="Read", file_path=os.path.join(WORK, "docs", "NOTES.md"), result="permission denied", error=True)
+turn("b", tool="Bash", command="cat docs/NOTES.md", result="permission denied", error=True)
+out = report()
+check(not {"docs/DENIED.md", "docs/OPEN.md"} & {row["path"] for row in out["documents"]}, "a refused write, or one without a result, wrote nothing", out["documents"])
+check("docs/NOTES.md" in out["unread"], "a refused read read nothing", out["unread"])
+
+# A second session: only what it did after it joined, and nothing after the end of the run.
+before = out["models"]
+turn(session="s2", tool="Write", file_path=os.path.join(WORK, "docs", "UNRELATED.md"), model="model-c")
+state(run_mode={"mode": "interactive", "session_id": "s2"})
+hook("s2")
+turn(session="s2", tool="Write", file_path=os.path.join(WORK, "docs", "JOINED.md"), model="model-d")
+out = report()
+paths = {row["path"] for row in out["documents"]}
+check("model-c" not in out["models"] and "docs/UNRELATED.md" not in paths, "what a session did before it joined is not the run's", (out["models"], paths))
+check(out["models"].get("model-d") == 1010 and "docs/JOINED.md" in paths, "what it did afterwards is", (out["models"], paths))
+state(run_mode={"mode": "interactive", "session_id": "s2"}, workflow_status="completed")
+hook("s2")
+turn(session="s2", tool="Write", file_path=os.path.join(WORK, "docs", "LATER.md"), model="model-e")
+hook("s2")
+out = report()
+check("model-e" not in out["models"] and "docs/LATER.md" not in {row["path"] for row in out["documents"]} and out["models"] == {**before, "model-d": 1010},
+      "nor is what came after the end", out["models"])
+
+# Unknown is not zero.
+other = MAIN.replace("s1.jsonl", "s2.jsonl")
+for what in ("unreadable", "missing"):
+    if what == "unreadable":
+        os.chmod(other, 0)
+    else:
+        os.rename(other, other + ".gone")
+    if what == "missing" or not os.access(other, os.R_OK):  # root can read everything
+        out, text = json.loads(run("run-report.py", "--json")), run("run-report.py")
+        check(out["agents"] is out["models"] is out["polls"] is out["unread"] is None and "unknown (a transcript of this run is missing or cannot be read)" in text,
+              f"with a transcript {what}, agents, models, polls and documents are unknown", text)
+    if what == "unreadable":
+        os.chmod(other, 0o600)
 
 print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)

@@ -1030,7 +1030,14 @@
     "open_decisions": {
       "type": "array",
       "description": "Questions that wait for an answer: a text, or an object with id and question. An answered one moves to decisions.",
-      "items": { "type": ["string", "object"] }
+      "items": {
+        "type": ["string", "object"],
+        "required": ["id", "question"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "question": { "type": "string", "minLength": 1 }
+        }
+      }
     },
     "releases": {
       "type": "array",

@@ -13,7 +13,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Fixed
 
-- **A state file reached through a link is judged by the record of the real file.** With the state file in one folder linked to the one in another, the phase hook kept a second phase record beside the link, and looked for a second run and for uncommitted changes only there. It now keeps one record, beside the real file, and checks both folders. A phase record beside such a link is no longer read, so the next write through it may be judged from the first phase again.
+- **A state file reached through a link is judged by the record of the real file.** With the state file in one folder linked to the one in another, the phase hook kept a second phase record beside the link, and looked for a second run and for uncommitted changes only there. It now keeps one record, beside the real file, and checks both folders. Of a record that an older version left beside such a link, only the evidence that phase 6 was entered still counts, so the next write through the link is judged from the first phase again. The state file that was just written through the link is no uncommitted work.
 - **Very many audit alerts at once are shown.** The hook then said that the text of the alert could not be read. It shows the first three.
 
 ## 0.6.2 — 2026-12-29

@@ -151,6 +151,10 @@ else:
         ("decisions", {"D-5": {"choice": 3}}, "a decision whose choice is not text"),
         ("releases", [{"summary": "Sign in"}], "a release without a version"),
         ("skipped_gates", [{"gate": "hardening"}], "a skipped gate without a reason"),
+        ("open_decisions", [{}], "an open decision without id and question"),
+        ("open_decisions", [{"id": "D-7"}], "an open decision without a question"),
+        ("open_decisions", [{"question": "Which provider?"}], "an open decision without an id"),
+        ("open_decisions", [{"id": "", "question": ""}], "an open decision with empty ones"),
     ]
     for key, value, what in bad_cases:
         doc = dict(good, **{key: value})

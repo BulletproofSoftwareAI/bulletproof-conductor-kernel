@@ -16,8 +16,10 @@ import sys
 
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}
 LOOKS = {"cat", "tail", "head", "ls", "wc", "grep", "egrep", "fgrep", "rg", "stat", "ps", "pgrep", "jobs", "date", "echo", "printf", "pwd", "true", "du", "test", "[",
-         "sed", "awk", "jq", "cut", "sort", "uniq", "tr", "file", "cd"}
+         "sed", "jq", "cut", "sort", "uniq", "tr", "cd"}
 LOOKS_GIT = {"log", "status", "diff", "show"}
+# An argument with which a program of LOOKS, or git, writes a file, starts a program or sets something. Too wide is right here: such a command is left alone.
+DOES = {"sort": r"-[^-]*o|--[oc]", "git": r"--ou|--ext|--textconv", "rg": r"--pre|--hostname", "jobs": r"-", "date": r"(?!\+|-u$)"}
 SHORTEST = 10  # seconds: a shorter sleep is a pause for something just started, not a poll
 REFUSED = "POLLING REFUSED"
 INSTEAD = (REFUSED + ": nothing ran. This command only sleeps and looks, and every such turn re-sends the whole conversation. For agents: start them in the "
@@ -47,6 +49,19 @@ def in_workflow(event):
         here = os.path.dirname(here)
 
 
+def looks(name, rest):
+    """Whether a command only reads. When in doubt it does not."""
+    if name == "git":
+        known = bool(rest) and rest[0] in LOOKS_GIT
+    elif name == "sed":  # only "print these lines": its scripts can write files
+        known = len(rest) > 1 and rest[0] == "-n" and bool(re.fullmatch(r"[\d,$]+p", rest[1])) and not any(word.startswith("-") for word in rest[2:])
+    elif name == "uniq":  # a second file name is the one it writes
+        known = sum(not word.startswith("-") for word in rest) < 2
+    else:
+        known = name in LOOKS
+    return known and not (name in DOES and any(re.match(DOES[name], word) for word in rest))
+
+
 def polls(command):
     """Whether a shell command only sleeps (SHORTEST seconds or more in all) and looks. When in doubt it does not."""
     text = re.sub(r"\d?>\s*/dev/null|\d>&\d", " ", str(command)).replace("\n", " ; ")
@@ -74,8 +89,7 @@ def polls(command):
                 if not time:
                     return False
                 slept += float(time[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[time[2]]
-        elif not (name in LOOKS and not (name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in rest))
-                  or name == "git" and rest and rest[0] in LOOKS_GIT):
+        elif not looks(name, rest):
             return False
     return slept >= SHORTEST
 

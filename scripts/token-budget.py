@@ -224,9 +224,11 @@ def peek(where):
 
 def skip(rec, event):
     """Read on without counting: these tokens are not the run's. Their ids are kept, so that a copy in a later file (a fork) is known."""
-    kept = json.dumps(rec["phases"])
+    kept, known = json.dumps(rec["phases"]), set(rec["seen"])
     count(rec, {}, event)
     rec["phases"] = json.loads(kept)
+    for key in rec["seen"].keys() - known:
+        rec["seen"][key] = 0  # known, but not the run's: run-report.py leaves it out, too
 
 
 def join(rec, event):
@@ -273,9 +275,10 @@ def count(rec, state, event=None):
                         used = [int(usage.get(field) or 0) for field in FIELDS]
                         rec["seen"][key] = 1
                         rec["phases"][rec["phase"]] = [a + b for a, b in zip(rec["phases"].get(rec["phase"], [0] * 4), used)]
-    number = part(state, "current_phase").get("number")
-    if re.fullmatch(r"[\w.-]{1,12}", str(number)) and number is not None:
-        rec["phase"] = str(number)
+    phase = state.get("current_phase")
+    number = str(phase.get("number") if isinstance(phase, dict) else phase if type(phase) in (int, float) else "")
+    if re.fullmatch(r"[\w.-]{1,12}", number) and number != "None":
+        rec["phase"] = re.sub(r"^0+(?=\d)", "", number)  # "02.5" is 2.5
 
 
 def used(rec):
@@ -302,9 +305,10 @@ def cap_of(rec, tier):
 
 
 def group_of(phase):
-    """The phase of the estimates that a phase number belongs to: 2.5 counts for 2, everything from 4 on is one."""
+    """The phase of the estimates that a phase number belongs to: 2.5 counts for 2, everything from 4 on is one.
+    What is no number ("start", before the first state) is a group of its own, without a budget."""
     number = re.match(r"\d+", phase)
-    return "0" if not number else number[0] if int(number[0]) < 4 else "4 and later"
+    return phase if not number else str(int(number[0])) if int(number[0]) < 4 else "4 and later"
 
 
 def phase_budgets(limit):
@@ -321,23 +325,29 @@ def phase_use(rec):
 
 
 def escalate(rec, state, limit, tool):
-    """Say once per phase that it is over its budget. True when this call has got its answer."""
-    phase = group_of(rec["phase"])
-    spent, budget = phase_use(rec).get(phase, 0), phase_budgets(limit).get(phase)
-    if budget is None or spent <= budget:
+    """Say once per phase that it is over its budget. True when this call has got its answer.
+
+    Every phase is looked at, not only the one that runs: the last use of a phase can show after it ended, and an
+    unanswered question still holds then."""
+    spent, budgets = phase_use(rec), phase_budgets(limit)
+    first = [phase for phase, budget in budgets.items() if spent.get(phase, 0) > budget and phase not in rec.get("escalations", {})]
+    for phase in first:
+        rec.setdefault("escalations", {})[phase] = {"at": now(), "used": spent[phase], "budget": budgets[phase], "answered": False}
+    asked = part(state, "run_mode").get("mode") == "interactive"
+    waiting = [phase for phase in budgets if not rec.get("escalations", {}).get(phase, {"answered": True})["answered"]] if asked else first
+    if not waiting:
         return False
-    known = rec.setdefault("escalations", {})
-    first = phase not in known
-    one = known.setdefault(phase, {"at": now(), "used": spent, "budget": budget, "answered": False})
-    facts = f"ESCALATE: phase {phase} used {show(spent)} tokens, its budget is {show(budget)} (its share of the {show(limit)} cap)."
-    if part(state, "run_mode").get("mode") != "interactive":
+    first = bool(first)
+    facts = "ESCALATE: " + "; ".join(f"phase {phase} used {show(spent.get(phase, 0))} tokens, its budget is {show(budgets[phase])}" for phase in waiting) + (
+        f" (its share of the {show(limit)} cap).")
+    if not asked:
         if first:
             hook_output("PreToolUse", f"{facts} Nobody can be asked, so the run goes on and the cap still holds. Name this in the final report, and what used the tokens. "
                         "Start no further round or agent that no gate asks for. Skip and shorten no check because of it.", systemMessage=facts)
         return first
-    ask = (f"{facts} Ask the user now with AskUserQuestion, header \"Phase budget\": what used the tokens, what is left in this phase, and the options "
+    ask = (f"{facts} Ask the user now with AskUserQuestion, header \"Phase budget\": what used the tokens, what is left, and the options "
            "\"Go on\" and \"Stop here\". Until they answer, no new agent starts. Skip and shorten no check because of it.")
-    if not one["answered"] and tool in STARTS:
+    if tool in STARTS:
         deny(ask)
         return True
     if first:
@@ -622,16 +632,20 @@ def deny(reason, stop=False):
 
 
 def cmd_answer(event):
-    if any(q.get("header") == "Phase budget" for q in (event.get("tool_input") or {}).get("questions") or []) and counted(home(event)):
+    response = event.get("tool_response")
+    answers = response.get("answers") if isinstance(response, dict) else None
+    answers = answers if isinstance(answers, dict) else {}
+    if counted(home(event)) and any(q.get("header") == "Phase budget" and str(answers.get(q.get("question")) or "").strip()
+                                    for q in (event.get("tool_input") or {}).get("questions") or []):
         with record(home(event)) as rec:
-            answered(current(rec, event.get("session_id"), own_state(event, rec)))
+            run = current(rec, event.get("session_id"), own_state(event, rec))
+            if event.get("session_id") in part(run, "sessions"):  # another session in the folder answers for its own work
+                answered(run)
     asked = [q.get("question") for q in (event.get("tool_input") or {}).get("questions") or [] if q.get("header") == "Token cap"]
     where = home(event)
     if not asked or not counted(where):
         return
-    response = event.get("tool_response")
-    answers = response.get("answers") if isinstance(response, dict) else None
-    chosen = str((answers if isinstance(answers, dict) else {}).get(asked[0]) or "")
+    chosen = str(answers.get(asked[0]) or "")
     with record(where) as rec:
         rec["asked"] = True
         number = parse_cap(re.sub(r"^\s*lower cap:|illion|\s", "", chosen, flags=re.I))
