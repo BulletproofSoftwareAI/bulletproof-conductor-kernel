@@ -396,12 +396,14 @@ def the_copy_for_a_status_page():
     r, held, copy = paused(no_note)
     check(held and read(copy)["paused"] is True and r.err == "", "it does not depend on the private note", r.err)
 
+    own = {".conductor": 0o700, ".conductor-cache": 0o711}  # not the modes a new one gets
+
     def kept(run):
-        for name in (".conductor", ".conductor-cache"):
+        for name, given in own.items():
             os.mkdir(os.path.join(run.work, name))
-            os.chmod(os.path.join(run.work, name), 0o750)
+            os.chmod(os.path.join(run.work, name), given)
     r, held, copy = paused(kept)
-    check(read(copy)["paused"] is True and [mode(os.path.join(r.work, n)) for n in (".conductor", ".conductor-cache")] == [0o750] * 2, "folders that were there keep their mode")
+    check(read(copy)["paused"] is True and {n: mode(os.path.join(r.work, n)) for n in own} == own, "folders that were there keep their mode")
 
 
 def the_right_run():
