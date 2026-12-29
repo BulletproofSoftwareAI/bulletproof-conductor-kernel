@@ -822,9 +822,13 @@ def junit_results(project: Path, report: Path, rules: dict[str, dict[str, Any]])
         path, module = re.escape(file), re.escape(os.path.splitext(file)[0].replace("/", "."))
         return bool(re.search(rf"(?:^|\s)(?:(?:\./)?{path}|{module})(?![\w-])", where))
 
-    def no_file(where: str, file: str) -> bool:  # pytest names a file in the root `test_a`, without a dot or slash
-        return not re.search(r"[/.]", where) and not (
-            file.endswith(".py") and os.path.isfile(project / f"{where.strip()}.py"))
+    def of_rule(where: str, file: str) -> bool:
+        if re.search(r"[/.]", where):
+            return of_file(where, file)
+        root = f"{where.strip()}.py"  # pytest names a file in the root `test_a`, without a dot or slash
+        if file.endswith(".py") and os.path.isfile(project / root):
+            return os.path.normpath(file) == root
+        return True  # the report names no file
 
     def has(where: str, scope: str) -> bool:  # a class or describe block, as a whole name
         return bool(re.search(r"(?<!\w)" + re.escape(scope) + r"(?!\w)", where))
@@ -832,7 +836,7 @@ def junit_results(project: Path, report: Path, rules: dict[str, dict[str, Any]])
     for rid, rule in rules.items():
         *scopes, last = _test_name(rule).split("::")
         found = [(name, result) for where, name, result in cases
-                 if (of_file(where, rule["file"]) or no_file(where, rule["file"]))
+                 if of_rule(where, rule["file"])
                  and all(has(where, s) for s in scopes)
                  and (name in (_test_name(rule), last) or name.endswith(" > " + last) or name.startswith(last + "["))]
         variants = {name for name, _ in found if name.startswith(last + "[")}  # one parametrised test
@@ -1979,20 +1983,9 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     if not pre:
         seen[pin_key] = tier
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
-    checks_error = None
-    try:
-        checks = load_checks(project, gates["checks_file"])
-    except RunError as exc:
-        checks, checks_error = {}, str(exc)
-
-    def judged(gate: str) -> bool:
-        """Whether this status was accepted before. Without declared checks it is kept as {"design": status}, which
-        counts only as long as there are none: checks declared later still judge it."""
-        kept, status = seen_here.get(gate), vs.get(gate)
-        return kept == status or (checks is None and kept == {"design": status})
     refusals, notes = [], []
     if not advisory and (pre and (_phase(state) or 0) >= 3 and ((_phase(before) or 0) < 3 or not _judged(before)) or any(
-            _satisfying(vs.get(g), advisory) and (not judged(g) or pre and _as_shell_reads(
+            _satisfying(vs.get(g), advisory) and (seen_here.get(g) != vs.get(g) or pre and _as_shell_reads(
                 before_vs.get(g)) != _as_shell_reads(vs.get(g))) for g in gates["code_gates"])):
         AT_STAKE[0] = refuse_now  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
@@ -2003,6 +1996,10 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             seen_here = {}
             seen[key] = {}
             _store_seen(seen_path, seen)
+    if pre and before and pin_key not in seen and _tier_of(before) in BLOCKING_TIERS and not linked \
+            and _opted_in(project):  # the tier on disk, before this write can lower it; nothing of the write itself
+        seen[pin_key] = _tier_of(before)
+        _store_seen(seen_path, seen)
     if first:
         notes.append(OLDER_RUN)
     if scope == "judge" and pre and state.get("current_phase") is not None and _phase(state) is None:
@@ -2020,6 +2017,18 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
                           "are recorded failing. " + " | ".join(start))
     now = _code_now(project)
     design_reasons: list[str] | None = None
+    checks_error = None
+    try:
+        checks = load_checks(project, gates["checks_file"])
+    except RunError as exc:
+        checks, checks_error = {}, str(exc)
+
+    def judged(gate: str) -> bool:
+        """Whether this status was accepted before. Without declared checks it is kept as {"design": status}, which
+        counts only as long as there are none: checks declared later still judge it."""
+        kept, status = seen_here.get(gate), vs.get(gate)
+        return kept == status or (checks is None and kept == {"design": status})
+
     for gate in gates["code_gates"]:
         status = vs.get(gate)
         if not _satisfying(status, advisory):

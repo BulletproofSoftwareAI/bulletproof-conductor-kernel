@@ -7,7 +7,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 ### Fixed
 
 - **A design test in the root of the project is told apart from one of the same name in another file.** pytest names a file there without a dot or slash (`test_a`), which `record-run.py design` took for a report that names no file. Such a test could stand in for one that was skipped or missing, and two root files with a test of the same name were refused as ambiguous.
-- **A project with `.conductor/design.json` and no `.conductor/checks.json` keeps the tier and the gates the hook judged.** Nothing was stored there. A write that lowered the tier to MINOR and a second one that set a code gate got a note instead of a refusal, and after `post_implementation` had passed, an edit of the docs blocked the next state write. A `checks.json` added later still has the gates judged. As in a project with checks, the higher tier stays for later runs in the same state file until a person removes `.conductor/runs/gate-status.json`.
+- **A project with `.conductor/design.json` and no `.conductor/checks.json` keeps the tier and the gates the hook judged.** Nothing was stored there. A write that lowered the tier to MINOR and a second one that set a code gate got a note instead of a refusal, and after `post_implementation` had passed, an edit of the docs blocked the next state write. The tier that the state file holds before the first write the hook sees counts too, so a run that was open during an update is covered. A `checks.json` added later still has the gates judged. As in a project with checks, the higher tier stays for later runs in the same state file until a person removes `.conductor/runs/gate-status.json`.
 
 ## 0.6.1 — 2026-12-27
 
