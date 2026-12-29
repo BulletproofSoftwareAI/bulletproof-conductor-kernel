@@ -27,7 +27,7 @@ The tests of the design's security, privacy and acceptance rules are recorded an
 }
 ```
 
-Each command is an argv list, run without a shell in the project directory. Names start with a lower-case letter, are at most 32 characters of lower-case letters, digits, `-` and `_`, and `gate-status` is reserved. `timeout_s` (1 to 86400) defaults to 1800.
+Each command is an argv list, run without a shell in the project directory. Names start with a lower-case letter, are at most 32 characters of lower-case letters, digits, `-` and `_`, and `gate-status` and `token-cap-status` are reserved. `timeout_s` (1 to 86400) defaults to 1800.
 
 ## Recording runs
 

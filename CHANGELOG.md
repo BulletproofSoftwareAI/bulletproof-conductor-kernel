@@ -2,6 +2,13 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## 0.7.1 — 2026-12-29
+
+### Fixed
+
+- **A status page that runs as another user can see whether a run is paused at its token cap.** The note of the pause is in `.conductor-cache/`, which only its owner can enter. A run now also keeps `.conductor/runs/token-cap-status.out`, readable by others: `{"paused": false}`, or during a pause its time, the tokens used and the cap. Git ignores that folder, and `token-cap-status` is now a reserved check name. A damaged record of the pause, or a file that cannot be written, does not lift the pause ([`docs/TOKEN-BUDGET.md`](docs/TOKEN-BUDGET.md)).
+- `.conductor-cache/` is closed to others (0700) also when the token budget is the first to create it. One that is there keeps its mode.
+
 ## 0.7.0 — 2026-12-29
 
 ### Added
