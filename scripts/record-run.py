@@ -825,9 +825,13 @@ def junit_results(project: Path, report: Path, rules: dict[str, dict[str, Any]])
     def of_rule(where: str, file: str) -> bool:
         if re.search(r"[/.]", where):
             return of_file(where, file)
-        root = f"{where.strip()}.py"  # pytest names a file in the root `test_a`, without a dot or slash
-        if file.endswith(".py") and os.path.isfile(project / root):
-            return os.path.normpath(file) == root
+        name = where[:-1] if where.endswith(" ") else ""  # the class name alone: the report gives no file
+        root = project / f"{name}.py"  # pytest names a file in the root `test_a`, without a dot or slash
+        if name and file.endswith(".py") and os.path.isfile(root):
+            try:
+                return os.path.samefile(project / file, root)
+            except OSError:
+                return False
         return True  # the report names no file
 
     def has(where: str, scope: str) -> bool:  # a class or describe block, as a whole name
@@ -1171,13 +1175,14 @@ def _phase_on_record(project: Path, state: dict[str, Any]) -> float | None:
 
 
 def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: dict[str, Any] | None = None,
-                 landed: bool = False) -> tuple[str, bool, bool]:
+                 landed: bool = False, tier: str = "") -> tuple[str, bool, bool]:
     """The one place that says whether the design gate judges a run: ("judge" | "older" | "off", first time seen as
     older, judged from now on although it was not before).
 
     Each workflow's status is remembered. "applies": judged, whatever tier or domain a later write names. "seen": of a
     tier or domain that is not judged, until a write changes that. "older": the kernel's own phase record
-    (post-state-write.sh) had it in Phase 3 before this version saw it (`landed`: `disk` is the write just made)."""
+    (post-state-write.sh) had it in Phase 3 before this version saw it (`landed`: `disk` is the write just made).
+    `tier`: the stored one, for a state file no run is remembered for: the check before the write may have timed out."""
     state = disk if state is None else state
     now, ident = _judged(state), _identity(disk)
     if not ident:  # nothing to remember it by: a tier the code gates saw as blocking stays so
@@ -1191,6 +1196,9 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: di
         seen = _load_record(project, "design-status.json", "workflows")
     except RunError:
         return "judge" if now or _judged(disk) else "off", False, False
+    if tier and not any(k.split("#")[0] == state_name for k in seen):
+        disk = {**disk, "tier": tier}
+        now = _judged({**state, "tier": tier})
     mine = next((m for k, m in seen.items() if k.split("#")[0] == state_name and _same_run(m, disk)), {})
     was = status = mine.get("status")
     if was is None:
@@ -1972,6 +1980,8 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
     same = isinstance(before, dict) and _identity(before) in (_identities(state) or [""])  # also with a new id
+    if same and all(isinstance(s.get("workflow_id"), str) and s["workflow_id"] for s in (before, state)):
+        same = before["workflow_id"] == state["workflow_id"]  # a time that looks like the other's id is not it
     before = before if same else {}
     # a write cannot relax the tier this hook already saw for the workflow, nor the one on disk
     tier = _tier_of(state)
@@ -1993,7 +2003,8 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         seen[pin_key] = _tier_of(before)
         _store_seen(seen_path, seen)
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
-    scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
+    scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre,
+                                        tier="" if pre or advisory else tier)
     if turned and not advisory and any(_satisfying(vs.get(g), advisory) for g in gates["code_gates"]):
         AT_STAKE[0] = refuse_now
         if not pre and seen_here and not linked:  # judged again on later writes too, should the time run out now
@@ -2022,28 +2033,13 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         checks = load_checks(project, gates["checks_file"])
     except RunError as exc:
         checks, checks_error = {}, str(exc)
-
-    def judged(gate: str) -> bool:
-        """Whether this status was accepted before. What the design alone accepted has a key of its own, which counts
-        only as long as no checks are declared: checks declared later still judge the gate."""
-        status = vs.get(gate)
-        return seen_here.get(gate) == status or (checks is None and seen_here.get(f"design:{gate}") == status)
-
-    refused = set()
     for gate in gates["code_gates"]:
         status = vs.get(gate)
         if not _satisfying(status, advisory):
-            new_seen.pop(gate, None)
-            new_seen.pop(f"design:{gate}", None)
-            if checks is not None:
-                new_seen[gate] = status
+            new_seen[gate] = status
             continue
-        known = not turned and judged(gate) and (
-            not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status))
-        if checks is None and not (known and seen_here.get(gate) == status):  # repeats until checks are declared
-            notes.append(f"{gate} is {status} but the project declares no checks ({gates['checks_file']}), so no "
-                         f"recorded run backs it (W4-9; docs/RECORDED-RUNS.md)")
-        if known:
+        if not turned and seen_here.get(gate) == status and (
+                not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status)):
             continue  # judged when it was set; a later state write does not re-judge it
         if scope == "judge" and design_reasons is None:
             try:
@@ -2051,29 +2047,29 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             except Exception as exc:
                 design_reasons = [_unjudged(exc)]
         reasons = [checks_error] if checks_error else []
-        if checks is not None and not checks_error:
+        if checks is None:  # nothing is stored as seen then: the note repeats until the project declares checks
+            notes.append(f"{gate} is {status} but the project declares no checks ({gates['checks_file']}), so no "
+                         f"recorded run backs it (W4-9; docs/RECORDED-RUNS.md)")
+        elif not checks_error:
             try:
                 reasons = judge_gate(project, gate, gates, now)[1]
             except Exception as exc:
                 reasons = [_unjudged(exc)]
         reasons += design_reasons or []
-        new_seen.pop(gate, None)  # refused: judged again on every later write, whatever it was before
-        new_seen.pop(f"design:{gate}", None)
-        if not reasons and checks is not None:
+        if not reasons:
             new_seen[gate] = status
-        elif not reasons and scope == "judge":  # only what the design was really asked about
-            new_seen[f"design:{gate}"] = status
-        elif reasons:
-            refused.update((gate, f"design:{gate}"))
+        else:
+            new_seen.pop(gate, None)  # judged again on every later write, whatever it was before
             refusals.append(f"{gate} is set to {status}, but {'; '.join(reasons)}")
     if pre or not ident:  # the write may never land / no workflow to tie it to: store no acceptance
-        new_seen = {k: v for k, v in seen_here.items() if k not in refused}
+        new_seen = {k: v for k, v in seen_here.items() if k in new_seen}
     stale = [] if pre else [k for k in seen if k.startswith(state_name + "#") and k != key]
     for k in stale:  # one workflow at a time per state file: an older identity's acceptance never comes back
         del seen[k]
-    if (new_seen != seen_here or pin_changed or stale) and not linked and (
-            checks is not None or _opted_in(project)):
+    changed = checks is not None and new_seen != seen_here  # a design alone: its gates are judged at every write
+    if changed:
         seen[key] = new_seen
+    if (changed or pin_changed or stale) and not linked and _opted_in(project):
         _store_seen(seen_path, seen)
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "

@@ -17,6 +17,7 @@ import itertools
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -1314,6 +1315,29 @@ def test_junit_root_files():
         print("SKIP  root files: real pytest (not installed)")
 
 
+def test_junit_root_names():
+    """The class name of a result is compared as it is, and the files themselves, not how they are written."""
+    def judge(files, rules, attrs):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            for f in files:
+                put(root, f, "x = 1\n")
+            put(root, "r.xml", f'<testsuite><testcase {attrs} name="test_same"><failure/></testcase></testsuite>')
+            same = (root / rules[0]).exists()
+            code = runpy.run_path(str(ROOT / "scripts/record-run.py"))
+            return same, code["junit_results"](root, root / "r.xml", {
+                f: {"file": f, "test": f"{f}::test_same"} for f in rules})[0]
+    two = ["test_a.py", " test_a.py"]
+    out = judge(two, two, 'classname=" test_a"')[1]
+    check("root names: a space in front belongs to the name", out == {two[0]: "missing", two[1]: "failed"}, out)
+    there, out = judge(["test_a.py"], ["TEST_A.py"], 'classname="test_a"')
+    check("root names: another spelling of the same file counts, where the disk takes it for the same",
+          out == {"TEST_A.py": "failed" if there else "missing"}, (there, out))
+    for label, attrs in (("missing", ""), ("empty", 'classname=""')):
+        out = judge([".py", "tests/test_b.py"], ["tests/test_b.py"], attrs)[1]
+        check(f"root names: {label} class name names no file", out == {"tests/test_b.py": "failed"}, out)
+
+
 def test_kept_alive():
     """Behaviour no other case would miss."""
     hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
@@ -1666,52 +1690,15 @@ def test_design_without_checks():
         design(p, "--green")
         done, later = state(3, vs=PASSED), state(3, vs=PASSED, note="later")
         check("no checks: post_implementation is allowed on a green design", write_hook(p, done)[0] is None)
-        dec, _, data, _ = landed(p, done)
+        data = landed(p, done)[2]
         check("no checks: and noted, as no recorded run backs it", "declares no checks" in json.dumps(data), data)
+        kept = get(p, ".conductor/runs/gate-status.json")
+        check("no checks: only the tier is stored", kept == {"_tier:conductor-state.json": "STANDARD"}, kept)
         put(p, "README.md", "more words\n")
-        dec, _, data, _ = write_hook(p, later)
-        check("no checks: editing docs afterwards does not block an unrelated write",
-              dec is None and "declares no checks" in json.dumps(data), data)
-        data = landed(p, later)[2]
-        check("no checks: nor its second half", data.get("decision") != "block", data)
-        dec, why, _, _ = write_hook(p, state(3, vs={**PASSED, "pre_release": "pass"}))
-        check("no checks: a gate that is set later is judged on the code of then",
-              dec == "deny" and "pre_release is set" in why and "post_implementation is set" not in why, why)
-        landed(p, state(3))
-        check("no checks: a gate that was set back is judged when it is set again", write_hook(p, done)[0] == "deny")
+        dec, why, data, _ = write_hook(p, later)
+        check("no checks: a gate that is set is judged again at every write", dec == "deny" and "design --green" in why, data)
         design(p, "--green")
-        landed(p, done)
-        put(p, ".conductor/checks.json", {"format": "bulletproof.checks.v1", "checks": {
-            "test": {"argv": [sys.executable, "-c", "pass"]}}})
-        design(p, "--green")
-        dec, why, _, _ = write_hook(p, later)
-        check("no checks: a checks.json added later still has its gate judged", dec == "deny" and "`test`" in why, why)
-        record(p)
-        landed(p, later)
-        (p / ".conductor/checks.json").unlink()
-        check("no checks: a gate judged with checks stays judged without them", write_hook(p, done)[0] is None,
-              write_hook(p, done))
-    with tempfile.TemporaryDirectory() as t:
-        p = project(t, st=state(2, "MINOR"), checks=False)
-        put(p, ".conductor/runs/design-status.json", "{")  # unreadable: nothing says the design judges from now on
-        landed(p, state(2, "MINOR", vs=PASSED))
-        dec, why, data, _ = write_hook(p, state(2, vs=PASSED))
-        check("no checks: a gate set while the design was not judged is judged when the tier is raised",
-              dec == "deny" and "design --green" in why, data)
-    with tempfile.TemporaryDirectory() as t:
-        p = start(t, state(3))
-        landed(p, state(3, vs={"post_implementation": {"design": "pass"}}))
-        data = landed(p, state(3, vs=PASSED))[2]
-        check("no checks: no status in the state file passes for the hook's own judgement",
-              data.get("decision") == "block" and "design --green" in data.get("reason", ""), data)
-    with tempfile.TemporaryDirectory() as t:
-        p = start(t, state(3))
-        design(p, "--green")
-        landed(p, state(3, vs=PASSED))
-        put(p, "README.md", "more words\n")
-        write_hook(p, state(3))  # sets the gate back, but does not land
-        dec, _, data, _ = write_hook(p, state(3, vs=PASSED, note="later"))
-        check("no checks: a write that sets a gate back and does not land changes nothing", dec is None, data)
+        check("no checks: and allowed once the design is green again", write_hook(p, later)[0] is None)
 
 
 def test_tier_on_disk():
@@ -1727,27 +1714,35 @@ def test_tier_on_disk():
             landed(p, state(3, "MINOR", note="x"))
             dec, _, data, _ = write_hook(p, state(3, "MINOR", vs=PASSED))
             check(f"tier on disk: with {label} a gate without a run is denied after it", dec == "deny", data)
-    with tempfile.TemporaryDirectory() as t:  # the time ends while the hook waits for another process
-        p = project(t, st=state(2), design=False)
-        k = p.parent / "kernel"
-        for d in ("scripts", "hooks", "schemas"):
-            shutil.copytree(ROOT / d, k / d)
-        shutil.copy(ROOT / "gates.yaml", k)
-        code = k / "scripts/record-run.py"
-        text = code.read_text()
-        assert text.count("signal.alarm(25)") == 1
-        code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)"))
-        lower = state(2, "MINOR")
-        (p / ".conductor/runs").mkdir(parents=True, exist_ok=True)
-        with open(p / ".conductor/runs/design.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
-                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
-                                                     "content": json.dumps(lower)}}))
-        check("tier on disk: the hook ran out of time waiting for the lock", "longer than" in out, out)
-        landed(p, lower)
-        dec, _, data, _ = write_hook(p, state(2, "MINOR", vs=PASSED))
-        check("tier on disk: it is kept although the time ran out", dec == "deny", data)
+    for label, given in {"checks": {"design": False}, "a design": {"checks": False}}.items():
+        with tempfile.TemporaryDirectory() as t:  # the time ends while the hook waits for another process
+            p = project(t, st=state(2), **given)
+            k = p.parent / "kernel"
+            for d in ("scripts", "hooks", "schemas"):
+                shutil.copytree(ROOT / d, k / d)
+            shutil.copy(ROOT / "gates.yaml", k)
+            code = k / "scripts/record-run.py"
+            text = code.read_text()
+            assert text.count("signal.alarm(25)") == 1
+            code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)"))
+            lower = state(2, "MINOR")
+            (p / ".conductor/runs").mkdir(parents=True, exist_ok=True)
+            with open(p / ".conductor/runs/design.lock", "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
+                    "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                         "content": json.dumps(lower)}}))
+            check("tier on disk: the hook ran out of time waiting for the lock", "longer than" in out, out)
+            landed(p, lower)
+            dec, _, data, _ = write_hook(p, state(2, "MINOR", vs=PASSED))
+            check(f"tier on disk: with {label} it is kept although the time ran out", dec == "deny", data)
+    old, new = "2026-12-29T10:00:00Z", {"workflow_id": "B", "initiated_at": "2026-12-29T10:00:00Z"}
+    for label, first, then, kept in (("another workflow_id", {"workflow_id": old}, new, False),
+                                     ("a run that gets its workflow_id later", {"initiated_at": old}, new, True)):
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, st={**state(1), **first})
+            write_hook(p, {**state(1, "MINOR"), **then})
+            check(f"tier on disk: {label}: {'kept' if kept else 'nothing is stored'}", (p / pin).exists() == kept)
     for label, st, new, given in (("no recorder in use", state(3), state(3, "MINOR"), {"checks": False, "design": False}),
                                   ("an advisory tier", state(3, "MINOR"), state(3, "MINOR", note="x"), {}),
                                   ("another workflow", state(3), state(1, "MINOR", initiated_at="2026-12-23T00:00:00Z"), {})):
