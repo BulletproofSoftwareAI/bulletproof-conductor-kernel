@@ -1747,6 +1747,10 @@ def test_tier_on_disk():
             p = project(t, st={**state(1), **first})
             write_hook(p, {**state(1, "MINOR"), **then})
             check(f"tier on disk: {label}: {'kept' if kept else 'nothing is stored'}", (p / pin).exists() == kept)
+    with tempfile.TemporaryDirectory() as t:  # another id, but its start is the old id: the tier on disk still counts
+        p = project(t, st={**state(3), "workflow_id": old}, design=False)
+        dec, _, data, _ = write_hook(p, {**state(3, "MINOR", vs=PASSED), "workflow_id": "B", "initiated_at": old})
+        check("tier on disk: a new id with the old one as its start cannot set a gate without a run", dec == "deny", data)
     with tempfile.TemporaryDirectory() as t:  # gates.yaml names another checks file
         p = project(t, st=state(2), checks=False, design=False)
         put(p, "config/checks.json", {"format": "bulletproof.checks.v1", "checks": {
