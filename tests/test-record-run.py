@@ -373,6 +373,25 @@ def test_review_round_1():
         rc, out, err = sh(sys.executable, str(RECORDER), "exec", "--project", str(p), "--name", "gate-status", "--",
                           "true")
         check("the name gate-status is reserved", rc == 2 and "reserved" in err, err)
+    with tempfile.TemporaryDirectory() as tmp:  # the token budget keeps its own file in the same folder
+        p = project(tmp)
+        found = importlib.util.spec_from_file_location("token_budget", ROOT / "scripts" / "token-budget.py")
+        budget = importlib.util.module_from_spec(found)
+        found.loader.exec_module(budget)
+        runs = p / ".conductor" / "runs"
+        for name in ("token-cap-paused", "token-cap"):
+            rec = rr.run_and_record(p, ".conductor/runs", name, ["echo", "evidence"], 60)
+            before = [(runs / f"{name}.{end}").read_bytes() for end in ("json", "out")]
+            budget.publish({}, str(p), {"at": None})
+            budget.publish({}, str(p))
+            check(f"a check named {name} keeps its evidence beside the token budget's file",
+                  [(runs / f"{name}.{end}").read_bytes() for end in ("json", "out")] == before
+                  and before[1] == b"evidence\n" and rec["verdict"] == "passed"
+                  and json.loads((runs / budget.COPY).read_text()) == {"paused": False}, sorted(x.name for x in runs.iterdir()))
+        name = budget.COPY.rsplit(".", 1)[0]
+        rc, out, err = sh(sys.executable, str(RECORDER), "exec", "--project", str(p), "--name", name, "--", "true")
+        check("no recorded check can have the name of the token budget's file", rc == 2 and "reserved" in err
+              and json.loads((runs / budget.COPY).read_text()) == {"paused": False}, err)
     with tempfile.TemporaryDirectory() as tmp:  # a crash in the hook says so
         p = project(tmp)
         write_state(p, {"post_implementation": "pass"})

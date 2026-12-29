@@ -294,7 +294,7 @@ def the_copy_for_a_status_page():
             held = denied(r.call())
         finally:
             os.umask(old)
-        return r, held, os.path.join(r.work, ".conductor", "runs", "token-cap-paused.json")
+        return r, held, os.path.join(r.work, ".conductor", "runs", "token-cap-status.out")
 
     def mode(path):
         return os.lstat(path).st_mode & 0o777
@@ -310,7 +310,7 @@ def the_copy_for_a_status_page():
         check(held and read(copy) == {"paused": True, "since": rec["at"], "used": 5000, "cap": 1000}, f"a paused run has a copy with the figures only (umask {umask:03o})", read(copy))
         cache, runs = os.path.join(r.work, ".conductor-cache"), os.path.dirname(copy)
         check((mode(copy), mode(runs), mode(os.path.dirname(runs))) == (0o644, 0o755, 0o755) and mode(cache) == 0o700
-              and mode(os.path.join(cache, "TOKEN-CAP-PAUSED.txt")) == 0o600 and sorted(os.listdir(runs)) == [".gitignore", "token-cap-paused.json"],
+              and mode(os.path.join(cache, "TOKEN-CAP-PAUSED.txt")) == 0o600 and sorted(os.listdir(runs)) == [".gitignore", "token-cap-status.out"],
               "others can read it, the cache folder and its note stay private, and nothing else is left", oct(mode(cache)))
         r.start("resume")
         check(read(copy)["paused"] is True, "a resume that does not lift the pause keeps it")
@@ -325,7 +325,7 @@ def the_copy_for_a_status_page():
     check(read(copy) == not_paused, "one that has begun does not")
 
     r = Run(phase="2")
-    copy = os.path.join(r.work, ".conductor", "runs", "token-cap-paused.json")
+    copy = os.path.join(r.work, ".conductor", "runs", "token-cap-status.out")
     r.call()
     check(not os.path.exists(os.path.dirname(os.path.dirname(copy))), "a session outside a run writes nothing")
     r.start()
@@ -812,7 +812,7 @@ def a_damaged_state_file():
         check(held and denied(r.call()), f"a state file that cannot be read does not lift the pause: {text!r}")
     os.remove(state)
     check(r.call() == {}, "a reset does")
-    with open(os.path.join(r.work, ".conductor", "runs", "token-cap-paused.json"), encoding="utf-8") as fh:
+    with open(os.path.join(r.work, ".conductor", "runs", "token-cap-status.out"), encoding="utf-8") as fh:
         check(json.load(fh) == {"paused": False} and not os.path.exists(os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")), "and nothing goes on saying paused")
     r = Run(phase="2")
     r.start("new x --token-cap 100k")

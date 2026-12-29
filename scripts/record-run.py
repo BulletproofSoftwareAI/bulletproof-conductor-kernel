@@ -103,7 +103,7 @@ MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800
 GIT_TIMEOUT = [120]  # seconds per git call; the hook lowers it to stay inside its own 30 s budget
 RESERVED_NAMES = {"gate-status", "design-red", "design-green", "design-plans", "design-status",
-                  "design-answers", "design-summary", "review-rounds"}
+                  "design-answers", "design-summary", "review-rounds", "token-cap-status"}
 BLOCKING_TIERS = {"STANDARD", "MAJOR", "CRITICAL"}
 ADVISORY_TIERS = {"MINOR", "TRIVIAL"}
 DESIGN_FILE = ".conductor/design.json"

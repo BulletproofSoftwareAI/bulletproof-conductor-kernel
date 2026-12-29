@@ -31,7 +31,8 @@ from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECORD, NOTE = "token-use.json", os.path.join(".conductor-cache", "TOKEN-CAP-PAUSED.txt")
-COPY = "token-cap-paused.json"  # in .conductor/runs, for a status page that runs as another user
+COPY = "token-cap-status.out"  # in .conductor/runs, for a status page that runs as another user; JSON. record-run.py reserves
+# the name. Not .json: conductor-dev takes every other .json there for the record of a check.
 MOMENT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # what now() writes
 FIELDS = ("cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "input_tokens")
 LABELS = ("re-read context", "new context", "new text", "uncached input")
