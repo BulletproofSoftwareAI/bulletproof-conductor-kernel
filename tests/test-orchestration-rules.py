@@ -126,9 +126,17 @@ else:
         "phase_history": [{"phase": 1, "name": "Requirements", "started_at": "2026-12-20T09:00:00Z",
                            "completed_at": "2026-12-20T10:30:00Z"},
                           {"phase": 2, "name": "Architecture", "started_at": "2026-12-20T10:30:00Z", "completed_at": None}],
+        "phases_planned": {"1": "Requirements", "2": "Architecture"},
+        "task_queue": [{"step": 2, "name": "Data model", "agent": "a", "status": "in_progress", "area": "Accounts", "estimate_hours": 3, "started_at": "2026-12-20T10:31:00Z"}],
+        "blocked_tasks": [{"step": 4, "name": "Pay", "blocked_reason": "no provider", "blocked_since": "2026-12-20T10:31:00Z", "waiting_for": "D-7", "area": "Payments"}],
+        "completed_tasks": ["old text form", {"step": 1, "name": "Sign in", "area": "Accounts", "estimate_hours": 2.5, "completed_at": "2026-12-20T10:20:00Z"}],
+        "open_decisions": ["old text form", {"id": "D-7", "question": "Which provider?"}],
+        "decisions": {"D-5": {"question": "Text messages?", "date": "2026-12-20", "choice": "no", "decided_by": "owner"}, "D-1": "old text form"},
+        "releases": [{"version": "0.1", "released_at": "2026-12-20T16:00:00Z", "summary": "Sign in"}, {"version": "1.0"}],
+        "skipped_gates": [{"gate": "hardening", "status": "skipped_unavailable", "reason": "codehardener_unreachable", "phase": 3}],
     }
     errs = [e.message for e in v.iter_errors(good)]
-    check(not errs, "schema: a state with spike, scope_freeze, review_waves and phase_history validates", "; ".join(errs[:3]))
+    check(not errs, "schema: a state with spike, scope_freeze, review_waves, phase_history, and what a status page reads validates", "; ".join(errs[:3]))
     bad_cases = [
         ("spike", {"status": "completed"}, "a completed spike without evidence_path and completed_at"),
         ("spike", {"status": "done"}, "an unknown spike status"),
@@ -137,6 +145,12 @@ else:
         ("review_waves", [{"wave_id": "W1", "revision_sha": "HEAD", "gates": ["security_impl"]}], "a review wave whose revision is not a commit"),
         ("review_waves", [{"wave_id": "W1", "revision_sha": "a1b2c3d", "gates": []}], "a review wave with no gate"),
         ("phase_history", [{"phase": 1, "started_at": 1734688800}], "a timeline entry whose started_at is not a string"),
+        ("task_queue", [{"step": 2, "name": "x", "agent": "a", "status": "pending", "estimate_hours": "3h"}], "a task whose estimate is not a number"),
+        ("completed_tasks", [{"name": "x", "area": 4}], "a finished task whose area is not text"),
+        ("blocked_tasks", [{"name": "x", "waiting_for": ["D-7"]}], "a blocked task that waits for a list"),
+        ("decisions", {"D-5": {"choice": 3}}, "a decision whose choice is not text"),
+        ("releases", [{"summary": "Sign in"}], "a release without a version"),
+        ("skipped_gates", [{"gate": "hardening"}], "a skipped gate without a reason"),
     ]
     for key, value, what in bad_cases:
         doc = dict(good, **{key: value})

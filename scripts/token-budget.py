@@ -4,9 +4,11 @@
   prompt     UserPromptSubmit hook. On `/conduct new|resume`: starts or joins the count, reads
              `--token-cap 60M` from the user's own prompt, shows the estimate and the cap.
   guard      PreToolUse hook. Counts what is new in the transcripts, warns once at 80% of the cap and
-             pauses the run at the cap. It never changes a gate, a check or the state file.
-  answer     PostToolUse hook on AskUserQuestion. The answer to "Token cap" can only lower the cap.
-  estimate   --tier TIER   Prints the estimate, the cap, and whether to ask the user about it.
+             pauses the run at the cap. A phase over its own budget gives one ESCALATE; with a person
+             there, no new agent starts until they answered. It never changes a gate, a check or the state file.
+  answer     PostToolUse hook on AskUserQuestion. The answer to "Token cap" can only lower the cap; one to
+             "Phase budget" lets agents start again.
+  estimate   --tier TIER   Prints the estimate, the cap, the budget per phase, and whether to ask the user about the cap.
   report     [--json]      Prints the tokens per phase.
   reviewer   PROJECT       Adds the use of a validation by a separate Claude; claude-validate.py calls it, JSON on stdin.
 
@@ -299,6 +301,55 @@ def cap_of(rec, tier):
     return base, f"the default for {tier or 'STANDARD'}" + ("; CONDUCTOR_TOKEN_CAP is not a cap and was ignored" if given and env is None else "")
 
 
+def group_of(phase):
+    """The phase of the estimates that a phase number belongs to: 2.5 counts for 2, everything from 4 on is one."""
+    number = re.match(r"\d+", phase)
+    return "0" if not number else number[0] if int(number[0]) < 4 else "4 and later"
+
+
+def phase_budgets(limit):
+    """The cap divided over the phases as the largest recorded STANDARD runs used them. No cap, no budgets."""
+    high = {phase: row[1] for phase, row in estimates()["tiers"]["STANDARD"]["phases"].items() if phase != "runs"}
+    return {phase: int(limit * part / sum(high.values())) for phase, part in high.items()} if limit else {}
+
+
+def phase_use(rec):
+    total = {}
+    for phase, fields in rec["phases"].items():
+        total[group_of(phase)] = total.get(group_of(phase), 0) + sum(fields)
+    return total
+
+
+def escalate(rec, state, limit, tool):
+    """Say once per phase that it is over its budget. True when this call has got its answer."""
+    phase = group_of(rec["phase"])
+    spent, budget = phase_use(rec).get(phase, 0), phase_budgets(limit).get(phase)
+    if budget is None or spent <= budget:
+        return False
+    known = rec.setdefault("escalations", {})
+    first = phase not in known
+    one = known.setdefault(phase, {"at": now(), "used": spent, "budget": budget, "answered": False})
+    facts = f"ESCALATE: phase {phase} used {show(spent)} tokens, its budget is {show(budget)} (its share of the {show(limit)} cap)."
+    if part(state, "run_mode").get("mode") != "interactive":
+        if first:
+            hook_output("PreToolUse", f"{facts} Nobody can be asked, so the run goes on and the cap still holds. Name this in the final report, and what used the tokens. "
+                        "Start no further round or agent that no gate asks for. Skip and shorten no check because of it.", systemMessage=facts)
+        return first
+    ask = (f"{facts} Ask the user now with AskUserQuestion, header \"Phase budget\": what used the tokens, what is left in this phase, and the options "
+           "\"Go on\" and \"Stop here\". Until they answer, no new agent starts. Skip and shorten no check because of it.")
+    if not one["answered"] and tool in STARTS:
+        deny(ask)
+        return True
+    if first:
+        hook_output("PreToolUse", ask, systemMessage=facts)
+    return first
+
+
+def answered(rec):
+    for one in rec.get("escalations", {}).values():
+        one["answered"] = True
+
+
 def set_tier(rec, state, tier=None):
     """The default cap follows the first tier of the run, and a lower one after it: only the user raises the cap.
 
@@ -416,6 +467,8 @@ def cmd_prompt(event):
                 if "before" in rec and not own and not rec["paused"] and session in rec["sessions"]:
                     rec["idle"] = True  # perhaps nothing was started: hold this session to no cap until the run shows itself
                 run = current(rec, session, own)
+                if session in part(run, "sessions"):
+                    answered(run)  # a person is there and has seen it
                 if run.get("paused") and session in run["sessions"]:
                     run["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off
         return
@@ -440,6 +493,7 @@ def cmd_prompt(event):
         if wanted:
             rec["caps"]["prompt"] = cap
         rec["warned"] = rec["told"] = False
+        answered(rec)
         set_tier(rec, state)
         limit, source = cap_of(rec, rec.get("tier"))
         total = used(rec)
@@ -522,6 +576,8 @@ def cmd_guard(event):
             return
         bound = limit - (reserve(limit) if tool in STARTS else 0)
         if not rec["paused"] and (not limit or total < bound):
+            if state and not agent and escalate(rec, state, limit, tool):  # an agent's is given at the conductor's next call
+                return
             if limit and total >= 0.8 * limit and not (rec.get("warned") if agent else rec.get("told")):
                 rec["warned"], rec["told"] = True, not agent  # a headless session does not show an agent's: the conductor gives it again
                 order = list((estimates()["tiers"]["STANDARD"]["phases"] or {}))[1:]
@@ -566,6 +622,9 @@ def deny(reason, stop=False):
 
 
 def cmd_answer(event):
+    if any(q.get("header") == "Phase budget" for q in (event.get("tool_input") or {}).get("questions") or []) and counted(home(event)):
+        with record(home(event)) as rec:
+            answered(current(rec, event.get("session_id"), own_state(event, rec)))
     asked = [q.get("question") for q in (event.get("tool_input") or {}).get("questions") or [] if q.get("header") == "Token cap"]
     where = home(event)
     if not asked or not counted(where):
@@ -600,6 +659,9 @@ def cmd_estimate(tier):
                 rec["tier"], rec["estimated"] = tier, True
     limit, source = cap_of(rec, rec.get("tier") or tier)  # the cap that holds, also when the tier was raised later
     print(estimate_text(tier) + "\n" + split_text() + "\n" + cap_line(limit, source))
+    if limit:
+        print("PHASE-BUDGETS: " + json.dumps({phase: {"budget_tokens": tokens} for phase, tokens in phase_budgets(limit).items()})
+              + "\nWrite that object into the state file as token_budget.by_phase. A phase over its budget gives an ESCALATE.")
     mode = part(read_state(event), "run_mode").get("mode")
     ask = tier in ("STANDARD", "MAJOR") and mode == "interactive" and source.startswith("the default") and not rec.get("asked")
     print("ASK-TOKEN-CAP: " + ("yes" if ask else "no"))
@@ -619,9 +681,11 @@ def cmd_report(as_json):
         limit, source = cap_of(rec, rec.get("tier"))
     total = used(rec)
     known = bool(rec["phases"])
+    spent, budgets, asked = phase_use(rec), phase_budgets(limit), rec.get("escalations", {})
     if as_json:
         print(json.dumps({"total": total if known else None, "cap": limit or None, "cap_source": source, "since": rec["started"], "sessions": len(rec["sessions"]),
-                          "paused": rec["paused"], "gaps": rec["gaps"], "phases": {p: dict(zip(FIELDS, v)) for p, v in rec["phases"].items()}}, indent=1))
+                          "paused": rec["paused"], "gaps": rec["gaps"], "escalations": asked,
+                          "budgets": {phase: {"budget": tokens, "used": spent.get(phase, 0), "over": spent.get(phase, 0) > tokens} for phase, tokens in budgets.items()}, "phases": {p: dict(zip(FIELDS, v)) for p, v in rec["phases"].items()}}, indent=1))
         return
     if not known:
         print("Tokens: unknown (nothing could be read from the transcripts).")
@@ -632,6 +696,11 @@ def cmd_report(as_json):
     print(f"\nCounted from Claude Code's transcripts since {rec['started']}, {len(rec['sessions'])} session(s), subagents and a separate Claude reviewer included. "
           "Not counted: other tools' models (codex, agy), and the text of context summaries. " + PLAN)
     print(cap_line(limit, source))
+    if budgets:
+        print("Budget per phase (the cap, divided as recorded runs used it): " + ", ".join(
+            f"{phase}: {show(spent.get(phase, 0))} of {show(tokens)}{' OVER' if spent.get(phase, 0) > tokens else ''}" for phase, tokens in budgets.items()) + ".")
+    for phase, one in asked.items():
+        print(f"ESCALATED: phase {phase} went over its budget of {show(one['budget'])} at {one['at']}.")
     for gap in rec["gaps"]:
         print(f"At least this much: {gap}.")
     if rec["paused"]:

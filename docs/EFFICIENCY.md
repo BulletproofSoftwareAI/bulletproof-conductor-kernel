@@ -6,8 +6,10 @@ Every model turn re-sends the whole conversation, so a run costs mostly turns ×
 
 Foreground agents sent in one message run at the same time. The call returns when they are done and costs no turn.
 
-- **Headless runs (`claude -p`, the Agent SDK without a person attending): polling between the conductor and its agents is prevented.** The hook `scripts/efficiency-guard.py` changes every agent dispatch in a conductor workflow to a foreground one, so there is nothing to wait for. It never denies a call, it is not a security control, and on an internal error the call goes through unchanged.
+- **Headless runs (`claude -p`, the Agent SDK without a person attending): polling between the conductor and its agents is prevented.** The hook `scripts/efficiency-guard.py` changes every agent dispatch in a conductor workflow to a foreground one, so there is nothing to wait for. It changes the dispatch and denies none, it is not a security control, and on an internal error the call goes through unchanged.
 - **Everywhere else polling is only discouraged,** by the prompt (`lib/dispatcher-core.md` §2.10): in interactive sessions, in Agent SDK sessions that a person attends, in auto permission mode (Claude Code can refuse a call that a hook changed), for forks, and inside an agent that waits for its own command. An interactive session has less reason to poll: Claude Code wakes it when a background agent is done. The hook leaves it alone because it could change nothing there: by default (fork mode) an interactive session starts every agent in the background and ignores a request to wait (tested on 2.1.354).
+
+- **A rule against polling is written but not switched on.** `scripts/efficiency-guard.py` can also refuse a shell command of the main session that only sleeps and looks (`sleep 60; cat out.log`), with the text what to do instead. A loop that ends by itself, a background command, an agent's command and anything that does work are left alone. The plugin's hook file does not start the script for `Bash` yet, so today nothing is refused. The report below counts such turns.
 
 ## 2. A context cap of 150,000 tokens
 
@@ -20,6 +22,18 @@ claude --autocompact 150k -p "/conductor-dev:conduct new --prd PRD.md"  # headle
 ```
 
 Without it nothing caps the orchestrator; the run works, but costs more. To make it permanent for a project, put `"autoCompactWindow": 150000` in its `.claude/settings.json` before the session starts. In a running session, `/autocompact 150k` works too, and also saves that size to your user settings for the current model.
+
+## 3. What a run did: the report
+
+`python3 <kernel>/scripts/run-report.py` (also `--json`), run in the project, reads the transcripts of the run and its state file:
+
+- gates that did not run, each with its reason,
+- each agent with its model, turns and largest context, and whether that was over 150,000 tokens,
+- tokens per model,
+- turns of the main session that only slept and looked,
+- each document that an agent wrote, who read it afterwards, and those that nobody read.
+
+It only reads. A document written by a shell command is not seen. A shell command that names a document counts as a reader, so "read" can be too high. An unread document is a question, not a fault: files for people, such as the README, are marked. Without a transcript the report says "unknown".
 
 ## What it saves
 

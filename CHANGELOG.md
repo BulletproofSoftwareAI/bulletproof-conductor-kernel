@@ -2,6 +2,15 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Added
+
+- **A token budget per phase.** The cap is divided over the phases as recorded runs used it. A phase that goes over its part gives one `ESCALATE` with the figures. With a person there no new agent starts until they answered; unattended, the run goes on, the report names it and the cap still holds. `token-budget.py estimate` and `report` show the budgets. No check is skipped because of it ([`docs/TOKEN-BUDGET.md`](docs/TOKEN-BUDGET.md)).
+- **`scripts/run-report.py`: what a run did with its tokens and documents.** It prints the gates that did not run with their reasons, each agent with its model and largest context, the tokens per model, the turns that only slept and looked, and every document an agent wrote with the agents that read it ([`docs/EFFICIENCY.md`](docs/EFFICIENCY.md)).
+- **The state file has a place for what a status page shows.** Tasks can have `area`, `estimate_hours`, `started_at`, `completed_at` and `waiting_for`; `open_decisions` also takes objects; `releases` and `skipped_gates` are new. The skill `state-management` shows them. A record in `skipped_gates` satisfies no gate.
+- **A rule in `scripts/efficiency-guard.py` that refuses a shell command of the main session that only sleeps and looks.** It is not switched on: the plugin's hook file does not start the script for `Bash` yet.
+
 ## 0.6.2 — 2026-12-29
 
 ### Fixed

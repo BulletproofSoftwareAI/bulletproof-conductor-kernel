@@ -171,7 +171,12 @@
                 "type": "array",
                 "items": { "type": "integer" },
                 "uniqueItems": true
-              }
+              },
+              "area": { "type": "string" },
+              "estimate_hours": { "type": "number", "minimum": 0, "maximum": 10000 },
+              "started_at": { "type": "string", "format": "date-time" },
+              "completed_at": { "type": "string", "format": "date-time" },
+              "waiting_for": { "type": "string" }
             }
           },
           {
@@ -182,7 +187,12 @@
               "id": { "type": "string" },
               "description": { "type": "string" },
               "agent": { "type": "string" },
-              "status": { "type": "string" }
+              "status": { "type": "string" },
+              "area": { "type": "string" },
+              "estimate_hours": { "type": "number", "minimum": 0, "maximum": 10000 },
+              "started_at": { "type": "string", "format": "date-time" },
+              "completed_at": { "type": "string", "format": "date-time" },
+              "waiting_for": { "type": "string" }
             }
           }
         ]
@@ -194,7 +204,15 @@
       "items": {
         "oneOf": [
           { "type": "string" },
-          { "type": "object" }
+          {
+            "type": "object",
+            "properties": {
+              "area": { "type": "string" },
+              "estimate_hours": { "type": "number", "minimum": 0, "maximum": 10000 },
+              "started_at": { "type": "string", "format": "date-time" },
+              "waiting_for": { "type": "string" }
+            }
+          }
         ]
       }
     },
@@ -207,14 +225,26 @@
           "name": { "type": "string" },
           "blocked_reason": { "type": "string" },
           "blocked_since": { "type": "string", "format": "date-time" },
-          "blocked_by_step": { "type": "integer" }
+          "blocked_by_step": { "type": "integer" },
+          "area": { "type": "string" },
+          "estimate_hours": { "type": "number", "minimum": 0, "maximum": 10000 },
+          "started_at": { "type": "string", "format": "date-time" },
+          "waiting_for": { "type": "string" }
         }
       }
     },
     "failed_tasks": {
       "type": "array",
       "description": "Dead letter queue. Reference v2 conductor-state schema for full structure.",
-      "items": { "type": "object" }
+      "items": {
+        "type": "object",
+        "properties": {
+          "area": { "type": "string" },
+          "estimate_hours": { "type": "number", "minimum": 0, "maximum": 10000 },
+          "started_at": { "type": "string", "format": "date-time" },
+          "waiting_for": { "type": "string" }
+        }
+      }
     },
     "agents_invoked": {
       "type": "array",
@@ -969,7 +999,7 @@
     },
     "phases_planned": {
       "type": "object",
-      "description": "Map of phase number/name to summary."
+      "description": "Map of phase number/name to its name or summary: the milestones of the run. A status page reads them, and current_phase says which one is running."
     },
     "phasing": {
       "type": "object",
@@ -999,7 +1029,36 @@
     },
     "open_decisions": {
       "type": "array",
-      "items": { "type": "string" }
+      "description": "Questions that wait for an answer: a text, or an object with id and question. An answered one moves to decisions.",
+      "items": { "type": ["string", "object"] }
+    },
+    "releases": {
+      "type": "array",
+      "description": "Released versions, and planned ones (without released_at).",
+      "items": {
+        "type": "object",
+        "required": ["version"],
+        "properties": {
+          "version": { "type": "string" },
+          "released_at": { "type": "string", "format": "date-time" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    "skipped_gates": {
+      "type": "array",
+      "description": "Gates that did not run, with the reason. A record only: it satisfies no gate. scripts/run-report.py prints it in the final report.",
+      "items": {
+        "type": "object",
+        "required": ["gate", "reason"],
+        "properties": {
+          "gate": { "type": "string", "minLength": 1 },
+          "status": { "type": "string" },
+          "reason": { "type": "string", "minLength": 1 },
+          "phase": { "type": ["integer", "string"] },
+          "at": { "type": "string", "format": "date-time" }
+        }
+      }
     },
     "constraints": {
       "type": "object",
@@ -1319,7 +1378,23 @@
     },
     "decisions": {
       "type": ["object", "array"],
-      "description": "Reconciliation Camp A: open/resolved decisions captured during the workflow. Either object map of decision-id → record, or array of decision objects."
+      "description": "Reconciliation Camp A: open/resolved decisions captured during the workflow. Either object map of decision-id → record, or array of decision objects.",
+      "items": {
+        "properties": {
+          "question": { "type": "string" },
+          "date": { "type": "string" },
+          "choice": { "type": "string" },
+          "decided_by": { "type": "string" }
+        }
+      },
+      "additionalProperties": {
+        "properties": {
+          "question": { "type": "string" },
+          "date": { "type": "string" },
+          "choice": { "type": "string" },
+          "decided_by": { "type": "string" }
+        }
+      }
     },
     "gates": {
       "type": "object",

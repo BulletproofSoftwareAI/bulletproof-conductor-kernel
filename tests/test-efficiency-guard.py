@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tests/test-efficiency-guard.py: the token-saving hook, run the way hooks.json runs it (MC-1, MC-2).
 
-It only moves agents of a headless workflow to the foreground, and never denies a call.
+It moves agents of a headless workflow to the foreground. Its rule for Bash (a command that only sleeps and looks) is tested
+here by giving the same command a Bash event; hooks.json does not register it for Bash.
 """
 
 import glob
@@ -58,9 +59,25 @@ check(hook("Agent", AGENT, cwd="/", agent_type="conductor-dev:conductor", agent_
 for name, answer in (("interactive session", hook("Agent", AGENT, entry="cli")), ("auto mode", hook("Agent", AGENT, permission_mode="auto")),
                      ("a person attends an SDK session", hook("Agent", AGENT, entry="sdk-ts", attended="1")),
                      ("already in the foreground", hook("Agent", FOREGROUND)), ("a fork", hook("Agent", {**AGENT, "subagent_type": "fork"})),
-                     ("a polling command: only the prompt discourages it", hook("Bash", {"command": "sleep 60; cat x"})),
                      ("no workflow", hook("Agent", AGENT, cwd="/")), ("input that is not JSON", hook("Agent", AGENT, raw="not json"))):
     check(answer == {}, f"left alone: {name}", answer)
+
+
+def refused(command, **more):
+    answer = hook("Bash", {"command": command}, **more)
+    return answer.get("permissionDecision") == "deny" and "nothing ran" in answer.get("permissionDecisionReason", "")
+
+
+for command in ("sleep 60; cat x", "sleep 60", "sleep 5m && tail -n 5 out.log | grep -c done", "sleep 540; ls -la docs 2>/dev/null; git log --oneline | head -3",
+                "cat x\nsleep 6\nsleep 6\ncat x", "/bin/sleep 30; ps aux 2>&1 | grep agent"):
+    check(refused(command), f"main session: refused, it only sleeps and looks: {command!r}")
+check(refused("sleep 60; cat x", entry="cli") and refused("sleep 60; cat x", permission_mode="auto"), "also in an interactive session and in auto mode")
+for command in ("npm test", "sleep 2; cat server.log", "until [ -f done ]; do sleep 5; done", "while sleep 30; do cat x; done", "sleep 60; npm test", "sleep 20; curl -sf localhost:1/healthz",
+                "sleep 60; echo ok > done", "sleep 60; sed -i s/a/b/ x", "sleep 60 & cat x", "sleep $(cat n); cat x", "echo 'sleep 60; cat x'", "sleep 60; cat 'open", "git commit -m 'sleep 60'"):
+    check(hook("Bash", {"command": command}) == {}, f"left alone: {command!r}")
+check(hook("Bash", {"command": "sleep 60; cat x"}, agent_id="a", agent_type="conductor-dev:conductor-builder") == {}, "left alone: an agent that waits for its own command")
+check(hook("Bash", {"command": "sleep 60; cat x", "run_in_background": True}) == {}, "left alone: a command in the background")
+check(hook("Bash", {"command": "sleep 60; cat x"}, cwd="/") == {}, "left alone: a session without a workflow")
 
 for name, fields in (("finished workflow", {"workflow_status": "completed"}), ("finished workflow, older field", {"workflow_status": None, "status": "completed"}),
                      ("another session's workflow", {"run_mode": {"session_id": "other"}})):

@@ -722,6 +722,67 @@ def a_held_lock():
         check(time.time() - began < 1.5, "another session in the folder does not wait for the record", time.time() - began)
 
 
+def a_phase_over_its_budget():
+    def said(answer):
+        return answer.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def over(mode, used=40_000_000, phase="2"):
+        r = Run(phase=phase, **({"run_mode": {"mode": mode, "source": "test", "session_id": "s1"}} if mode else {}))
+        r.start()
+        r.call()
+        r.reply(used)
+        return r
+
+    r = Run(phase="2")
+    r.start()
+    printed = r.run("estimate", "--tier", "STANDARD")
+    line = next((l for l in printed.splitlines() if l.startswith("PHASE-BUDGETS: ")), "PHASE-BUDGETS: {}")
+    given = {phase: row["budget_tokens"] for phase, row in json.loads(line[len("PHASE-BUDGETS: "):]).items()}
+    check(list(given) == ["0", "1", "2", "3", "4 and later"] and 119_000_000 < sum(given.values()) <= 120_000_000 and max(given, key=given.get) == "3",
+          "the estimate prints a budget per phase for the state file, and together they are the cap", printed[-400:])
+    check("token_budget.by_phase" in printed, "and says where it belongs")
+
+    r = over("interactive", used=20_000_000)
+    check(r.call("Agent") == {} and not r.data().get("escalations") and r.data()["budgets"]["2"]["over"] is False, "a phase within its budget: nothing is said")
+
+    r = over("interactive")
+    first = r.call("Bash")
+    check(not denied(first) and "ESCALATE: phase 2 used 40.0M" in said(first) and "AskUserQuestion" in said(first), "a person is there: the first call of the conductor brings the ESCALATE", first)
+    check(r.call("Bash") == {}, "once, and other work goes on")
+    held = r.call("Agent")
+    check(denied(held) and "ESCALATE" in reason(held), "no new agent starts before the user answered", held)
+    check(r.call("Bash", agent_id="a") == {}, "an agent that is at work is left alone")
+    answer(r, "Go on", header="Something else")
+    check(denied(r.call("Agent")), "the answer to another question is none")
+    answer(r, "Go on", header="Phase budget")
+    check(r.call("Agent") == {} and r.call("Bash") == {}, "after the answer agents start again, and the phase is not escalated twice")
+    r.state(phase="2.5", run_mode={"mode": "interactive", "source": "test", "session_id": "s1"})
+    check(r.call("Agent") == {}, "2.5 belongs to phase 2")
+    r.state(phase="3", run_mode={"mode": "interactive", "source": "test", "session_id": "s1"})
+    check(r.call("Agent") == {}, "the next phase has its own budget")
+    report = r.run("report")
+    check("2: 40.0M of 21.2M OVER" in report and "ESCALATED: phase 2" in report, "the report names the budgets and the escalation", report)
+
+    r = over("interactive")
+    r.call("Bash")
+    r.hook("UserPromptSubmit", prompt="go on")
+    check(r.call("Agent") == {}, "a message of the user also counts as the answer")
+
+    for mode in ("unattended", None):
+        r = over(mode)
+        first = r.call("Agent")
+        check(not denied(first) and "ESCALATE: phase 2" in said(first) and "Nobody can be asked" in said(first) and r.call("Agent") == {},
+              f"nobody to ask ({mode}): it is said once, nothing is refused", first)
+        check(r.data()["escalations"]["2"]["used"] == 40_000_000, "and it is on record")
+    r = over("interactive", used=130_000_000)
+    check("TOKEN CAP REACHED" in reason(r.call("Agent")), "the cap comes before the budget of a phase")
+    r = Run(phase="2", run_mode={"mode": "interactive", "source": "test"})
+    r.start("new a thing --token-cap none")
+    r.call()
+    r.reply(400_000_000)
+    check(r.call("Agent") == {} and r.data()["budgets"] == {}, "without a cap there is no budget")
+
+
 def tier_event():
     spec = importlib.util.spec_from_file_location("audit_emitter", os.path.join(ROOT, "hooks", "scripts", "lib", "audit_emitter.py"))
     emitter = importlib.util.module_from_spec(spec)
@@ -740,7 +801,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_phase_over_its_budget, a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
     try:
         part()
     except Exception as exc:

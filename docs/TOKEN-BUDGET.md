@@ -34,6 +34,22 @@ The defaults are a judgment, not measured. For STANDARD and MAJOR they lie insid
 
 **Without a terminal** (`claude -p`) nothing is asked and the default cap holds. A paused run ends with exit code 0, like any `claude -p` run whose agent ends its turn. If an agent had to be stopped, Claude Code prints an empty result. So a script should check `token-budget.py report --json` (`paused` is not null) or the file `.conductor-cache/TOKEN-CAP-PAUSED.txt` in the project, which has the count and the resume command. Resume removes that file.
 
+## A budget per phase
+
+The cap is divided over the phases in the way the largest recorded STANDARD runs used their tokens (phases 4 and later together). With the default STANDARD cap of 120M:
+
+| Phase | 0 | 1 | 2 | 3 | 4 and later |
+|---|---|---|---|---|---|
+| Budget | 2.7M | 9.0M | 21.2M | 73.3M | 13.8M |
+
+This division is a judgment from three runs, and other tiers use the same one because there is no better record. Without a cap there are no phase budgets.
+
+- The estimate prints the budgets, and the conductor writes them into the state file (`token_budget.by_phase`). The hook works them out itself and does not read them from there.
+- The first time a phase goes over its budget, the conductor gets an `ESCALATE` with the figures, at its next tool call. An agent at work is not interrupted.
+- **With a person there,** no new agent starts until you answered the question "Phase budget" or typed a message. Everything else goes on.
+- **Unattended,** nothing waits: the report names the phase, and the cap still holds.
+- It skips no check, and going over a phase budget is no failure.
+
 ## The count
 
 `python3 <kernel>/scripts/token-budget.py report` prints the tokens per phase in four parts: re-read context, new context, new text and uncached input. `--json` gives the same for a script. The final report of a run contains it.
