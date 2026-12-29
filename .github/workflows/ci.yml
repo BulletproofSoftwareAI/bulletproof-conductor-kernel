@@ -214,6 +214,9 @@ jobs:
       - name: One run per folder, and the phase on record counts only for its run (the job gate-contract has the other part)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-one-run.py alone
+      - name: A state file reached through a link
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-linked-state.py
       - name: Design gate (failing tests before Phase 3 code, passing after it, accepted plans, closed findings)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-design-gate.py
@@ -227,3 +230,5 @@ jobs:
         run: python3 tests/test-hook-missing-script.py
       - name: The token estimate, count and cap, and the tier audit event (MC-8, MC-10)
         run: python3 tests/test-token-budget.py
+      - name: The report of a run, polls, contexts, models, documents and their readers, skipped gates (MC-1, MC-2, MC-5, MC-7, MC-9)
+        run: python3 tests/test-run-report.py

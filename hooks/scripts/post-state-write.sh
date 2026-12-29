@@ -135,6 +135,25 @@ if [ ! -f "$FILE_PATH" ]; then
     exit 0
 fi
 
+# Where a state file that is a link leads: the phase on record is kept beside the real file, so that a write through the
+# link and one to the file itself are judged by one record. The last folder on the way in which it has a state file's
+# name counts; a target of another name keeps the link's own folder.
+_dir_of "$FILE_PATH"; LINK_DIR="$_DIR" REAL_DIR="$_DIR"
+_find_real_dir() {
+    local at="$FILE_PATH" to i
+    for (( i=0; i<40; i++ )); do
+        [ -L "$at" ] || return 0
+        to="$(readlink "$at" 2>/dev/null)" && [ -n "$to" ] || {
+            _note "Where the link $at leads could not be read, so the phase on record in $REAL_DIR counts."
+            return 0
+        }
+        _dir_of "$at"
+        case "$to" in /*) at="$to" ;; *) at="$_DIR/$to" ;; esac
+        case "${at##*/}" in conductor-state.json|workflow-state.json) _dir_of "$at"; REAL_DIR="$_DIR" ;; esac
+    done
+}
+_find_real_dir
+
 # Two state files that both name a run: nothing passes in this folder (lib/state_runs.py says why and what to do).
 # Python starts only when both files are there. A check that cannot run is reported, like every other one here.
 _one_run() {
@@ -150,6 +169,7 @@ _one_run() {
 # Validate JSON syntax first, but ask about two runs before: a file that cannot be read may name one
 if command -v jq &>/dev/null; then
     _one_run "$FILE_PATH"
+    [ "$REAL_DIR" -ef "$LINK_DIR" ] || _one_run "$REAL_DIR/conductor-state.json"
     if ! _JQ_SAID="$(jq empty "$FILE_PATH" 2>&1)"; then
         # Other tools may read what jq refuses (half a surrogate pair, a deep nesting): such a state goes on being used, so
         # it must not pass unchecked. What nothing can read (half-written, broken) opens no phase and is only reported.
@@ -291,8 +311,9 @@ _mark_phase_entered() {
 _phase_entered() {
     local n="$1" state_file="$2" g m said
     [ -z "${ASK_OPTIONAL:-}" ] || return 0
-    m="$CACHE_DIR/phase_entered_$n"
-    { [ -e "$m" ] || [ -L "$m" ]; } && return 0
+    for m in "$CACHE_DIR/phase_entered_$n" "$LINK_CACHE/phase_entered_$n"; do
+        { [ -e "$m" ] || [ -L "$m" ]; } && return 0
+    done
     said="$(jq --arg n "$n" '
         (.["verification_status_phase_" + $n]? != null)
         or (.["phase_" + $n + "_completed_at"]? != null)
@@ -711,11 +732,16 @@ _in_repository() {
 # A rename or copy (status R or C) is two paths, the destination and then its
 # source in the next NUL-separated field; both are judged, so moving a tracked
 # file onto an excluded name still counts as the change to its source.
+# $2 is the other folder of a state file reached through a link: of its files, only the state file that was just written,
+# the cache, the note and the emitter's are excluded, too.
 _ratchet_dirty() {
-    local dir="$1" prefix entry path src=0 whole=""
+    local dir="$1" prefix entry path src=0 whole="" other=""
     local re='^\.conductor-audit-outbox\.(json|lock|spill-[0-9a-f]{32}\.json)$'
     local re_tmp='^\.conductor-audit-outbox\.(json|spill-[0-9a-f]{32}\.json)\.([a-z0-9_]{8}\.tmp|corrupt-[0-9]+-[0-9]+)$'
     prefix="$(git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || prefix=""
+    if [ ! "$dir" -ef "$2" ] && [ "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" = "$(git -C "$2" rev-parse --show-toplevel 2>/dev/null)" ]; then
+        other="$(git -C "$2" rev-parse --show-prefix 2>/dev/null)" || other=""
+    fi
     while IFS= read -r -d '' entry; do
         [ "$entry" != "/" ] || { whole=1; continue; }  # after the last line of a git that did not fail
         if [ "$src" = 1 ]; then
@@ -724,6 +750,13 @@ _ratchet_dirty() {
         else
             case "${entry:0:2}" in R?|C?|?R|?C) src=1 ;; esac
             path="${entry:3}"
+        fi
+        if [ -n "$other" ] && [[ "$path" == "$other"* ]]; then
+            case "${path#"$other"}" in .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved|.conductor-audit-outbox.*)
+                path="${path#"$other"}" ;;
+            conductor-state.json|workflow-state.json)
+                [ ! "$2/${path#"$other"}" -ef "$FILE_PATH" ] || continue ;;
+            esac
         fi
         path="${path#"$prefix"}"
         case "$path" in
@@ -743,11 +776,12 @@ _ratchet_dirty() {
 # were lost or could not be saved. Its usual record, audit_sink.last_error, lives
 # in the state file, which may be what could not be written, so ALERT lines are
 # also shown to the operator here (at most 3, 300 printable ASCII characters
-# each; anything else is dropped).
+# each; anything else is dropped). Not `head`: it stops reading early, which fails
+# the pipe, and then the text is lost.
 _surface_audit_alerts() {
     local alerts
     case $'\n'"$1" in *$'\n'"audit_emitter: ALERT: "*) ;; *) return 0 ;; esac
-    alerts="$(printf '%s\n' "$1" | sed -n 's/^audit_emitter: ALERT: //p' | head -n 3 | LC_ALL=C tr -cd '\040-\176\n' | cut -c1-300 | tr '\n' ' ')" || alerts=""
+    alerts="$(printf '%s\n' "$1" | sed -n 's/^audit_emitter: ALERT: //p' | sed -n '1,3p' | LC_ALL=C tr -cd '\040-\176\n' | cut -c1-300 | tr '\n' ' ')" || alerts=""
     _note "AUDIT EVENTS AT RISK: ${alerts:-the text of the alert could not be read}"
     return 0
 }
@@ -805,8 +839,7 @@ _enforce_phase_gates() {
 
     # H4 fix: per-project cache (no /tmp symlink race vector).
     # One place per project, whatever SESSION_DIR says: with two, a session would believe the older record.
-    local STATE_DIR
-    _dir_of "$STATE_FILE"; STATE_DIR="$_DIR"
+    local STATE_DIR="$REAL_DIR"
     local CACHE_DIR="${STATE_DIR}/.conductor-cache"
     if [ ! -d "$CACHE_DIR" ]; then
         # Without the folder there is no phase on record: judged below, never skipped.
@@ -816,6 +849,13 @@ _enforce_phase_gates() {
     # run there and saves even what this one blocks, so its line proves nothing here.
     local PHASE_CACHE_FILE="${CACHE_DIR}/conductor_run_phase" OLDER_FILE="${CACHE_DIR}/conductor_last_phase"
     local NOT_SAVED_FILE="${STATE_DIR}/.conductor-phase-not-saved"
+    # Older versions kept the record of a write through a link beside the link. It is only read: that a phase was entered
+    # counts from both places, and a record there that is newer than the one here makes this one doubtful.
+    local LINK_CACHE="${LINK_DIR}/.conductor-cache" LEFT_BEHIND=""
+    if [ ! "$LINK_DIR" -ef "$STATE_DIR" ] && { [ "$LINK_CACHE/conductor_run_phase" -nt "$PHASE_CACHE_FILE" ] \
+       || [ "$LINK_DIR/.conductor-phase-not-saved" -nt "$PHASE_CACHE_FILE" ]; }; then
+        LEFT_BEHIND=1
+    fi
     # Refuse to follow symlinks for the cache file: one that cannot be removed is not read
     if [ -L "$PHASE_CACHE_FILE" ]; then
         rm -f "$PHASE_CACHE_FILE" 2>/dev/null || true
@@ -886,7 +926,7 @@ _enforce_phase_gates() {
     local RUN DOUBT="" ASK_OPTIONAL="" NOT_SAVED="" PHASE_1_FIRST=""
     RUN="$(_run_token "$STATE_FILE")"
     if [ -z "$RUN" ] || [ "$RUN" != "$CACHE_RUN" ] || [ -z "$RECORD_PHASE" ] || [ -z "$PREV_TIER" ] || [ -z "$PREV_DOMAIN" ] \
-       || [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ]; then
+       || [ -e "$NOT_SAVED_FILE" ] || [ -L "$NOT_SAVED_FILE" ] || [ -n "$LEFT_BEHIND" ]; then
         DOUBT=1
     fi
     if [ ! -d "$CACHE_DIR" ] || [ ! -w "$CACHE_DIR" ] || [ ! -x "$CACHE_DIR" ] || [ -d "$PHASE_CACHE_FILE" ] || [ -L "$PHASE_CACHE_FILE" ]; then
@@ -919,15 +959,24 @@ _enforce_phase_gates() {
     # ---- Optional phases: remember every one this hook has seen ----------------
     # Recorded before any gate is judged, on every write (a blocked one included): the phase of this write, and both
     # phases that the record names. Before this version's first save the older versions' line is asked as well (field 1
-    # or 4, e.g. "5 ... 6 <id>" after a 6 -> 5 rollback): it can only add the gate.
-    local _op _seen _o1="" _o4="" _rest
-    if [ ! -e "$PHASE_CACHE_FILE" ] && [ -f "$OLDER_FILE" ] && [ ! -L "$OLDER_FILE" ]; then
-        read -r _o1 _rest _rest _o4 _rest 2>/dev/null < "$OLDER_FILE" || true
-    fi
+    # or 4, e.g. "5 ... 6 <id>" after a 6 -> 5 rollback). The lines and the mark beside a link are asked every time: they
+    # can only add the gate. The mark is made here too, so that a later write to the real file itself knows it.
+    local _op _seen _of _o1 _o4 _rest _older=("") _asked=("")
+    [ -e "$PHASE_CACHE_FILE" ] || _asked+=("$OLDER_FILE")
+    [ "$LINK_DIR" -ef "$STATE_DIR" ] || _asked+=("$LINK_CACHE/conductor_run_phase" "$LINK_CACHE/conductor_last_phase")
+    for _of in "${_asked[@]}"; do
+        [ -f "$_of" ] && [ ! -L "$_of" ] || continue
+        _o1="" _o4=""
+        read -r _o1 _rest _rest _o4 _rest 2>/dev/null < "$_of" || true
+        _older+=("$(_norm_phase "$_o1")" "$(_norm_phase "$_o4")")
+    done
     for _op in $OPTIONAL_PHASES; do
-        for _seen in "$CURR_PHASE" "$RECORD_PHASE" "$CACHE_PREV_PHASE" "$(_norm_phase "$_o1")" "$(_norm_phase "$_o4")"; do
+        for _seen in "$CURR_PHASE" "$RECORD_PHASE" "$CACHE_PREV_PHASE" "${_older[@]}"; do
             [ -n "$_seen" ] && [ "${_seen%%.*}" = "$_op" ] && _mark_phase_entered "$_op"
         done
+        if [ -e "$LINK_CACHE/phase_entered_$_op" ] || [ -L "$LINK_CACHE/phase_entered_$_op" ]; then
+            _mark_phase_entered "$_op"
+        fi
     done
 
     local DOMAIN
@@ -1100,7 +1149,10 @@ _enforce_phase_gates() {
                             case ",$RANGE_GATES," in *",$gate,"*)
                                 # One way out at a time: a folder to repair or phase 1 to write comes first.
                                 [ -z "$ASK_OPTIONAL" ] || [ -n "$NOT_SAVED$PHASE_1_FIRST" ] || HINT=" With no phase of this run on record nothing shows whether this run was in phase $_op, so its gate is asked for. If the run was never in phase $_op, write its state once in phase $((_op - 1)), then go on."
-                                [ -e "$CACHE_DIR/phase_entered_$_op" ] && HINT=" Phase $_op counts as entered because $CACHE_DIR/phase_entered_$_op is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it." ;;
+                                [ -e "$CACHE_DIR/phase_entered_$_op" ] && HINT=" Phase $_op counts as entered because $CACHE_DIR/phase_entered_$_op is there. If this run was never in phase $_op, an earlier run left that file: have the operator delete it."
+                                if [ ! "$LINK_DIR" -ef "$STATE_DIR" ] && [ -e "$LINK_CACHE/phase_entered_$_op" ]; then
+                                    HINT=" Phase $_op counts as entered because of phase_entered_$_op in $LINK_CACHE and $CACHE_DIR. If this run was never in phase $_op, an earlier run left it: have the operator delete it in both folders."
+                                fi ;;
                             esac
                         done
                     fi
@@ -1140,13 +1192,19 @@ _enforce_phase_gates() {
             # excluded (see _ratchet_dirty). Each excluded path is compared whole,
             # as a file, so a directory named like an excluded file, or a name
             # built to fit a pattern, still ratchets.
-            if _in_repository "$STATE_DIR"; then
-                if _ratchet_dirty "$STATE_DIR"; then
-                    # Do NOT update the phase cache
-                    _block "$(jq -cn --arg c "$CURR_PHASE" \
-                        '{decision:"block", reason:"Phase transition blocked: uncommitted changes detected. Commit before advancing to phase \($c)."}')"
+            # Through a link, both its folder and that of the real file are asked.
+            local _rd _other
+            for _rd in "$STATE_DIR" "$LINK_DIR"; do
+                _other="$LINK_DIR"; [ "$_rd" != "$LINK_DIR" ] || _other="$STATE_DIR"
+                if _in_repository "$_rd"; then
+                    if _ratchet_dirty "$_rd" "$_other"; then
+                        # Do NOT update the phase cache
+                        _block "$(jq -cn --arg c "$CURR_PHASE" \
+                            '{decision:"block", reason:"Phase transition blocked: uncommitted changes detected. Commit before advancing to phase \($c)."}')"
+                    fi
                 fi
-            fi
+                [ ! "$STATE_DIR" -ef "$LINK_DIR" ] || break
+            done
 
         else
             # Advisory only for MINOR/TRIVIAL — check gates but only warn

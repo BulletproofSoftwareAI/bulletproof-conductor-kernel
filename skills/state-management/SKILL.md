@@ -54,6 +54,7 @@ When no state file exists:
   "tier_signals": { "scope": 0, "type": 0, "risk": 0, "ambiguity": 0 },
   "current_phase": { "number": 0, "name": "Project Initialization", "started_at": "[now]" },
   "current_step": { "number": 0, "name": "Initialize", "status": "pending" },
+  "phases_planned": { "0": "Project Initialization", "1": "Requirements", "2": "Architecture" },
   "task_queue": [],
   "completed_tasks": [],
   "blocked_tasks": [],
@@ -126,6 +127,35 @@ substrate that is down NEVER blocks the conductor state write (the emitter is fa
 the failure in `audit_sink.last_error`). Other transports (`syslog`/`http`/`file`) use
 `syslog_target` instead — see `audit_emitter.py`.
 
+### What a status page reads
+
+A status page shows progress only from what the state says. Write these when they happen:
+
+```json
+{
+  "phases_planned": { "1": "Requirements", "2": "Architecture", "3": "Implementation" },
+  "task_queue": [
+    { "step": 4, "name": "Pay by card", "agent": "builder", "status": "in_progress",
+      "area": "Payments", "estimate_hours": 6, "started_at": "2026-12-02T08:00:00Z" }],
+  "completed_tasks": [
+    { "step": 3, "name": "Sign in", "agent": "builder", "outcome": "success", "area": "Accounts", "estimate_hours": 3,
+      "started_at": "2026-12-01T08:00:00Z", "completed_at": "2026-12-01T11:30:00Z" }],
+  "blocked_tasks": [
+    { "step": 5, "name": "Refunds", "blocked_reason": "No provider chosen",
+      "blocked_since": "2026-12-02T09:00:00Z", "waiting_for": "D-7", "area": "Payments", "estimate_hours": 2 }],
+  "open_decisions": [ { "id": "D-7", "question": "Which provider?" } ],
+  "decisions": {
+    "D-5": { "question": "Send text messages?", "date": "2026-12-01", "choice": "Not in version 1", "decided_by": "owner" } },
+  "releases": [ { "version": "0.1", "released_at": "2026-12-01T16:00:00Z", "summary": "Sign in" }, { "version": "1.0" } ],
+  "skipped_gates": [ { "gate": "dast", "status": "skipped", "reason": "no running target", "phase": 5 } ]
+}
+```
+
+- `phases_planned` holds the milestones: each phase of the tier with its name, and no phase that the tier leaves out.
+- `area` is the part of the product in the user's words, the same spelling for every task of it. `estimate_hours` is a guess of the hours a person would need.
+- `waiting_for` is the id of an open decision, a name, or `owner`.
+- `skipped_gates` is a record for the final report. It satisfies no gate.
+
 ### Updates
 
 Update `last_updated` on EVERY write. Key update triggers:
@@ -133,7 +163,11 @@ Update `last_updated` on EVERY write. Key update triggers:
 | Event | Fields Updated |
 |-------|---------------|
 | Phase transition | `current_phase`, `current_step`, `task_queue` |
-| Step completion | `completed_tasks` (append), `task_queue` (remove), `current_step` |
+| Step start | the task's `status` and `started_at` |
+| Step completion | `completed_tasks` (append with `completed_at`, and `area`, `estimate_hours` and `started_at` copied), `task_queue` (remove), `current_step` |
+| Decision answered | `open_decisions` (remove), `decisions` (add under the same id) |
+| Release | `releases` |
+| Gate did not run | `skipped_gates` (append with the reason) |
 | Agent handoff | `handoff_history` (append), `agents_invoked` (add) |
 | Critic checkpoint | `verification_status.[checkpoint]`, `total_critic_rejections` |
 | Task failure | `failed_tasks` (append), `remediation_loops` |

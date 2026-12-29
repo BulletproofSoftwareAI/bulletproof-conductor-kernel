@@ -166,6 +166,12 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.7.0**:
+
+- A token budget per phase, and a report of what a run did with its tokens and documents.
+- A shell command that only polls is refused in a conductor workflow.
+- The state file has fields for a status page. `CHANGELOG.md` has the details.
+
 **v0.6.2** — fixes:
 
 - The design gate tells a Python test in the project's root apart from one of the same name in another file, when the report gives only the name (`test_a`).
