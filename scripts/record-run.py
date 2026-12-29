@@ -1988,6 +1988,10 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             _satisfying(vs.get(g), advisory) and (seen_here.get(g) != vs.get(g) or pre and _as_shell_reads(
                 before_vs.get(g)) != _as_shell_reads(vs.get(g))) for g in gates["code_gates"])):
         AT_STAKE[0] = refuse_now  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
+    if pre and before and pin_key not in seen and _tier_of(before) in BLOCKING_TIERS and not linked \
+            and _opted_in(project):  # the tier on disk, before this write can lower it; first, as the next step can wait
+        seen[pin_key] = _tier_of(before)
+        _store_seen(seen_path, seen)
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
     scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
     if turned and not advisory and any(_satisfying(vs.get(g), advisory) for g in gates["code_gates"]):
@@ -1996,10 +2000,6 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             seen_here = {}
             seen[key] = {}
             _store_seen(seen_path, seen)
-    if pre and before and pin_key not in seen and _tier_of(before) in BLOCKING_TIERS and not linked \
-            and _opted_in(project):  # the tier on disk, before this write can lower it; nothing of the write itself
-        seen[pin_key] = _tier_of(before)
-        _store_seen(seen_path, seen)
     if first:
         notes.append(OLDER_RUN)
     if scope == "judge" and pre and state.get("current_phase") is not None and _phase(state) is None:
@@ -2024,15 +2024,19 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         checks, checks_error = {}, str(exc)
 
     def judged(gate: str) -> bool:
-        """Whether this status was accepted before. Without declared checks it is kept as {"design": status}, which
-        counts only as long as there are none: checks declared later still judge it."""
-        kept, status = seen_here.get(gate), vs.get(gate)
-        return kept == status or (checks is None and kept == {"design": status})
+        """Whether this status was accepted before. What the design alone accepted has a key of its own, which counts
+        only as long as no checks are declared: checks declared later still judge the gate."""
+        status = vs.get(gate)
+        return seen_here.get(gate) == status or (checks is None and seen_here.get(f"design:{gate}") == status)
 
+    refused = set()
     for gate in gates["code_gates"]:
         status = vs.get(gate)
         if not _satisfying(status, advisory):
-            new_seen[gate] = status
+            new_seen.pop(gate, None)
+            new_seen.pop(f"design:{gate}", None)
+            if checks is not None:
+                new_seen[gate] = status
             continue
         known = not turned and judged(gate) and (
             not pre or _as_shell_reads(before_vs.get(gate)) == _as_shell_reads(status))
@@ -2053,13 +2057,17 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             except Exception as exc:
                 reasons = [_unjudged(exc)]
         reasons += design_reasons or []
-        if not reasons:
-            new_seen[gate] = {"design": status} if checks is None else status
-        else:
-            new_seen.pop(gate, None)  # judged again on every later write, whatever it was before
+        new_seen.pop(gate, None)  # refused: judged again on every later write, whatever it was before
+        new_seen.pop(f"design:{gate}", None)
+        if not reasons and checks is not None:
+            new_seen[gate] = status
+        elif not reasons and scope == "judge":  # only what the design was really asked about
+            new_seen[f"design:{gate}"] = status
+        elif reasons:
+            refused.update((gate, f"design:{gate}"))
             refusals.append(f"{gate} is set to {status}, but {'; '.join(reasons)}")
     if pre or not ident:  # the write may never land / no workflow to tie it to: store no acceptance
-        new_seen = {k: v for k, v in seen_here.items() if k in new_seen}
+        new_seen = {k: v for k, v in seen_here.items() if k not in refused}
     stale = [] if pre else [k for k in seen if k.startswith(state_name + "#") and k != key]
     for k in stale:  # one workflow at a time per state file: an older identity's acceptance never comes back
         del seen[k]

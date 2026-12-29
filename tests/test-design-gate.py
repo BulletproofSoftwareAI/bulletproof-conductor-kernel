@@ -1691,6 +1691,27 @@ def test_design_without_checks():
         (p / ".conductor/checks.json").unlink()
         check("no checks: a gate judged with checks stays judged without them", write_hook(p, done)[0] is None,
               write_hook(p, done))
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, st=state(2, "MINOR"), checks=False)
+        put(p, ".conductor/runs/design-status.json", "{")  # unreadable: nothing says the design judges from now on
+        landed(p, state(2, "MINOR", vs=PASSED))
+        dec, why, data, _ = write_hook(p, state(2, vs=PASSED))
+        check("no checks: a gate set while the design was not judged is judged when the tier is raised",
+              dec == "deny" and "design --green" in why, data)
+    with tempfile.TemporaryDirectory() as t:
+        p = start(t, state(3))
+        landed(p, state(3, vs={"post_implementation": {"design": "pass"}}))
+        data = landed(p, state(3, vs=PASSED))[2]
+        check("no checks: no status in the state file passes for the hook's own judgement",
+              data.get("decision") == "block" and "design --green" in data.get("reason", ""), data)
+    with tempfile.TemporaryDirectory() as t:
+        p = start(t, state(3))
+        design(p, "--green")
+        landed(p, state(3, vs=PASSED))
+        put(p, "README.md", "more words\n")
+        write_hook(p, state(3))  # sets the gate back, but does not land
+        dec, _, data, _ = write_hook(p, state(3, vs=PASSED, note="later"))
+        check("no checks: a write that sets a gate back and does not land changes nothing", dec is None, data)
 
 
 def test_tier_on_disk():
@@ -1706,6 +1727,27 @@ def test_tier_on_disk():
             landed(p, state(3, "MINOR", note="x"))
             dec, _, data, _ = write_hook(p, state(3, "MINOR", vs=PASSED))
             check(f"tier on disk: with {label} a gate without a run is denied after it", dec == "deny", data)
+    with tempfile.TemporaryDirectory() as t:  # the time ends while the hook waits for another process
+        p = project(t, st=state(2), design=False)
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        shutil.copy(ROOT / "gates.yaml", k)
+        code = k / "scripts/record-run.py"
+        text = code.read_text()
+        assert text.count("signal.alarm(25)") == 1
+        code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)"))
+        lower = state(2, "MINOR")
+        (p / ".conductor/runs").mkdir(parents=True, exist_ok=True)
+        with open(p / ".conductor/runs/design.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
+                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                     "content": json.dumps(lower)}}))
+        check("tier on disk: the hook ran out of time waiting for the lock", "longer than" in out, out)
+        landed(p, lower)
+        dec, _, data, _ = write_hook(p, state(2, "MINOR", vs=PASSED))
+        check("tier on disk: it is kept although the time ran out", dec == "deny", data)
     for label, st, new, given in (("no recorder in use", state(3), state(3, "MINOR"), {"checks": False, "design": False}),
                                   ("an advisory tier", state(3, "MINOR"), state(3, "MINOR", note="x"), {}),
                                   ("another workflow", state(3), state(1, "MINOR", initiated_at="2026-12-23T00:00:00Z"), {})):
