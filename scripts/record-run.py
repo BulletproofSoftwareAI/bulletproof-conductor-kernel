@@ -1981,15 +1981,12 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     seen_here = seen.get(key) if isinstance(seen.get(key), dict) else {}
     new_seen = dict(seen_here)
     same = isinstance(before, dict) and _identity(before) in (_identities(state) or [""])  # also with a new id
-    on_disk = _tier_of(before) if same and before else None  # the wider match: it can only make a write stricter
-    if same and all(isinstance(s.get("workflow_id"), str) and s["workflow_id"] for s in (before, state)):
-        same = before["workflow_id"] == state["workflow_id"]  # a time that looks like the other's id is not it
     before = before if same else {}
     # a write cannot relax the tier this hook already saw for the workflow, nor the one on disk
     tier = _tier_of(state)
     pin_key = f"_tier:{state_name}"  # per state file: a write that renames the workflow keeps the pin
     if tier in ADVISORY_TIERS:
-        tier = next((t for t in (seen.get(pin_key), on_disk) if t in BLOCKING_TIERS), tier)
+        tier = next((t for t in (seen.get(pin_key), _tier_of(before) if before else None) if t in BLOCKING_TIERS), tier)
     advisory = tier in ADVISORY_TIERS
     pin_changed = not pre and seen.get(pin_key) != tier  # only a write that landed pins the tier
     if not pre:

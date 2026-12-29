@@ -1751,6 +1751,10 @@ def test_tier_on_disk():
         p = project(t, st={**state(3), "workflow_id": old}, design=False)
         dec, _, data, _ = write_hook(p, {**state(3, "MINOR", vs=PASSED), "workflow_id": "B", "initiated_at": old})
         check("tier on disk: a new id with the old one as its start cannot set a gate without a run", dec == "deny", data)
+    with tempfile.TemporaryDirectory() as t:  # and the phase and domain on disk count as well
+        p = project(t, st={**state(2), "workflow_id": old}, checks=False, design=False)
+        dec, _, data, _ = write_hook(p, {**state(3), "workflow_id": "B", "initiated_at": old, "domain": "soc"})
+        check("tier on disk: nor enter Phase 3 as another domain without the design's tests", dec == "deny", data)
     with tempfile.TemporaryDirectory() as t:  # gates.yaml names another checks file
         p = project(t, st=state(2), checks=False, design=False)
         put(p, "config/checks.json", {"format": "bulletproof.checks.v1", "checks": {
