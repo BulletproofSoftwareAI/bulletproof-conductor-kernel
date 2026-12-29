@@ -1264,6 +1264,46 @@ def test_junit_paths():
     check("paths: and the refusal says what the report names", "svc/tests/check.py" in out, out)
 
 
+def test_junit_root_files():
+    """pytest names a file in the project's root without a dot or slash (`test_a`): still a file, not "no file"."""
+    def run(files, rules, results=None):
+        with tempfile.TemporaryDirectory() as t:
+            argv = [sys.executable, "junit.py", "{junit}"] if results else \
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir=.", "--junitxml={junit}", "{files}"]
+            p = project(t, rules=rules, run={"argv": argv}, none={"security": "x", "privacy": "x"})
+            put(p, "junit.py", JUNIT)
+            for name, text in files.items():
+                put(p, name, text)
+            code, out, err = design(p, "--red", **({"RESULTS": json.dumps(results)} if results else {}))
+            return code, out + err
+    fails = "def test_same():\n    assert False\n"
+    skips = "import pytest\npytest.skip('not here', allow_module_level=True)\n" + fails
+    one = {**rule("AC-1", "acceptance", "test_same"), "file": "test_a.py"}
+    two = {**rule("AC-2", "acceptance", "test_same"), "file": "test_b.py"}
+    deep = {**two, "file": "tests/test_b.py"}
+    root = [["test_a", "test_same", "failure"]]
+    code, out = run({"test_a.py": fails, "tests/test_b.py": fails}, [one, deep], root)
+    check("root files: a test of one never stands in for a missing test of another file",
+          code == 1 and "AC-2" in out and out.count("is missing") == 1, out)
+    code, out = run({"test_a.py": fails, "test_b.py": fails}, [one, two], root + [["test_b", "test_same", "failure"]])
+    check("root files: two with a test of the same name are told apart", code == 0, out)
+    code, out = run({"tests/test_b.py": fails}, [deep], [["Adding numbers", "test_same", "failure"]])
+    check("root files: a name that is no file still counts as a report without files", code == 0, out)
+    code, out = run({"tests/test_b.py": fails}, [deep], [["x" * 5000, "test_same", "failure"]])
+    check("root files: also one too long for a file name", code == 0, out)
+    code, out = run({"app.js": "", "tests/app.test.js": "test_same"}, [{**deep, "file": "tests/app.test.js"}],
+                    [["app", "test_same", "failure"]])
+    check("root files: a describe block named like a script in the root is no file", code == 0, out)
+    if importlib.util.find_spec("pytest"):
+        code, out = run({"test_a.py": fails, "tests/test_b.py": skips}, [one, deep])
+        check("root files: real pytest, a file skipped as a whole is not recorded by another's test",
+              code == 1 and "AC-2" in out, out)
+        code, out = run({"test_a.py": fails, "test_b.py": fails}, [one, two])
+        check("root files: real pytest, two files with a test of the same name", code == 0, out)
+    else:
+        print("SKIP  root files: real pytest (not installed)")
+
+
 def test_kept_alive():
     """Behaviour no other case would miss."""
     hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
@@ -1595,6 +1635,52 @@ def test_both_checks():
         dec, why, _, _ = write_hook(p, state(3, vs=PASSED))
         check("both: a green check with a red design is denied for the design",
               dec == "deny" and "design --green" in why and "`test` exited" not in why, why)
+
+
+def test_design_without_checks():
+    """A project with a design.json and no checks.json: the hook remembers the tier and the gates it judged."""
+    def start(t, st):
+        p = project(t, st=state(3), checks=False)
+        design(p, "--red")
+        landed(p, state(3))
+        put(p, "src/app.py", CODE)
+        landed(p, st)
+        return p
+    for name in ("post_implementation", "pre_release"):
+        with tempfile.TemporaryDirectory() as t:
+            p = start(t, state(3, "MINOR"))
+            dec, why, data, _ = write_hook(p, state(3, "MINOR", vs={name: "pass"}))
+            check(f"no checks: a tier lowered first does not open {name}", dec == "deny" and "design --green" in why, data)
+    with tempfile.TemporaryDirectory() as t:
+        p = start(t, state(3))
+        design(p, "--green")
+        done, later = state(3, vs=PASSED), state(3, vs=PASSED, note="later")
+        check("no checks: post_implementation is allowed on a green design", write_hook(p, done)[0] is None)
+        dec, _, data, _ = landed(p, done)
+        check("no checks: and noted, as no recorded run backs it", "declares no checks" in json.dumps(data), data)
+        put(p, "README.md", "more words\n")
+        dec, _, data, _ = write_hook(p, later)
+        check("no checks: editing docs afterwards does not block an unrelated write",
+              dec is None and "declares no checks" in json.dumps(data), data)
+        data = landed(p, later)[2]
+        check("no checks: nor its second half", data.get("decision") != "block", data)
+        dec, why, _, _ = write_hook(p, state(3, vs={**PASSED, "pre_release": "pass"}))
+        check("no checks: a gate that is set later is judged on the code of then",
+              dec == "deny" and "pre_release is set" in why and "post_implementation is set" not in why, why)
+        landed(p, state(3))
+        check("no checks: a gate that was set back is judged when it is set again", write_hook(p, done)[0] == "deny")
+        design(p, "--green")
+        landed(p, done)
+        put(p, ".conductor/checks.json", {"format": "bulletproof.checks.v1", "checks": {
+            "test": {"argv": [sys.executable, "-c", "pass"]}}})
+        design(p, "--green")
+        dec, why, _, _ = write_hook(p, later)
+        check("no checks: a checks.json added later still has its gate judged", dec == "deny" and "`test`" in why, why)
+        record(p)
+        landed(p, later)
+        (p / ".conductor/checks.json").unlink()
+        check("no checks: a gate judged with checks stays judged without them", write_hook(p, done)[0] is None,
+              write_hook(p, done))
 
 
 def findings_state(status="fixed", resolved=True, severity="HIGH", **more):
