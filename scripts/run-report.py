@@ -69,7 +69,7 @@ def skipped_gates(state):
             last[tuple(str(one.get(k)) for k in ("agent_validated", "phase", "step"))] = one
     for one in last.values():
         if one.get("verdict") == "ERROR":
-            add(f"validation of {one.get('agent_validated')}", "ERROR", one.get("summary") or "no verdict")
+            add(f"validation of {one.get('agent_validated')}", "ERROR", one.get("summary"), "no verdict")
     named = {one["gate"] for one in found}
     for one in entries:
         if plain(one["gate"], 80) not in named:
@@ -182,6 +182,8 @@ def report():
             files += [(path, main) for path in budget.transcripts(main)]
             for folder in (main[:-len(".jsonl")], os.path.join(main[:-len(".jsonl")], "subagents")):
                 whole = whole and (not os.path.isdir(folder) or os.access(folder, os.R_OK | os.X_OK))
+    there = {os.path.basename(main)[:-len(".jsonl")] + path[len(main) - len(".jsonl"):] for path, main in files}  # named as token-budget.py names them
+    whole = whole and all(key in there for key in rec.get("files") or {} if re.split(r"/|\.jsonl$", key)[0] in sessions)
     out = {"gates_not_run": skipped_gates(state), "transcripts": len(files)}
     agents, unknown = [], "no transcript of this run was found" if not files else "a transcript of this run is missing or cannot be read"
     if files and whole:

@@ -276,7 +276,7 @@ def count(rec, state, event=None):
                         rec["seen"][key] = 1
                         rec["phases"][rec["phase"]] = [a + b for a, b in zip(rec["phases"].get(rec["phase"], [0] * 4), used)]
     phase = state.get("current_phase")
-    number = str(phase.get("number") if isinstance(phase, dict) else phase if type(phase) in (int, float) else "")
+    number = str(phase.get("number") if isinstance(phase, dict) else phase if type(phase) in (int, float, str) else "")
     if re.fullmatch(r"[\w.-]{1,12}", number) and number != "None":
         rec["phase"] = re.sub(r"^0+(?=\d)", "", number)  # "02.5" is 2.5
 
@@ -477,7 +477,7 @@ def cmd_prompt(event):
                 if "before" in rec and not own and not rec["paused"] and session in rec["sessions"]:
                     rec["idle"] = True  # perhaps nothing was started: hold this session to no cap until the run shows itself
                 run = current(rec, session, own)
-                if session in part(run, "sessions"):
+                if session in part(run, "sessions") and str(event.get("prompt") or "").strip():
                     answered(run)  # a person is there and has seen it
                 if run.get("paused") and session in run["sessions"]:
                     run["paused"]["talk"] = True  # the user goes on in a paused session: only agents stay off

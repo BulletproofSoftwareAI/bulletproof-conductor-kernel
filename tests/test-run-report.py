@@ -85,6 +85,9 @@ state(verification_status={"post_qa": "skipped", "post_ciso": "skip"}, skipped_g
 text = run("run-report.py")
 check("post_qa: skipped: test lab unavailable" in text and text.count("post_qa") == 1, "a skipped gate has the reason that the state records elsewhere", text)
 check("post_ciso: skip: no reason recorded" in text, "the older status skip counts too", text)
+state(gemini_validations=[{"agent_validated": "qa", "verdict": "ERROR"}], skipped_gates=[{"gate": "validation of qa", "reason": "reviewer offline"}])
+text = run("run-report.py")
+check("validation of qa: ERROR: reviewer offline" in text, "a validation that ended in ERROR has the recorded reason, too", text)
 state()
 check("The state file names none." in run("run-report.py"), "no skipped gate, none named")
 
@@ -156,6 +159,12 @@ check("model-e" not in out["models"] and "docs/LATER.md" not in {row["path"] for
       "nor is what came after the end", out["models"])
 
 # Unknown is not zero.
+agent = os.path.join(MAIN[:-len(".jsonl")], "subagents", "agent-a.jsonl")
+os.rename(agent, agent + ".gone")
+out = json.loads(run("run-report.py", "--json"))
+check(out["agents"] is out["models"] is out["unread"] is None and "missing" in out["unknown"], "with the transcript of a counted agent missing, too", out)
+os.rename(agent + ".gone", agent)
+check(json.loads(run("run-report.py", "--json"))["agents"], "and with it back, they are known")
 other = MAIN.replace("s1.jsonl", "s2.jsonl")
 for what in ("unreadable", "missing"):
     if what == "unreadable":

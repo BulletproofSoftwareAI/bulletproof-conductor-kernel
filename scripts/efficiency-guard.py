@@ -55,8 +55,9 @@ def looks(name, rest):
         known = bool(rest) and rest[0] in LOOKS_GIT
     elif name == "sed":  # only "print these lines": its scripts can write files
         known = len(rest) > 1 and rest[0] == "-n" and bool(re.fullmatch(r"[\d,$]+p", rest[1])) and not any(word.startswith("-") for word in rest[2:])
-    elif name == "uniq":  # a second file name is the one it writes
-        known = sum(not word.startswith("-") for word in rest) < 2
+    elif name == "uniq":  # a second file name is the one it writes; "-" is one, the number after -f, -s and -w is none
+        words = re.sub(r"(^| )-[a-zA-Z]*[fsw] \d+(?= |$)", "", " ".join(rest)).split()
+        known = "--" not in words and sum(word == "-" or not word.startswith("-") for word in words) < 2
     else:
         known = name in LOOKS
     return known and not (name in DOES and any(re.match(DOES[name], word) for word in rest))

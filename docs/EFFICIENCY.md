@@ -32,7 +32,7 @@ Without it nothing caps the orchestrator; the run works, but costs more. To make
 - turns of the main session that only slept and looked,
 - each document that an agent wrote, who read it afterwards, and those that nobody read.
 
-It only reads. It counts the replies that `token-budget.py` counted for the run, so not what a session did before it joined the run or after the end; of a run that was started with a version before 0.7.0, earlier work of its sessions can be in it. A call that failed wrote and read nothing. A document written by a shell command is not seen. A shell command that names a document counts as a reader, so "read" can be too high. An unread document is a question, not a fault: files for people, such as the README, are marked. When a transcript is missing or cannot be read, the report says "unknown" for all but the gates.
+It only reads. It counts the replies that `token-budget.py` counted for the run, so not what a session did before it joined the run or after the end; of a run that was started with a version before 0.7.0, earlier work of its sessions can be in it. A call that failed wrote and read nothing. A document written by a shell command is not seen. A document that itself holds the text `POLLING REFUSED` can be missed as read when a command that sleeps shows it. A shell command that names a document counts as a reader, so "read" can be too high. An unread document is a question, not a fault: files for people, such as the README, are marked. When a transcript is missing or cannot be read, the report says "unknown" for all but the gates.
 
 ## What it saves
 

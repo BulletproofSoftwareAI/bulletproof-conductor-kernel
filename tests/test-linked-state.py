@@ -55,6 +55,13 @@ for left, line in (("phase_entered_6", ""), ("conductor_run_phase", "5 STANDARD 
             check("and nothing is written beside the link", sorted(p.name for p in beside.iterdir()) == [left])
 with tempfile.TemporaryDirectory() as tmp:
     link, real, beside = folders(tmp)
+    first = write(real, 1), write(real, 5)
+    (beside / "conductor_last_phase").write_text("5 STANDARD dev 6 0123456789abcdef\n")
+    ok, said = write(link, 7)
+    check("the older line beside the link counts, too, when the real file has a valid record",
+          all(one[0] for one in first) and not ok and "post_deployment" in said, (first, said))
+with tempfile.TemporaryDirectory() as tmp:
+    link, real, beside = folders(tmp)
     check("no evidence of phase 6: 5 to 7 passes", write(link, 5)[0] and write(link, 7)[0])
 with tempfile.TemporaryDirectory() as tmp:
     link, real, beside = folders(tmp)

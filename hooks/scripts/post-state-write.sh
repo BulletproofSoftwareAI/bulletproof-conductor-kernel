@@ -959,17 +959,17 @@ _enforce_phase_gates() {
     # ---- Optional phases: remember every one this hook has seen ----------------
     # Recorded before any gate is judged, on every write (a blocked one included): the phase of this write, and both
     # phases that the record names. Before this version's first save the older versions' line is asked as well (field 1
-    # or 4, e.g. "5 ... 6 <id>" after a 6 -> 5 rollback), and so are the lines and the mark beside a link: they can only
-    # add the gate. The mark is made here too, so that a later write to the real file itself knows it.
-    local _op _seen _of _o1 _o4 _rest _older=("")
-    if [ ! -e "$PHASE_CACHE_FILE" ] || [ -n "$LEFT_BEHIND" ]; then
-        for _of in "$OLDER_FILE" "$LINK_CACHE/conductor_run_phase" "$LINK_CACHE/conductor_last_phase"; do
-            [ -f "$_of" ] && [ ! -L "$_of" ] || continue
-            _o1="" _o4=""
-            read -r _o1 _rest _rest _o4 _rest 2>/dev/null < "$_of" || true
-            _older+=("$(_norm_phase "$_o1")" "$(_norm_phase "$_o4")")
-        done
-    fi
+    # or 4, e.g. "5 ... 6 <id>" after a 6 -> 5 rollback). The lines and the mark beside a link are asked every time: they
+    # can only add the gate. The mark is made here too, so that a later write to the real file itself knows it.
+    local _op _seen _of _o1 _o4 _rest _older=("") _asked=("")
+    [ -e "$PHASE_CACHE_FILE" ] || _asked+=("$OLDER_FILE")
+    [ "$LINK_DIR" -ef "$STATE_DIR" ] || _asked+=("$LINK_CACHE/conductor_run_phase" "$LINK_CACHE/conductor_last_phase")
+    for _of in "${_asked[@]}"; do
+        [ -f "$_of" ] && [ ! -L "$_of" ] || continue
+        _o1="" _o4=""
+        read -r _o1 _rest _rest _o4 _rest 2>/dev/null < "$_of" || true
+        _older+=("$(_norm_phase "$_o1")" "$(_norm_phase "$_o4")")
+    done
     for _op in $OPTIONAL_PHASES; do
         for _seen in "$CURR_PHASE" "$RECORD_PHASE" "$CACHE_PREV_PHASE" "${_older[@]}"; do
             [ -n "$_seen" ] && [ "${_seen%%.*}" = "$_op" ] && _mark_phase_entered "$_op"

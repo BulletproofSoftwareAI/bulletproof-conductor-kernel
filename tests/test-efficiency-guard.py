@@ -74,12 +74,13 @@ def refused(command, **more):
 
 for command in ("sleep 60; cat x", "sleep 60", "sleep 5m && tail -n 5 out.log | grep -c done", "sleep 540; ls -la docs 2>/dev/null; git log --oneline | head -3",
                 "cat x\nsleep 6\nsleep 6\ncat x", "/bin/sleep 30; ps aux 2>&1 | grep agent",
-                "sleep 60; date -u +%T; sort -k 2 x | uniq -c; sed -n 1,5p x; git log --oneline"):
+                "sleep 60; date -u +%T; sort -k 2 x | uniq -c; sed -n 1,5p x; git log --oneline",
+                "sleep 10; uniq -f 1 input.txt", "sleep 10; uniq -c -s 2 -w 3 input.txt"):
     check(refused(command), f"main session: refused, it only sleeps and looks: {command!r}")
 check(refused("sleep 60; cat x", entry="cli") and refused("sleep 60; cat x", permission_mode="auto"), "also in an interactive session and in auto mode")
 for command in ("npm test", "sleep 2; cat server.log", "until [ -f done ]; do sleep 5; done", "while sleep 30; do cat x; done", "sleep 60; npm test", "sleep 20; curl -sf localhost:1/healthz",
                 "sleep 60; echo ok > done", "sleep 60; sed -i s/a/b/ x", "sleep 10 && sort -o sorted.txt input.txt", "sleep 60; sort -uo out in", "sleep 60; sort --output=out in",
-                "sleep 60; sort --outp out in", "sleep 60; uniq in out", "sleep 60; sed -n 'w out' in", "sleep 60; sed s/a/b/w x", "sleep 60; awk '{print > \"out\"}' in", "sleep 60; git diff --output=out",
+                "sleep 60; sort --outp out in", "sleep 60; uniq in out", "sleep 10; uniq - out.txt", "sleep 10; uniq -f 1 in out", "sleep 60; sed -n 'w out' in", "sleep 60; sed s/a/b/w x", "sleep 60; awk '{print > \"out\"}' in", "sleep 60; git diff --output=out",
                 "sleep 60; git log -p --output out", "sleep 60; rg --pre ./run x", "sleep 60; date 010100002030", "sleep 60; date -s 12:00", "sleep 60; jobs -x ./run", "sleep 60; file -C -m magic",
                 "sleep 60 & cat x", "sleep $(cat n); cat x", "echo 'sleep 60; cat x'", "sleep 60; cat 'open", "git commit -m 'sleep 60'"):
     check(hook("Bash", {"command": command}) == {}, f"left alone: {command!r}")
