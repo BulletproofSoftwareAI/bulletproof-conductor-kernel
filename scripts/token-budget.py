@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECORD, NOTE = "token-use.json", os.path.join(".conductor-cache", "TOKEN-CAP-PAUSED.txt")
+COPY = "token-cap-paused.json"  # in .conductor, for a status page that runs as another user
 FIELDS = ("cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "input_tokens")
 LABELS = ("re-read context", "new context", "new text", "uncached input")
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}
@@ -375,7 +376,40 @@ def note_of(event, where):
     return os.path.join(above(event.get("cwd") or ".", "conductor-state.json", "workflow-state.json") or where, NOTE)
 
 
-def write_note(event, where, facts, again):
+def copy_pause(note, paused=None):
+    """The figures of the pause in .conductor, for a reader that may not enter .conductor-cache; without `paused` they are taken away.
+    Written beside the note and moved into place; nothing is written or removed through a link. The pause holds without it."""
+    cache, opened, new = os.path.dirname(note), [], None
+    folder, flags = os.path.join(os.path.dirname(cache), ".conductor"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if not paused and not os.path.lexists(os.path.join(folder, COPY)):
+        return
+    try:
+        if paused and not os.path.lexists(folder):
+            os.mkdir(folder)
+            os.chmod(folder, 0o755)  # whatever the umask is; a folder that was there keeps its mode
+        opened.append(os.open(folder, flags))
+        if not paused:
+            os.remove(COPY, dir_fd=opened[0])
+            return
+        opened.append(os.open(cache, flags))
+        name = f".{COPY}.{os.urandom(8).hex()}"
+        with open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=opened[1]), "w", encoding="utf-8") as fh:
+            new = name
+            json.dump({"paused": True, "since": paused["at"], "used": paused["used"], "cap": paused["cap"]}, fh)
+            os.fchmod(fh.fileno(), 0o644)
+        os.replace(new, COPY, src_dir_fd=opened[1], dst_dir_fd=opened[0])
+        new = None
+    except OSError as exc:
+        print(f"token-budget: .conductor/{COPY} was not {'written' if paused else 'removed'}: {exc.strerror}", file=sys.stderr)
+    finally:
+        with contextlib.suppress(OSError):
+            if new:
+                os.remove(new, dir_fd=opened[1])
+        for fd in opened:
+            os.close(fd)
+
+
+def write_note(event, where, facts, again, paused):
     note = note_of(event, where)
     with contextlib.suppress(OSError):  # the pause holds without the note
         os.makedirs(os.path.dirname(note), exist_ok=True)
@@ -383,11 +417,14 @@ def write_note(event, where, facts, again):
             with open(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
                 fh.write(f"PAUSED at the token cap, not finished and not failed.\n{facts}. {OVER}\n"
                          f"The work so far is on disk; the state file says where the run stands.\n{again}.\n")
+            copy_pause(note, paused)
 
 
 def drop_note(event, where):
+    note = note_of(event, where)
     with contextlib.suppress(OSError):
-        os.remove(note_of(event, where))
+        os.remove(note)
+    copy_pause(note)
 
 
 def unpause(rec, event, where):
@@ -512,7 +549,7 @@ def cmd_prompt(event):
         still = rec["paused"]
         if still:
             still["talk"], rec["calls"] = False, {}
-            write_note(event, where, f"{show(total)} tokens used, cap {show(limit)} ({source})", f"To go on, {resume_command(total)}")
+            write_note(event, where, f"{show(total)} tokens used, cap {show(limit)} ({source})", f"To go on, {resume_command(total)}", still)
     if route == "resume":
         text = f"Tokens so far in this run: {show(total)}. {cap_line(limit, source)}"
         if still:
@@ -603,7 +640,7 @@ def cmd_guard(event):
             rec["calls"] = {}
         facts = f"{show(total)} tokens used, cap {show(limit)} ({source}), phase {phase}"
         again = f"To go on, {resume_command(total)}"
-        write_note(event, where, facts, again)
+        write_note(event, where, facts, again, rec["paused"])
         if rec["paused"].get("talk") and not agent:
             if tool in STARTS:
                 deny(f"The run is paused at its token cap ({facts}), so no agent starts. {again}.")

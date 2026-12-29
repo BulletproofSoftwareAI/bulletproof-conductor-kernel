@@ -166,6 +166,10 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.7.1** — a fix:
+
+- A status page that runs as another user can see that a run is paused at its token cap.
+
 **v0.7.0**:
 
 - A token budget per phase, and a report of what a run did with its tokens and documents.

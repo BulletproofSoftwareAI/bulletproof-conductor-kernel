@@ -34,6 +34,8 @@ The defaults are a judgment, not measured. For STANDARD and MAJOR they lie insid
 
 **Without a terminal** (`claude -p`) nothing is asked and the default cap holds. A paused run ends with exit code 0, like any `claude -p` run whose agent ends its turn. If an agent had to be stopped, Claude Code prints an empty result. So a script should check `token-budget.py report --json` (`paused` is not null) or the file `.conductor-cache/TOKEN-CAP-PAUSED.txt` in the project, which has the count and the resume command. Resume removes that file.
 
+**For a status page that runs as another user** there is `.conductor/token-cap-paused.json` while the run is paused, because only the owner can enter `.conductor-cache/`. It is readable by others and holds four fields and nothing else: `paused` (true), `since` (UTC), `used` and `cap` (tokens, as they were when the pause began). It is written in one step, never through a link, and removed when the pause ends or a new run begins. A `.conductor` folder that was there keeps its mode. If the file cannot be written or removed, one line on stderr says so and the pause holds or ends all the same. While it is there, git shows it as a new file and the phase hook counts it as an uncommitted change; do not commit it.
+
 ## A budget per phase
 
 The cap is divided over the phases in the way the largest recorded STANDARD runs used their tokens (phases 4 and later together). With the default STANDARD cap of 120M:

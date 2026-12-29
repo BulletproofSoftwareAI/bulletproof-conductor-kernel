@@ -283,6 +283,74 @@ def pause():
     check(r.call("Agent") == {} and "PAUSED" not in r.run("report") and not os.path.exists(note), "resume with a higher cap goes on, and the note is gone")
 
 
+def the_copy_for_a_status_page():
+    def paused(before=lambda run: None, umask=0o022):
+        r = Run(phase="2")
+        before(r)
+        old = os.umask(umask)
+        try:
+            r.start("new x --token-cap 1k")
+            r.reply(5000)
+            held = denied(r.call())
+        finally:
+            os.umask(old)
+        return r, held, os.path.join(r.work, ".conductor", "token-cap-paused.json")
+
+    def mode(path):
+        return os.lstat(path).st_mode & 0o777
+
+    for umask in (0o022, 0o077):
+        r, held, copy = paused(umask=umask)
+        with open(copy, encoding="utf-8") as fh:
+            got = json.load(fh)
+        rec = r.data()["paused"]
+        check(held and got == {"paused": True, "since": rec["at"], "used": 5000, "cap": 1000}, f"a paused run has a copy with the figures only (umask {umask:03o})", got)
+        cache = os.path.join(r.work, ".conductor-cache")
+        check(mode(copy) == 0o644 and mode(os.path.dirname(copy)) == 0o755 and mode(os.path.join(cache, "TOKEN-CAP-PAUSED.txt")) == 0o600
+              and os.listdir(cache) == ["TOKEN-CAP-PAUSED.txt"], "others can read it, the note stays private, and nothing else is left")
+        r.start("resume")
+        check(os.path.exists(copy), "a resume that does not lift the pause keeps it")
+        r.start("resume --token-cap 200k")
+        check(not os.path.exists(copy) and r.err == "", "a resume that lifts it takes the copy away", r.err)
+    r, held, copy = paused()
+    time.sleep(0.05)
+    r.start("new y")
+    r.state(phase="0", phase_history=[{"phase": "0", "started_at": "2026-02-02T00:00:00Z"}])
+    r.call()
+    check(not os.path.exists(copy), "so does a new run")
+
+    def closed_cache(run):
+        os.mkdir(os.path.join(run.work, ".conductor-cache"), 0o700)
+    r, held, copy = paused(closed_cache)
+    check(os.path.exists(copy) and mode(os.path.join(r.work, ".conductor-cache")) == 0o700, "the cache folder stays closed")
+
+    def linked(run):
+        os.mkdir(os.path.join(run.dir, "other"))
+        os.symlink(os.path.join(run.dir, "other"), os.path.join(run.work, ".conductor"))
+    r, held, copy = paused(linked)
+    other = os.path.join(r.dir, "other", "token-cap-paused.json")
+    check(held and not os.path.exists(other) and "was not written" in r.err, "a linked folder is not written to, one line says so, and the pause holds", r.err)
+    with open(other, "w", encoding="utf-8") as fh:
+        fh.write("mine")
+    r.start("resume --token-cap 200k")
+    check(os.path.exists(other) and "was not removed" in r.err and r.call("Agent") == {}, "nor is anything removed behind the link, and the run goes on", r.err)
+    r, held, copy = paused()
+    target = os.path.join(r.dir, "target")
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write("mine")
+    os.remove(copy)
+    os.symlink(target, copy)
+    r.call("Agent")
+    with open(target, encoding="utf-8") as fh:
+        check(fh.read() == "mine" and not os.path.islink(copy) and os.path.isfile(copy), "a link at its name is replaced, not followed")
+
+    spec = importlib.util.spec_from_file_location("record_run", os.path.join(ROOT, "scripts", "record-run.py"))
+    runs = importlib.util.module_from_spec(spec)
+    sys.modules["record_run"] = runs
+    spec.loader.exec_module(runs)
+    check(runs._excluded(".conductor/token-cap-paused.json") and not runs._excluded(".conductor/other.json"), "it does not make a recorded check look out of date")
+
+
 def the_right_run():
     r = Run(phase="7", tier="MAJOR", workflow_status="completed")
     time.sleep(0.05)
@@ -845,7 +913,7 @@ def tier_event():
     check(len(sent) == 1 and sent[0]["from_tier"] == "MINOR" and sent[0]["tier"] == "MAJOR", "a changed tier is an event with the old one", sent)
 
 
-for part in (a_phase_over_its_budget, a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, never_stops_a_build):
+for part in (a_phase_over_its_budget, a_new_that_never_began, damaged_then_repaired, the_nested_check_is_fast, no_way_out_after_a_refused_new, a_damaged_state_file, odd_transcripts, a_held_lock, tier_event, the_right_run, a_long_pause, old_records, one_cap, at_the_cap, broken_installation, near_the_cap, the_agent_cannot_raise_it, leaves_the_project_alone, counting, before_the_run, question, pause, the_copy_for_a_status_page, never_stops_a_build):
     try:
         part()
     except Exception as exc:
