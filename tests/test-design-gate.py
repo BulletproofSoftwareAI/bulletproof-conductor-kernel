@@ -1333,6 +1333,8 @@ def test_junit_root_names():
     there, out = judge(["test_a.py"], ["TEST_A.py"], 'classname="test_a"')
     check("root names: another spelling of the same file counts, where the disk takes it for the same",
           out == {"TEST_A.py": "failed" if there else "missing"}, (there, out))
+    out = judge(["test_a.py", "test_b.py"], ["TEST_B.PY"], 'classname="test_a"')[1]
+    check("root names: an ending in capitals is a Python file too", out == {"TEST_B.PY": "missing"}, out)
     for label, attrs in (("missing", ""), ("empty", 'classname=""')):
         out = judge([".py", "tests/test_b.py"], ["tests/test_b.py"], attrs)[1]
         check(f"root names: {label} class name names no file", out == {"tests/test_b.py": "failed"}, out)
@@ -1714,35 +1716,62 @@ def test_tier_on_disk():
             landed(p, state(3, "MINOR", note="x"))
             dec, _, data, _ = write_hook(p, state(3, "MINOR", vs=PASSED))
             check(f"tier on disk: with {label} a gate without a run is denied after it", dec == "deny", data)
-    for label, given in {"checks": {"design": False}, "a design": {"checks": False}}.items():
-        with tempfile.TemporaryDirectory() as t:  # the time ends while the hook waits for another process
-            p = project(t, st=state(2), **given)
-            k = p.parent / "kernel"
-            for d in ("scripts", "hooks", "schemas"):
-                shutil.copytree(ROOT / d, k / d)
-            shutil.copy(ROOT / "gates.yaml", k)
-            code = k / "scripts/record-run.py"
-            text = code.read_text()
-            assert text.count("signal.alarm(25)") == 1
-            code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)"))
-            lower = state(2, "MINOR")
-            (p / ".conductor/runs").mkdir(parents=True, exist_ok=True)
-            with open(p / ".conductor/runs/design.lock", "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
-                    "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
-                                                         "content": json.dumps(lower)}}))
-            check("tier on disk: the hook ran out of time waiting for the lock", "longer than" in out, out)
-            landed(p, lower)
-            dec, _, data, _ = write_hook(p, state(2, "MINOR", vs=PASSED))
-            check(f"tier on disk: with {label} it is kept although the time ran out", dec == "deny", data)
-    old, new = "2026-12-29T10:00:00Z", {"workflow_id": "B", "initiated_at": "2026-12-29T10:00:00Z"}
-    for label, first, then, kept in (("another workflow_id", {"workflow_id": old}, new, False),
-                                     ("a run that gets its workflow_id later", {"initiated_at": old}, new, True)):
+    with tempfile.TemporaryDirectory() as t:  # the time ends while the hook waits for another process
+        p = project(t, st=state(2), design=False)
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        shutil.copy(ROOT / "gates.yaml", k)
+        code = k / "scripts/record-run.py"
+        text = code.read_text()
+        assert text.count("signal.alarm(25)") == 1
+        code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)"))
+        lower = state(2, "MINOR")
+        (p / ".conductor/runs").mkdir(parents=True, exist_ok=True)
+        with open(p / ".conductor/runs/design.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
+                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                     "content": json.dumps(lower)}}))
+        check("tier on disk: the hook ran out of time waiting for the lock", "longer than" in out, out)
+        landed(p, lower)
+        dec, _, data, _ = write_hook(p, state(2, "MINOR", vs=PASSED))
+        check("tier on disk: it is kept although the time ran out", dec == "deny", data)
+    old = "2026-12-29T10:00:00Z"
+    for label, first, then, kept in (
+            ("the same workflow_id", {"workflow_id": "A"}, {"workflow_id": "A"}, True),
+            ("another workflow_id", {"workflow_id": old}, {"workflow_id": "B", "initiated_at": old}, False),
+            ("a workflow_id only after the write", {"initiated_at": old}, {"workflow_id": "B", "initiated_at": old}, False),
+            ("a workflow_id only before the write", {"workflow_id": old}, {"initiated_at": old}, False)):
         with tempfile.TemporaryDirectory() as t:
             p = project(t, st={**state(1), **first})
             write_hook(p, {**state(1, "MINOR"), **then})
             check(f"tier on disk: {label}: {'kept' if kept else 'nothing is stored'}", (p / pin).exists() == kept)
+    with tempfile.TemporaryDirectory() as t:  # gates.yaml names another checks file
+        p = project(t, st=state(2), checks=False, design=False)
+        put(p, "config/checks.json", {"format": "bulletproof.checks.v1", "checks": {
+            "test": {"argv": [sys.executable, "-c", "pass"]}}})
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        text = (ROOT / "gates.yaml").read_text()
+        assert text.count("checks_file: .conductor/checks.json") == 1
+        (k / "gates.yaml").write_text(text.replace("checks_file: .conductor/checks.json", "checks_file: config/checks.json"))
+
+        def hook(new, *flag):
+            if not flag:
+                put(p, "conductor-state.json", new)
+            return sh("bash", k / "hooks/scripts/code-gate-runs.sh", *flag, stdin=json.dumps({
+                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                     "content": json.dumps(new)}}))[1]
+        hook(state(2, "MINOR"), "--pre")
+        check("tier on disk: another checks file: kept before the write", (p / pin).exists())
+        if (p / pin).exists():
+            (p / pin).unlink()
+        hook(state(2))
+        hook(state(2, "MINOR"))
+        out = hook(state(2, "MINOR", vs=PASSED), "--pre")
+        check("tier on disk: another checks file: a tier that was seen stays", '"deny"' in out, out)
     for label, st, new, given in (("no recorder in use", state(3), state(3, "MINOR"), {"checks": False, "design": False}),
                                   ("an advisory tier", state(3, "MINOR"), state(3, "MINOR", note="x"), {}),
                                   ("another workflow", state(3), state(1, "MINOR", initiated_at="2026-12-23T00:00:00Z"), {})):

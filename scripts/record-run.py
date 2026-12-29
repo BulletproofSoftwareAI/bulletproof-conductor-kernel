@@ -827,7 +827,7 @@ def junit_results(project: Path, report: Path, rules: dict[str, dict[str, Any]])
             return of_file(where, file)
         name = where[:-1] if where.endswith(" ") else ""  # the class name alone: the report gives no file
         root = project / f"{name}.py"  # pytest names a file in the root `test_a`, without a dot or slash
-        if name and file.endswith(".py") and os.path.isfile(root):
+        if name and file.lower().endswith(".py") and os.path.isfile(root):
             try:
                 return os.path.samefile(project / file, root)
             except OSError:
@@ -1145,6 +1145,11 @@ def _opted_in(project: Path) -> bool:
     return any(os.path.lexists(project / name) for name in (".conductor/checks.json", DESIGN_FILE))
 
 
+def _keeps_tier(project: Path, checks_file: str) -> bool:
+    """Whether the code gates' bookkeeping is kept: gates.yaml can name another checks file."""
+    return _opted_in(project) or os.path.lexists(project / checks_file)
+
+
 def _run_token(state: dict[str, Any]) -> str:
     """Which run a state names, as hooks/scripts/post-state-write.sh (_run_token) writes it into its phase record."""
     def texts(*keys: str) -> list[str]:
@@ -1175,14 +1180,13 @@ def _phase_on_record(project: Path, state: dict[str, Any]) -> float | None:
 
 
 def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: dict[str, Any] | None = None,
-                 landed: bool = False, tier: str = "") -> tuple[str, bool, bool]:
+                 landed: bool = False) -> tuple[str, bool, bool]:
     """The one place that says whether the design gate judges a run: ("judge" | "older" | "off", first time seen as
     older, judged from now on although it was not before).
 
     Each workflow's status is remembered. "applies": judged, whatever tier or domain a later write names. "seen": of a
     tier or domain that is not judged, until a write changes that. "older": the kernel's own phase record
-    (post-state-write.sh) had it in Phase 3 before this version saw it (`landed`: `disk` is the write just made).
-    `tier`: the stored one, for a state file no run is remembered for: the check before the write may have timed out."""
+    (post-state-write.sh) had it in Phase 3 before this version saw it (`landed`: `disk` is the write just made)."""
     state = disk if state is None else state
     now, ident = _judged(state), _identity(disk)
     if not ident:  # nothing to remember it by: a tier the code gates saw as blocking stays so
@@ -1196,9 +1200,6 @@ def design_scope(project: Path, state_name: str, disk: dict[str, Any], state: di
         seen = _load_record(project, "design-status.json", "workflows")
     except RunError:
         return "judge" if now or _judged(disk) else "off", False, False
-    if tier and not any(k.split("#")[0] == state_name for k in seen):
-        disk = {**disk, "tier": tier}
-        now = _judged({**state, "tier": tier})
     mine = next((m for k, m in seen.items() if k.split("#")[0] == state_name and _same_run(m, disk)), {})
     was = status = mine.get("status")
     if was is None:
@@ -1998,13 +1999,14 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             _satisfying(vs.get(g), advisory) and (seen_here.get(g) != vs.get(g) or pre and _as_shell_reads(
                 before_vs.get(g)) != _as_shell_reads(vs.get(g))) for g in gates["code_gates"])):
         AT_STAKE[0] = refuse_now  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
+    # the tier on disk is kept before this write can lower it (first, as the next step can wait), for the same run only
     if pre and before and pin_key not in seen and _tier_of(before) in BLOCKING_TIERS and not linked \
-            and _opted_in(project):  # the tier on disk, before this write can lower it; first, as the next step can wait
+            and (before.get("workflow_id") or "") == (state.get("workflow_id") or "") and _identity(before) == ident \
+            and _keeps_tier(project, gates["checks_file"]):
         seen[pin_key] = _tier_of(before)
         _store_seen(seen_path, seen)
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
-    scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre,
-                                        tier="" if pre or advisory else tier)
+    scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
     if turned and not advisory and any(_satisfying(vs.get(g), advisory) for g in gates["code_gates"]):
         AT_STAKE[0] = refuse_now
         if not pre and seen_here and not linked:  # judged again on later writes too, should the time run out now
@@ -2069,7 +2071,7 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     changed = checks is not None and new_seen != seen_here  # a design alone: its gates are judged at every write
     if changed:
         seen[key] = new_seen
-    if (changed or pin_changed or stale) and not linked and _opted_in(project):
+    if (changed or pin_changed or stale) and not linked and _keeps_tier(project, gates["checks_file"]):
         _store_seen(seen_path, seen)
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "
