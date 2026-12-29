@@ -2,12 +2,12 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
-## Unreleased
+## 0.6.2 — 2026-12-29
 
 ### Fixed
 
-- **A design test in the root of the project is told apart from one of the same name in another Python file.** pytest names a file there without a dot or slash (`test_a`), which `record-run.py design` took for a report that names no file. Such a test could stand in for one that was skipped or missing, and two root files with a test of the same name were refused as ambiguous. A rule for a file in another language is matched as before.
-- **A project with `.conductor/design.json` and no `.conductor/checks.json` keeps the tier the hook saw.** Nothing was stored there, so after a write that lowered the tier to MINOR, a second one that set a code gate got a note instead of a refusal. The tier that the state file holds before the first write the hook sees counts too, when both hold the same `workflow_id`, or neither has one and their start is the same, so a run that was open during an update is covered. As in a project with checks, the higher tier stays for later runs in the same state file until a person removes `.conductor/runs/gate-status.json`. The gates themselves are not stored: they are judged again at every state write, as before.
+- **A design test in the root of the project is told apart from one of the same name in another Python file.** pytest names a file there without a dot or slash (`test_a`), which `record-run.py design` took for a report that names no file. Such a test could stand in for one that was skipped or missing, and two root files with a test of the same name were refused as ambiguous. A rule for a file in another language, or whose name does not end in lower-case `.py` on a file system that tells the two apart, is matched as before.
+- **A project with `.conductor/design.json` and no `.conductor/checks.json` keeps the tier the hook saw.** Nothing was stored there, so after a write that lowered the tier to MINOR, a second one that set a code gate got a note instead of a refusal. The tier that the state file holds before the first write the hook sees counts too, when both hold the same `workflow_id`, or neither has one and their start is the same, so a run that was open during an update is covered. The kept tier stays in `.conductor/runs/gate-status.json` until a person removes that file. The design gate reads the tier of the run it judges, as before: a later MINOR run in the same state file gets a note from it. The gates themselves are not stored: they are judged again at every state write, as before.
 
 ## 0.6.1 — 2026-12-27
 
