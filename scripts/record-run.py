@@ -822,13 +822,25 @@ def junit_results(project: Path, report: Path, rules: dict[str, dict[str, Any]])
         path, module = re.escape(file), re.escape(os.path.splitext(file)[0].replace("/", "."))
         return bool(re.search(rf"(?:^|\s)(?:(?:\./)?{path}|{module})(?![\w-])", where))
 
+    def of_rule(where: str, file: str) -> bool:
+        if re.search(r"[/.]", where):
+            return of_file(where, file)
+        name = where[:-1] if where.endswith(" ") else ""  # the class name alone: the report gives no file
+        root = project / f"{name}.py"  # pytest names a file in the root `test_a`, without a dot or slash
+        if name and file.lower().endswith(".py") and os.path.isfile(root):
+            try:
+                return os.path.samefile(project / file, root)
+            except OSError:
+                return False
+        return True  # the report names no file
+
     def has(where: str, scope: str) -> bool:  # a class or describe block, as a whole name
         return bool(re.search(r"(?<!\w)" + re.escape(scope) + r"(?!\w)", where))
     out = {}
     for rid, rule in rules.items():
         *scopes, last = _test_name(rule).split("::")
         found = [(name, result) for where, name, result in cases
-                 if (of_file(where, rule["file"]) or not re.search(r"[/.]", where))
+                 if of_rule(where, rule["file"])
                  and all(has(where, s) for s in scopes)
                  and (name in (_test_name(rule), last) or name.endswith(" > " + last) or name.startswith(last + "["))]
         variants = {name for name, _ in found if name.startswith(last + "[")}  # one parametrised test
@@ -1131,6 +1143,11 @@ def _judged(state: dict[str, Any]) -> bool:
 def _opted_in(project: Path) -> bool:
     """Whether the project uses the recorder. In any other project the hooks write nothing."""
     return any(os.path.lexists(project / name) for name in (".conductor/checks.json", DESIGN_FILE))
+
+
+def _keeps_tier(project: Path, checks_file: str) -> bool:
+    """Whether the code gates' bookkeeping is kept: gates.yaml can name another checks file."""
+    return _opted_in(project) or os.path.lexists(project / checks_file)
 
 
 def _run_token(state: dict[str, Any]) -> str:
@@ -1980,6 +1997,12 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
             _satisfying(vs.get(g), advisory) and (seen_here.get(g) != vs.get(g) or pre and _as_shell_reads(
                 before_vs.get(g)) != _as_shell_reads(vs.get(g))) for g in gates["code_gates"])):
         AT_STAKE[0] = refuse_now  # it enters Phase 3, raises a run there or sets a gate: not without a judgement
+    # the tier on disk is kept before this write can lower it (first, as the next step can wait), for the same run only
+    if pre and before and pin_key not in seen and _tier_of(before) in BLOCKING_TIERS and not linked \
+            and (before.get("workflow_id") or "") == (state.get("workflow_id") or "") and _identity(before) == ident \
+            and _keeps_tier(project, gates["checks_file"]):
+        seen[pin_key] = _tier_of(before)
+        _store_seen(seen_path, seen)
     # the design gate: what is on disk decides whether the run is older than this check, so a write cannot claim it
     scope, first, turned = design_scope(project, state_name, before if pre else state, state, landed=not pre)
     if turned and not advisory and any(_satisfying(vs.get(g), advisory) for g in gates["code_gates"]):
@@ -2043,8 +2066,10 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     stale = [] if pre else [k for k in seen if k.startswith(state_name + "#") and k != key]
     for k in stale:  # one workflow at a time per state file: an older identity's acceptance never comes back
         del seen[k]
-    if (new_seen != seen_here or pin_changed or stale) and checks is not None and not linked:
+    changed = checks is not None and new_seen != seen_here  # a design alone: its gates are judged at every write
+    if changed:
         seen[key] = new_seen
+    if (changed or pin_changed or stale) and not linked and _keeps_tier(project, gates["checks_file"]):
         _store_seen(seen_path, seen)
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "

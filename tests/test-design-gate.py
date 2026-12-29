@@ -13,9 +13,11 @@ Run: python3 tests/test-design-gate.py
 import fcntl
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -928,19 +930,24 @@ def test_deadline():
         shutil.copy(ROOT / "gates.yaml", k)
         code = k / "scripts/record-run.py"
         text = code.read_text()
-        start = "def code_fingerprint(project: Path) -> dict[str, Any]:\n"
-        assert text.count(start) == 1 and text.count("signal.alarm(25)") == 1
-        code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)").replace(
-            start, start + "    time.sleep(5)\n"))
-        for flag, st in (("--pre", state(3, vs=PASSED)), ("", state(3, vs=PASSED))):
-            if not flag:
+        starts = {"in git": "def code_fingerprint(project: Path) -> dict[str, Any]:\n",
+                  "reading the checks":
+                      "def load_checks(project: Path, checks_file: str) -> dict[str, dict[str, Any]] | None:\n"}
+        assert all(text.count(s) == 1 for s in starts.values()) and text.count("signal.alarm(25)") == 1
+        for (where, start), flag in itertools.product(starts.items(), ("--pre", "")):
+            code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)").replace(
+                start, start + "    time.sleep(5)\n"))
+            st = state(3, vs=PASSED)
+            if flag:
+                put(p, "conductor-state.json", state(3))
+            else:
                 put(p, "conductor-state.json", st)
             began = time.monotonic()
             _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", *([flag] if flag else []), stdin=json.dumps({
                 "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
                                                      "content": json.dumps(st)}}))
             took = time.monotonic() - began
-            check(f"deadline: {flag or 'after the write'} refuses at the limit, not after it",
+            check(f"deadline: {where}, {flag or 'after the write'} refuses at the limit, not after it",
                   ('"deny"' in out or '"block"' in out) and "longer than" in out and took < 4.5, f"{took:.1f} s {out}")
 
 
@@ -1262,6 +1269,75 @@ def test_junit_paths():
     code, out, _ = run("/w/proj/svc/tests/check.py", files=["svc/tests/check.py"])
     check("paths: one of a file deeper in the project does not", code == 1 and "is missing" in out, out)
     check("paths: and the refusal says what the report names", "svc/tests/check.py" in out, out)
+
+
+def test_junit_root_files():
+    """pytest names a file in the project's root without a dot or slash (`test_a`): still a file, not "no file"."""
+    def run(files, rules, results=None):
+        with tempfile.TemporaryDirectory() as t:
+            argv = [sys.executable, "junit.py", "{junit}"] if results else \
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir=.", "--junitxml={junit}", "{files}"]
+            p = project(t, rules=rules, run={"argv": argv}, none={"security": "x", "privacy": "x"})
+            put(p, "junit.py", JUNIT)
+            for name, text in files.items():
+                put(p, name, text)
+            code, out, err = design(p, "--red", **({"RESULTS": json.dumps(results)} if results else {}))
+            return code, out + err
+    fails = "def test_same():\n    assert False\n"
+    skips = "import pytest\npytest.skip('not here', allow_module_level=True)\n" + fails
+    one = {**rule("AC-1", "acceptance", "test_same"), "file": "test_a.py"}
+    two = {**rule("AC-2", "acceptance", "test_same"), "file": "test_b.py"}
+    deep = {**two, "file": "tests/test_b.py"}
+    root = [["test_a", "test_same", "failure"]]
+    code, out = run({"test_a.py": fails, "tests/test_b.py": fails}, [one, deep], root)
+    check("root files: a test of one never stands in for a missing test of another file",
+          code == 1 and "AC-2" in out and out.count("is missing") == 1, out)
+    code, out = run({"test_a.py": fails, "test_b.py": fails}, [one, two], root + [["test_b", "test_same", "failure"]])
+    check("root files: two with a test of the same name are told apart", code == 0, out)
+    code, out = run({"tests/test_b.py": fails}, [deep], [["Adding numbers", "test_same", "failure"]])
+    check("root files: a name that is no file still counts as a report without files", code == 0, out)
+    code, out = run({"tests/test_b.py": fails}, [deep], [["x" * 5000, "test_same", "failure"]])
+    check("root files: also one too long for a file name", code == 0, out)
+    code, out = run({"app.js": "", "app.py": "", "tests/app.test.js": "test_same"}, [{**deep, "file": "tests/app.test.js"}],
+                    [["app", "test_same", "failure"]])
+    check("root files: a describe block named like a script in the root is no file", code == 0, out)
+    code, out = run({"test_a.py": fails, "test_a+more.py": fails}, [one], [["test_a+more", "test_same", "failure"]])
+    check("root files: a test of `test_a+more.py` does not count for `test_a.py`", code == 1 and "is missing" in out, out)
+    code, out = run({"test_a.py": fails}, [{**one, "file": "./test_a.py"}], root)
+    check("root files: a rule may write its file as `./test_a.py`", code == 0, out)
+    if importlib.util.find_spec("pytest"):
+        code, out = run({"test_a.py": fails, "tests/test_b.py": skips}, [one, deep])
+        check("root files: real pytest, a file skipped as a whole is not recorded by another's test",
+              code == 1 and "AC-2" in out, out)
+        code, out = run({"test_a.py": fails, "test_b.py": fails}, [one, two])
+        check("root files: real pytest, two files with a test of the same name", code == 0, out)
+    else:
+        print("SKIP  root files: real pytest (not installed)")
+
+
+def test_junit_root_names():
+    """The class name of a result is compared as it is, and the files themselves, not how they are written."""
+    def judge(files, rules, attrs):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            for f in files:
+                put(root, f, "x = 1\n")
+            put(root, "r.xml", f'<testsuite><testcase {attrs} name="test_same"><failure/></testcase></testsuite>')
+            same = (root / rules[0]).exists()
+            code = runpy.run_path(str(ROOT / "scripts/record-run.py"))
+            return same, code["junit_results"](root, root / "r.xml", {
+                f: {"file": f, "test": f"{f}::test_same"} for f in rules})[0]
+    two = ["test_a.py", " test_a.py"]
+    out = judge(two, two, 'classname=" test_a"')[1]
+    check("root names: a space in front belongs to the name", out == {two[0]: "missing", two[1]: "failed"}, out)
+    there, out = judge(["test_a.py"], ["TEST_A.py"], 'classname="test_a"')
+    check("root names: another spelling of the same file counts, where the disk takes it for the same",
+          out == {"TEST_A.py": "failed" if there else "missing"}, (there, out))
+    out = judge(["test_a.py", "test_b.py"], ["TEST_B.PY"], 'classname="test_a"')[1]
+    check("root names: an ending in capitals is a Python file too", out == {"TEST_B.PY": "missing"}, out)
+    for label, attrs in (("missing", ""), ("empty", 'classname=""')):
+        out = judge([".py", "tests/test_b.py"], ["tests/test_b.py"], attrs)[1]
+        check(f"root names: {label} class name names no file", out == {"tests/test_b.py": "failed"}, out)
 
 
 def test_kept_alive():
@@ -1595,6 +1671,122 @@ def test_both_checks():
         dec, why, _, _ = write_hook(p, state(3, vs=PASSED))
         check("both: a green check with a red design is denied for the design",
               dec == "deny" and "design --green" in why and "`test` exited" not in why, why)
+
+
+def test_design_without_checks():
+    """A project with a design.json and no checks.json: the hook remembers the tier and the gates it judged."""
+    def start(t, st):
+        p = project(t, st=state(3), checks=False)
+        design(p, "--red")
+        landed(p, state(3))
+        put(p, "src/app.py", CODE)
+        landed(p, st)
+        return p
+    for name in ("post_implementation", "pre_release"):
+        with tempfile.TemporaryDirectory() as t:
+            p = start(t, state(3, "MINOR"))
+            dec, why, data, _ = write_hook(p, state(3, "MINOR", vs={name: "pass"}))
+            check(f"no checks: a tier lowered first does not open {name}", dec == "deny" and "design --green" in why, data)
+    with tempfile.TemporaryDirectory() as t:
+        p = start(t, state(3))
+        design(p, "--green")
+        done, later = state(3, vs=PASSED), state(3, vs=PASSED, note="later")
+        check("no checks: post_implementation is allowed on a green design", write_hook(p, done)[0] is None)
+        data = landed(p, done)[2]
+        check("no checks: and noted, as no recorded run backs it", "declares no checks" in json.dumps(data), data)
+        kept = get(p, ".conductor/runs/gate-status.json")
+        check("no checks: only the tier is stored", kept == {"_tier:conductor-state.json": "STANDARD"}, kept)
+        put(p, "README.md", "more words\n")
+        dec, why, data, _ = write_hook(p, later)
+        check("no checks: a gate that is set is judged again at every write", dec == "deny" and "design --green" in why, data)
+        design(p, "--green")
+        check("no checks: and allowed once the design is green again", write_hook(p, later)[0] is None)
+
+
+def test_tier_on_disk():
+    """A run that was open before the hook kept its tier: the first write it sees cannot lower the tier."""
+    pin = ".conductor/runs/gate-status.json"
+    for label, given in {"a design": {"checks": False}, "checks": {"design": False}}.items():
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, st=state(3), **given)
+            write_hook(p, state(3, "MINOR", note="x"))
+            kept = get(p, pin)
+            check(f"tier on disk: with {label} the pass before the write keeps it, and nothing else",
+                  kept == {"_tier:conductor-state.json": "STANDARD"}, kept)
+            landed(p, state(3, "MINOR", note="x"))
+            dec, _, data, _ = write_hook(p, state(3, "MINOR", vs=PASSED))
+            check(f"tier on disk: with {label} a gate without a run is denied after it", dec == "deny", data)
+    with tempfile.TemporaryDirectory() as t:  # the time ends while the hook waits for another process
+        p = project(t, st=state(2), design=False)
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        shutil.copy(ROOT / "gates.yaml", k)
+        code = k / "scripts/record-run.py"
+        text = code.read_text()
+        assert text.count("signal.alarm(25)") == 1
+        code.write_text(text.replace("signal.alarm(25)", "signal.alarm(2)"))
+        lower = state(2, "MINOR")
+        (p / ".conductor/runs").mkdir(parents=True, exist_ok=True)
+        with open(p / ".conductor/runs/design.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _, out, _ = sh("bash", k / "hooks/scripts/code-gate-runs.sh", "--pre", stdin=json.dumps({
+                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                     "content": json.dumps(lower)}}))
+        check("tier on disk: the hook ran out of time waiting for the lock", "longer than" in out, out)
+        landed(p, lower)
+        dec, _, data, _ = write_hook(p, state(2, "MINOR", vs=PASSED))
+        check("tier on disk: it is kept although the time ran out", dec == "deny", data)
+    old = "2026-12-29T10:00:00Z"
+    for label, first, then, kept in (
+            ("the same workflow_id", {"workflow_id": "A"}, {"workflow_id": "A"}, True),
+            ("another workflow_id", {"workflow_id": old}, {"workflow_id": "B", "initiated_at": old}, False),
+            ("a workflow_id only after the write", {"initiated_at": old}, {"workflow_id": "B", "initiated_at": old}, False),
+            ("a workflow_id only before the write", {"workflow_id": old}, {"initiated_at": old}, False)):
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, st={**state(1), **first})
+            write_hook(p, {**state(1, "MINOR"), **then})
+            check(f"tier on disk: {label}: {'kept' if kept else 'nothing is stored'}", (p / pin).exists() == kept)
+    with tempfile.TemporaryDirectory() as t:  # another id, but its start is the old id: the tier on disk still counts
+        p = project(t, st={**state(3), "workflow_id": old}, design=False)
+        dec, _, data, _ = write_hook(p, {**state(3, "MINOR", vs=PASSED), "workflow_id": "B", "initiated_at": old})
+        check("tier on disk: a new id with the old one as its start cannot set a gate without a run", dec == "deny", data)
+    with tempfile.TemporaryDirectory() as t:  # and the phase and domain on disk count as well
+        p = project(t, st={**state(2), "workflow_id": old}, checks=False, design=False)
+        dec, _, data, _ = write_hook(p, {**state(3), "workflow_id": "B", "initiated_at": old, "domain": "soc"})
+        check("tier on disk: nor enter Phase 3 as another domain without the design's tests", dec == "deny", data)
+    with tempfile.TemporaryDirectory() as t:  # gates.yaml names another checks file
+        p = project(t, st=state(2), checks=False, design=False)
+        put(p, "config/checks.json", {"format": "bulletproof.checks.v1", "checks": {
+            "test": {"argv": [sys.executable, "-c", "pass"]}}})
+        k = p.parent / "kernel"
+        for d in ("scripts", "hooks", "schemas"):
+            shutil.copytree(ROOT / d, k / d)
+        text = (ROOT / "gates.yaml").read_text()
+        assert text.count("checks_file: .conductor/checks.json") == 1
+        (k / "gates.yaml").write_text(text.replace("checks_file: .conductor/checks.json", "checks_file: config/checks.json"))
+
+        def hook(new, *flag):
+            if not flag:
+                put(p, "conductor-state.json", new)
+            return sh("bash", k / "hooks/scripts/code-gate-runs.sh", *flag, stdin=json.dumps({
+                "tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json"),
+                                                     "content": json.dumps(new)}}))[1]
+        hook(state(2, "MINOR"), "--pre")
+        check("tier on disk: another checks file: kept before the write", (p / pin).exists())
+        if (p / pin).exists():
+            (p / pin).unlink()
+        hook(state(2))
+        hook(state(2, "MINOR"))
+        out = hook(state(2, "MINOR", vs=PASSED), "--pre")
+        check("tier on disk: another checks file: a tier that was seen stays", '"deny"' in out, out)
+    for label, st, new, given in (("no recorder in use", state(3), state(3, "MINOR"), {"checks": False, "design": False}),
+                                  ("an advisory tier", state(3, "MINOR"), state(3, "MINOR", note="x"), {}),
+                                  ("another workflow", state(3), state(1, "MINOR", initiated_at="2026-12-23T00:00:00Z"), {})):
+        with tempfile.TemporaryDirectory() as t:
+            p = project(t, st=st, **given)
+            write_hook(p, new)
+            check(f"tier on disk: {label}: nothing is stored before the write", not (p / pin).exists(), get(p, pin))
 
 
 def findings_state(status="fixed", resolved=True, severity="HIGH", **more):

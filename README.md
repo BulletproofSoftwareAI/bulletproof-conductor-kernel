@@ -166,6 +166,11 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.6.2** — fixes:
+
+- The design gate tells a Python test in the project's root apart from one of the same name in another file, when the report gives only the name (`test_a`).
+- A project with a design file and no checks file keeps the tier the hook saw. `CHANGELOG.md` says for which runs.
+
 **v0.6.1** — fixes:
 
 - Hooks and scripts no longer load Python modules from the project folder.
