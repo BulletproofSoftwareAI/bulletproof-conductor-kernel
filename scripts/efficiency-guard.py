@@ -2,8 +2,8 @@
 """efficiency-guard.py: PreToolUse hook that saves tokens in a conductor workflow (docs/EFFICIENCY.md).
 
 In a headless session (claude -p, the Agent SDK without a person attending) it changes every agent dispatch to a foreground one,
-so the call returns when the agent is done and there is nothing to poll. Where it is registered for Bash, it refuses in the
-main session of a workflow a command that only sleeps and looks. It changes nothing but `run_in_background`, and it is not
+so the call returns when the agent is done and there is nothing to poll. It refuses in the
+main session of a workflow a shell command that only sleeps and looks. It changes nothing but `run_in_background`, and it is not
 a security control: a poll written in another way goes through. Always exits 0; on an internal error it leaves the call
 as it is and says so on stderr. scripts/run-report.py counts polls with the same rule.
 """

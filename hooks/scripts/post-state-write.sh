@@ -135,6 +135,25 @@ if [ ! -f "$FILE_PATH" ]; then
     exit 0
 fi
 
+# Where a state file that is a link leads: the phase on record is kept beside the real file, so that a write through the
+# link and one to the file itself are judged by one record. The last folder on the way in which it has a state file's
+# name counts; a target of another name keeps the link's own folder.
+_dir_of "$FILE_PATH"; LINK_DIR="$_DIR" REAL_DIR="$_DIR"
+_find_real_dir() {
+    local at="$FILE_PATH" to i
+    for (( i=0; i<40; i++ )); do
+        [ -L "$at" ] || return 0
+        to="$(readlink "$at" 2>/dev/null)" && [ -n "$to" ] || {
+            _note "Where the link $at leads could not be read, so the phase on record in $REAL_DIR counts."
+            return 0
+        }
+        _dir_of "$at"
+        case "$to" in /*) at="$to" ;; *) at="$_DIR/$to" ;; esac
+        case "${at##*/}" in conductor-state.json|workflow-state.json) _dir_of "$at"; REAL_DIR="$_DIR" ;; esac
+    done
+}
+_find_real_dir
+
 # Two state files that both name a run: nothing passes in this folder (lib/state_runs.py says why and what to do).
 # Python starts only when both files are there. A check that cannot run is reported, like every other one here.
 _one_run() {
@@ -150,6 +169,7 @@ _one_run() {
 # Validate JSON syntax first, but ask about two runs before: a file that cannot be read may name one
 if command -v jq &>/dev/null; then
     _one_run "$FILE_PATH"
+    [ "$REAL_DIR" -ef "$LINK_DIR" ] || _one_run "$REAL_DIR/conductor-state.json"
     if ! _JQ_SAID="$(jq empty "$FILE_PATH" 2>&1)"; then
         # Other tools may read what jq refuses (half a surrogate pair, a deep nesting): such a state goes on being used, so
         # it must not pass unchecked. What nothing can read (half-written, broken) opens no phase and is only reported.
@@ -711,11 +731,16 @@ _in_repository() {
 # A rename or copy (status R or C) is two paths, the destination and then its
 # source in the next NUL-separated field; both are judged, so moving a tracked
 # file onto an excluded name still counts as the change to its source.
+# $2 is the other folder of a state file reached through a link: of its files, only the cache, the note and the
+# emitter's are excluded, too.
 _ratchet_dirty() {
-    local dir="$1" prefix entry path src=0 whole=""
+    local dir="$1" prefix entry path src=0 whole="" other=""
     local re='^\.conductor-audit-outbox\.(json|lock|spill-[0-9a-f]{32}\.json)$'
     local re_tmp='^\.conductor-audit-outbox\.(json|spill-[0-9a-f]{32}\.json)\.([a-z0-9_]{8}\.tmp|corrupt-[0-9]+-[0-9]+)$'
     prefix="$(git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || prefix=""
+    if [ ! "$dir" -ef "$2" ] && [ "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" = "$(git -C "$2" rev-parse --show-toplevel 2>/dev/null)" ]; then
+        other="$(git -C "$2" rev-parse --show-prefix 2>/dev/null)" || other=""
+    fi
     while IFS= read -r -d '' entry; do
         [ "$entry" != "/" ] || { whole=1; continue; }  # after the last line of a git that did not fail
         if [ "$src" = 1 ]; then
@@ -724,6 +749,11 @@ _ratchet_dirty() {
         else
             case "${entry:0:2}" in R?|C?|?R|?C) src=1 ;; esac
             path="${entry:3}"
+        fi
+        if [ -n "$other" ] && [[ "$path" == "$other"* ]]; then
+            case "${path#"$other"}" in .conductor-cache|.conductor-cache/*|.conductor-phase-not-saved|.conductor-audit-outbox.*)
+                path="${path#"$other"}" ;;
+            esac
         fi
         path="${path#"$prefix"}"
         case "$path" in
@@ -743,11 +773,12 @@ _ratchet_dirty() {
 # were lost or could not be saved. Its usual record, audit_sink.last_error, lives
 # in the state file, which may be what could not be written, so ALERT lines are
 # also shown to the operator here (at most 3, 300 printable ASCII characters
-# each; anything else is dropped).
+# each; anything else is dropped). Not `head`: it stops reading early, which fails
+# the pipe, and then the text is lost.
 _surface_audit_alerts() {
     local alerts
     case $'\n'"$1" in *$'\n'"audit_emitter: ALERT: "*) ;; *) return 0 ;; esac
-    alerts="$(printf '%s\n' "$1" | sed -n 's/^audit_emitter: ALERT: //p' | head -n 3 | LC_ALL=C tr -cd '\040-\176\n' | cut -c1-300 | tr '\n' ' ')" || alerts=""
+    alerts="$(printf '%s\n' "$1" | sed -n 's/^audit_emitter: ALERT: //p' | sed -n '1,3p' | LC_ALL=C tr -cd '\040-\176\n' | cut -c1-300 | tr '\n' ' ')" || alerts=""
     _note "AUDIT EVENTS AT RISK: ${alerts:-the text of the alert could not be read}"
     return 0
 }
@@ -805,8 +836,7 @@ _enforce_phase_gates() {
 
     # H4 fix: per-project cache (no /tmp symlink race vector).
     # One place per project, whatever SESSION_DIR says: with two, a session would believe the older record.
-    local STATE_DIR
-    _dir_of "$STATE_FILE"; STATE_DIR="$_DIR"
+    local STATE_DIR="$REAL_DIR"
     local CACHE_DIR="${STATE_DIR}/.conductor-cache"
     if [ ! -d "$CACHE_DIR" ]; then
         # Without the folder there is no phase on record: judged below, never skipped.
@@ -1140,13 +1170,19 @@ _enforce_phase_gates() {
             # excluded (see _ratchet_dirty). Each excluded path is compared whole,
             # as a file, so a directory named like an excluded file, or a name
             # built to fit a pattern, still ratchets.
-            if _in_repository "$STATE_DIR"; then
-                if _ratchet_dirty "$STATE_DIR"; then
-                    # Do NOT update the phase cache
-                    _block "$(jq -cn --arg c "$CURR_PHASE" \
-                        '{decision:"block", reason:"Phase transition blocked: uncommitted changes detected. Commit before advancing to phase \($c)."}')"
+            # Through a link, both its folder and that of the real file are asked.
+            local _rd _other
+            for _rd in "$STATE_DIR" "$LINK_DIR"; do
+                _other="$LINK_DIR"; [ "$_rd" != "$LINK_DIR" ] || _other="$STATE_DIR"
+                if _in_repository "$_rd"; then
+                    if _ratchet_dirty "$_rd" "$_other"; then
+                        # Do NOT update the phase cache
+                        _block "$(jq -cn --arg c "$CURR_PHASE" \
+                            '{decision:"block", reason:"Phase transition blocked: uncommitted changes detected. Commit before advancing to phase \($c)."}')"
+                    fi
                 fi
-            fi
+                [ ! "$STATE_DIR" -ef "$LINK_DIR" ] || break
+            done
 
         else
             # Advisory only for MINOR/TRIVIAL — check gates but only warn

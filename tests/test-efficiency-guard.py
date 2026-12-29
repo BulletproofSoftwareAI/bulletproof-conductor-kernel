@@ -26,6 +26,10 @@ with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
     COMMAND = [h["command"] for g in json.load(fh)["hooks"].get("PreToolUse", []) for h in g["hooks"]
                if "efficiency-guard" in h["command"] and re.fullmatch(g["matcher"], "Agent") and re.fullmatch(g["matcher"], "Task")
                and not re.fullmatch(g["matcher"], "Bash")]
+    fh.seek(0)
+    ON_BASH = [h["command"] for g in json.load(fh)["hooks"].get("PreToolUse", []) for h in g["hooks"]
+               if "efficiency-guard" in h["command"] and g["matcher"] == "Bash"]
+check(ON_BASH == COMMAND[:1] and COMMAND, "hooks.json starts the script for Bash too, with the same command", ON_BASH)
 tmp = tempfile.TemporaryDirectory()
 WORK = tmp.name
 
