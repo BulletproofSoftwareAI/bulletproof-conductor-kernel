@@ -621,8 +621,7 @@ def cmd_guard(event):
                 if not rec["paused"]:
                     drop_note(event, where)  # of the run before this one
         if closed(rec, state, event):
-            if rec.get("paused"):  # reset by the user
-                drop_note(event, where)
+            unpause(rec, event, where)  # reset by the user
             return
         count(rec, state, event)
         rec["done"] = finished(state) and not rec["paused"]

@@ -816,6 +816,7 @@ def a_damaged_state_file():
     check(r.call() == {}, "a reset does")
     with open(os.path.join(r.work, ".conductor", "runs", "token-cap-status.out"), encoding="utf-8") as fh:
         check(json.load(fh) == {"paused": False} and not os.path.exists(os.path.join(r.work, ".conductor-cache", "TOKEN-CAP-PAUSED.txt")), "and nothing goes on saying paused")
+    check(r.data()["paused"] is None and "PAUSED" not in r.run("report"), "nor does the report", r.data()["paused"])
     r = Run(phase="2")
     r.start("new x --token-cap 100k")
     r.reply(10_000)

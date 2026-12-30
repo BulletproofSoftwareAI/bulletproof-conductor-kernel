@@ -416,6 +416,28 @@ os.close(closed)
 hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
 check(len(hits) == 1, "output that nobody reads does not lose the cap hit", json.dumps(hits))
 
+# 2c5a. The exit code says what happened, whichever output the caller has closed, and the other one is still written.
+for gone in (("stdout",), ("stderr",), ("stdout", "stderr")):
+    d, state = project()
+    nobody, closed = os.pipe()
+    os.close(nobody)
+    p = subprocess.run([sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",
+                        "--budget", "1", "--", "sh", "-c", "echo x; echo y >&2; sleep 300"], timeout=30, env=clean_env(),
+                       **{name: closed if name in gone else subprocess.PIPE for name in ("stdout", "stderr")})
+    os.close(closed)
+    check(p.returncode == 124 and (p.stdout is None or b"REVIEW-BUDGET: CARRY_FORWARD" in p.stdout)
+          and (p.stderr is None or b"y\n" in p.stderr and b"Traceback" not in p.stderr),
+          f"a closed {' and '.join(gone)} does not replace the exit code of a budget hit", f"rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
+for gone in (">&-", "2>&-", ">&- 2>&-"):  # started without the stream: Python has None for it
+    d, state = project()
+    p = subprocess.run(["sh", "-c", f'"$@" {gone}', "sh", sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g",
+                        "--label", "agy", "--budget", "1", "--", "sh", "-c", "echo x; echo y >&2; sleep 300"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=clean_env())
+    hits = state_of(state).get("review_budget", {}).get("cap_hits", [])
+    check(p.returncode == 124 and len(hits) == 1 and (gone[0] == ">" or b"REVIEW-BUDGET: CARRY_FORWARD" in p.stdout)
+          and ("2>" in gone or b"y\n" in p.stderr and b"Traceback" not in p.stderr),
+          f"nor does a runner started with {gone}", f"rc={p.returncode} hits={len(hits)} out={p.stdout!r} err={p.stderr!r}")
+
 # 2c5b. The caller keeps the output open but stops reading it: the cap hit is recorded, and a stop signal ends the runner.
 d, state = project()
 p = subprocess.Popen([sys.executable, SCRIPT, "run", "--state", state, "--phase", "2", "--gate", "g", "--label", "agy",

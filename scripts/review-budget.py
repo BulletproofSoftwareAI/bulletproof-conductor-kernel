@@ -332,11 +332,27 @@ def stop_signals_act(seconds=None):
 
 def pass_on(stream, text):
     """Write in small pieces; each one the caller takes starts the limit again."""
+    if stream is None:  # the runner was started without it
+        return
     for i in range(0, len(text), 4096):
         stream.write(text[i:i + 4096])
         stream.flush()
         if PAUSE:
             signal.setitimer(signal.ITIMER_REAL, *PAUSE)
+
+
+def tell(stream, *lines):
+    """Print for a caller that may be gone: then the rest goes nowhere, and the exit code stays what it is."""
+    if stream is None:
+        return
+    try:
+        for line in lines:
+            print(line, file=stream)
+        stream.flush()
+    except OSError:
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nowhere, stream.fileno())  # else Python writes what is left at its end, and exits with 120
+        os.close(nowhere)
 
 
 def now():
@@ -2275,12 +2291,10 @@ def cmd_run(a):
     if not hit:  # nothing to record
         stop_signals_act()
 
-    def output():
-        pass_on(sys.stdout, stdout if stdout.endswith("\n") or not stdout else stdout + "\n")
-        pass_on(sys.stderr, stderr)
-
+    output = [(sys.stdout, stdout if stdout.endswith("\n") or not stdout else stdout + "\n"), (sys.stderr, stderr)]
     if not hit:
-        output()
+        for stream, text in output:
+            pass_on(stream, text)
         if rc == 124:
             # Exit 124 from this runner means a budget hit and nothing else.
             print(f"review-budget: the validator itself exited 124 without a budget hit; exiting "
@@ -2313,7 +2327,7 @@ def effective_tier(cli_tier, state_tier):
                         f"treated as CRITICAL, the strictest")
 
 
-def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None, output=lambda: None):
+def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by=None, output=()):
     """Record one validation timeout as an open item and a cap hit; return 124.
 
     If the state cannot be read or written, a STOP still prints REVIEW-BUDGET: STOP and returns
@@ -2375,31 +2389,25 @@ def record_validation_timeout(a, cfg, budget, elapsed, timed_out, interrupted_by
             os.close(fd)
     # The hit is recorded. Only now, without the lock, everything that a caller may never read.
     stop_signals_act(READ_SECONDS["hit"])
-    try:
-        output()
-        for text in notes:
-            pass_on(sys.stderr, text)
-    except OSError:  # nobody reads it any more
-        pass
+    for stream, text in [*output, *((sys.stderr, text) for text in notes)]:
+        with contextlib.suppress(OSError):  # nobody reads it any more
+            pass_on(stream, text)
+    tell(sys.stderr)
     if timed_out:
-        print("VALIDATION-STATUS: TIMEOUT")
-        print("VERDICT: ERROR")
-        print(f"SUMMARY: {_one_line(reason)}")
-        print(f"BUDGET: validation exceeded its wall-clock budget of {budget} s")
+        tell(sys.stdout, "VALIDATION-STATUS: TIMEOUT", "VERDICT: ERROR", f"SUMMARY: {_one_line(reason)}",
+             f"BUDGET: validation exceeded its wall-clock budget of {budget} s")
     if state_error is not None and not stop:
-        print("VERDICT: ERROR")
-        print(_one_line(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
-                        f"{state_error}"))
-        sys.stdout.flush()
-        print(f"review-budget: ERROR: state not written ({a.state}): {state_error}; the budget hit "
-              f"was NOT recorded (exit 2)", file=sys.stderr)
+        tell(sys.stdout, "VERDICT: ERROR",
+             _one_line(f"SUMMARY: {reason}; this budget hit could NOT be recorded in the state file: "
+                       f"{state_error}"))
+        tell(sys.stderr, f"review-budget: ERROR: state not written ({a.state}): {state_error}; the budget hit "
+                         f"was NOT recorded (exit 2)")
         return 2
-    print(f"REVIEW-BUDGET: {'STOP' if stop else 'CARRY_FORWARD'}")
-    sys.stdout.flush()
+    tell(sys.stdout, f"REVIEW-BUDGET: {'STOP' if stop else 'CARRY_FORWARD'}")
     if state_error is not None:
-        print(f"review-budget: ERROR: this STOP was NOT recorded in {a.state}: {state_error}; the "
-              f"run must stop anyway (exit 124 with REVIEW-BUDGET: STOP: STOP wins over a state "
-              f"error)", file=sys.stderr)
+        tell(sys.stderr, f"review-budget: ERROR: this STOP was NOT recorded in {a.state}: {state_error}; the "
+                         f"run must stop anyway (exit 124 with REVIEW-BUDGET: STOP: STOP wins over a state "
+                         f"error)")
     return 124
 
 

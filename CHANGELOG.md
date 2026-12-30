@@ -2,6 +2,12 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+### Fixed
+
+- **Two small faults at a cap.** When an external validation hits its time budget and the caller has closed the output, `review-budget.py run` keeps its exit code (124, or 2 when the hit could not be recorded). After a reset, the next tool call also ends the pause in the token record, so `token-budget.py report` no longer says that the run is paused.
+
 ## 0.7.1 — 2026-12-29
 
 ### Fixed
