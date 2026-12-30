@@ -62,7 +62,8 @@ sets the choice.
 - **Budget per phase.** Each phase has a part of the cap. A phase that goes over it is reported.
 - **Budget for reviews.** At most two closing reviews for one gate and six in one run.
 - **Context cap.** Agents work with at most 150,000 tokens of context each.
-- **Foreground agents.** A hook refuses a shell command that does nothing but sleep for ten seconds or more.
+- **Foreground agents.** In the main session of a conductor workflow, a hook refuses a foreground shell command
+  that does nothing but sleep for ten seconds or more.
 
 `scripts/run-report.py` tells afterwards what the run did.
 
