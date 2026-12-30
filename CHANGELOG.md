@@ -4,6 +4,10 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+### Changed
+
+- **New overview picture, briefing and slide deck.** They describe 0.7.1 (before: 0.2.10). The video is still the one for 0.2.10.
+
 ### Fixed
 
 - **Two small faults at a cap.** When an external validation hits its time budget and the caller has closed the output, `review-budget.py run` keeps its exit code (124, or 2 when the hit could not be recorded). After a reset, the next tool call also ends the pause in the token record, so `token-budget.py report` no longer says that the run is paused.
