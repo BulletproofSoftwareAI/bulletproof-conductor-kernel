@@ -99,4 +99,4 @@ These checks catch mistakes. They do not stop someone who edits the state file a
 
 ## A run that ends without a reason
 
-An unattended headless run that ends unfinished without `run_mode.stopped` is no success: the kernel's `Stop` hook asks the conductor once to go on or to say why not, and then records `run_mode.abnormal_end` (time, session, phase). The record counts while the workflow is unfinished and its `session_id` is still that of `run_mode`.
+An unattended headless run that ends unfinished without `run_mode.stopped` is no success: the kernel's `Stop` hook asks the conductor once to go on or to say why not, and then records `run_mode.abnormal_end` (time, session, phase). The record goes again at the next stop after the run went on, was explained or was finished. A finished run has `workflow_status` `completed`.
