@@ -61,16 +61,23 @@ write()
 rc, said, _ = hook("SessionEnd")
 check(rc == 0 and read()["run_mode"].get("abnormal_end", {}).get("phase") == "3", "a session that ends without a stop (an error, a kill) is recorded at SessionEnd", said)
 write({"abnormal_end": {"session_id": "earlier"}})
-check(hook()[1].get("decision") == "block" and "abnormal_end" not in read()["run_mode"], "the record of an earlier session does not count for this one and goes")
+check(hook()[1].get("decision") == "block" and read()["run_mode"].get("abnormal_end") == {"session_id": "earlier"},
+      "the record of an earlier session does not count for this one, and stays while the run only goes on")
 MINE = {"abnormal_end": {"session_id": "s", "phase": "2"}}
 for name, fields, call in (("its stop was explained afterwards", dict(run_mode={**MINE, "stopped": {"ask_point": "x", "reason": "y"}}), {}),
                            ("it was finished", dict(run_mode=MINE, workflow_status="completed"), {}),
-                           ("it goes on with a person", dict(run_mode=MINE), dict(entry="cli"))):
+                           ("it was finished with a person", dict(run_mode=MINE, workflow_status="completed"), dict(entry="cli"))):
     for event in ("Stop", "SessionEnd"):
         want = write(**fields)
         del want["run_mode"]["abnormal_end"]
         answer = hook(event, **call)
         check(answer == (0, {}, "") and read() == want, f"the record goes when {name} ({event})", (answer, read()))
+for name, fields, call in (("a person opens and closes the same session", {}, dict(entry="cli")),
+                           ("the run has no session id and another session with a person ends", {"session_id": None}, dict(entry="cli", session_id="zz")),
+                           ("the run goes on with a person", {"mode": "interactive"}, {})):
+    for event in ("Stop", "SessionEnd"):
+        before = write(run_mode={**MINE, **fields})
+        check(hook(event, **call) == (0, {}, "") and read() == before, f"the record stays when {name} ({event})", read())
 before = write(run_mode={**MINE, "session_id": "other"})
 check(hook() == (0, {}, "") and read() == before, "the record of a workflow of another session is left alone")
 write(run_mode=MINE)
