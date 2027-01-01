@@ -273,13 +273,13 @@ A turn that only sleeps and looks re-sends the whole conversation and does no wo
 
 ### 2.11 Process Version 2: Phases 1 to 3
 
-**Phase 1.** Requirements go into `BRD-tracker.json` and the intent into the state. The security officer's session then writes the threats and the security and privacy rules, before any architecture; record it as completed. Last, run `record-run.py phase1-check --source <requirements file>`: only its record `phase1_ready` ends the phase, never a value you write. Give each item it reports as "not verified by script" to the design review by name.
+**Phase 1.** Requirements go into `BRD-tracker.json` and the intent into the state. The security officer's session then writes the threats and the security and privacy rules, before any architecture; record it as completed. Then hold POST-CISO: `conductor-kernel:critic` reviews these threats and rules under its own gate `post_ciso` (§2.5, `--phase 1`), recorded and accepted as in version 1; fixes go back to the security officer. Last, run `record-run.py phase1-check --source <requirements file>`, so that its hashes cover the corrected files: only it writes `phase1_ready`, never you. Phase 1 ends on `phase1_ready` and `post_ciso`. Give each item it reports as "not verified by script" to the design review by name.
 
 **Phase 2.**
 1. The architect writes the design. The test planner (QA) writes one test per rule. Run `record-run.py design --lint` until it exits 0.
-2. ONE design review: dispatch `conductor-kernel:critic` with `CHECKPOINT: DESIGN-REVIEW`, the full original request, the source document, both script outputs and the Phase 1 items. Record it (§2.5, `--phase 2`) with `review-budget.py round --gate design_review --sections requirements,security,architecture,alignment`; `--findings` is the critic's report itself, saved unchanged. A pass with the answer ALIGNED sets `post_extraction`, `post_ciso`, `post_architect` and `spec_alignment`; never set them yourself.
+2. ONE design review: dispatch `conductor-kernel:critic` with `CHECKPOINT: DESIGN-REVIEW`, the full original request, the source document, both script outputs and the Phase 1 items. Record it (§2.5, `--phase 2`) with `review-budget.py round --gate design_review --sections requirements,security,architecture,alignment`; `--findings` is the critic's report itself, saved unchanged. A pass with the answer ALIGNED sets `post_extraction`, `post_architect` and `spec_alignment`; never set them yourself.
 3. Two rounds at most. Before the second, run `design --lint` again and give the critic the output of `review-budget.py recheck --gate design_review`: it reviews the open findings and every changed part. An alignment finding still open after it stops the run.
-4. Run `record-run.py design --red`, then hold the second review, POST-QA, on the failing tests, under its own gate `post_qa`. Phase 3 needs all five gates.
+4. Run `record-run.py design --red`, then hold the second review, POST-QA, on the failing tests, under its own gate `post_qa`. Phase 2 ends on `spec_alignment`, `post_architect`, `post_extraction` and `post_qa`.
 
 **Phase 3, tier STANDARD.** The builder plans and builds in one session, without a separate look at its plan. The dispatch has these lines:
 

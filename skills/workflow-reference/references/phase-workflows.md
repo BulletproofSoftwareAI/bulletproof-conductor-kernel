@@ -23,7 +23,7 @@ Adds:
 Adds: All STANDARD additions plus all critic gates upgraded to BLOCKING
 
 ### Promotion in process version 2
-The gates before the code are `phase1_ready`, the design review and POST-QA; they already block on STANDARD. From STANDARD to MAJOR the builder's plan must be accepted separately from the next dispatch on, and a later lower tier does not bring the one-session build back.
+The gates before the code are POST-CISO, `phase1_ready`, the design review and POST-QA; they already block on STANDARD. From STANDARD to MAJOR the builder's plan must be accepted separately from the next dispatch on, and a later lower tier does not bring the one-session build back.
 
 ### Promotion: STANDARD → MAJOR
 Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-ARCH, POST-CISO, POST-QA, POST-IMPL)
@@ -58,7 +58,7 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 
 ## Phases 1 to 3 in process version 2
 
-`lib/dispatcher-core.md` §2.11 has the steps. They replace steps 2, 3, 5, 7, 8 and 10a below, which are for version 1; the other steps hold for both.
+`lib/dispatcher-core.md` §2.11 has the steps. They replace steps 2, 5, 7, 8 and 10a below, which are for version 1; the other steps hold for both. Step 3 (POST-CISO) then comes after step 4 and the security officer's session, and before `phase1-check`.
 
 ## Phase 1: Requirements Gathering & BRD Extraction
 
@@ -71,7 +71,7 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 - Update BRD with security requirements
 - Add security acceptance criteria
 
-### Step 3: CRITIC CHECKPOINT: POST-CISO (version 1)
+### Step 3: CRITIC CHECKPOINT: POST-CISO
 - Launch `conductor-critic` to validate:
   - All STRIDE threat categories addressed
   - OWASP Top 10 coverage
