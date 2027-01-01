@@ -277,6 +277,9 @@ for unattended in (False, True):
     check(rb["stopped"]["finding_ids"] == ["DR-1"] and "repair_round" not in gate_of(p)
           and not any(i.get("was_must_fix") for i in rb["open_items"]), "with no repair round and no must-fix", rb)
 LAST = "has had its last round"
+q = project()
+review(q, findings=[finding()])
+refused(q, "no repair, extra or closing review", "a closing review after round 1", None, "--closing")
 for unattended in (False, True):
     for section, severity, end in (("security", "HIGH", "STOP"), ("architecture", "CRITICAL", "STOP"),
                                    ("architecture", "HIGH", "CARRY_FORWARD")):
