@@ -23,9 +23,9 @@ Subcommands
           unresolved from an earlier round) stays with the round.
           Spec alignment: `--verdict ALIGNED|DRIFT|AMBIGUOUS` is the reviewer's own word and is kept
           in the history entry, which the phase hook asks for before it lets ALIGNED open Phase 3.
-          It is required at this gate. ALIGNED is refused (exit 2, nothing recorded) while a finding of
-          MEDIUM or higher, new, earlier or in the backlog, is not listed under "resolved", and
-          whenever the decision is not PASS.
+          It is required at this gate, which belongs to --phase 2. ALIGNED is refused (exit 2, nothing
+          recorded) while a finding of MEDIUM or higher, or at stop level, new, earlier or in the
+          backlog, is not listed under "resolved". The decision does not matter for it.
           Severity: the key is matched case-insensitively ("Severity", "SEVERITY"); the value is
           stripped of whitespace (newlines included) and case-folded, and the aliases CRIT, MED
           and INFORMATIONAL are accepted. A missing or unrecognised severity counts as CRITICAL
@@ -1617,6 +1617,8 @@ def cmd_round(a):
         _check_name(value, what)
     if a.verdict and a.gate != "spec_alignment":
         raise UsageError("--verdict is only for the gate spec_alignment")
+    if a.gate == "spec_alignment" and a.phase != "2":
+        raise UsageError("the gate spec_alignment belongs to --phase 2; the phase hook looks nowhere else. Nothing is recorded")
     if a.gate == "spec_alignment" and not a.verdict:
         raise UsageError("the gate spec_alignment needs the reviewer's own word: add --verdict ALIGNED, DRIFT or AMBIGUOUS. "
                          "Nothing is recorded")
@@ -1727,7 +1729,7 @@ def cmd_round(a):
         _hold_must_fixes(gate, _must_fixes(rb, a), round_no)
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
         if a.gate == "spec_alignment":  # an earlier one counts until a review lists it as resolved, whatever it rates it now
-            drifts += [e for e in gate["findings"] if e["severity"] in DRIFTS and not e.get("resolved")]
+            drifts += [e for e in gate["findings"] if (e["severity"] in DRIFTS or e.get("stop_level")) and not e.get("resolved")]
             for b in rb["backlog"]:
                 if b.get("phase") == a.phase and b.get("gate") == a.gate and b.get("severity") in DRIFTS:
                     if b["id"] in backlogged:
@@ -1737,7 +1739,7 @@ def cmd_round(a):
                     elif "confirmed_round" not in b:
                         drifts.append(dict(b, id=b.get("finding_id")))
         if drifts and a.verdict == "ALIGNED":
-            raise UsageError(f"ALIGNED does not fit {', '.join(_describe(f) for f in _once(drifts))}: a finding of MEDIUM or higher is "
+            raise UsageError(f"ALIGNED does not fit {', '.join(_describe(f) for f in _once(drifts))}: a finding of MEDIUM or higher, or at stop level, is "
                              f"DRIFT. Record the reviewer's own verdict; an earlier finding it confirms fixed goes under "
                              f"\"resolved\"")
         # Stop level sticks to a finding until a round resolves it: the same id and severity
@@ -1913,8 +1915,6 @@ def cmd_round(a):
                         and i.get("status") in ("open", "blocks_run") and "round" in i]
             escalation = escalate(rb, a, gate, cap, "over_cap_review" if over_cap else "cap_reached",
                                   decision, residual, reason, cfg)
-        if a.verdict == "ALIGNED" and decision != "PASS":
-            raise UsageError(f"ALIGNED does not fit the decision {decision} ({_one_line(reason)}). Nothing is recorded")
         write_error = try_save(a.state, state, lock_error, stop=decision == "STOP")
         if not write_error and (decision in ("CARRY_FORWARD", "STOP") or len(rb["cap_hits"]) > hits_before):
             # Still under the lock: the emitter rewrites the state file, and a round or an

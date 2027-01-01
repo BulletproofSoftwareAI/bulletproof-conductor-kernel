@@ -27,8 +27,8 @@ no re-dispatch, and are fixed in one batch before the Phase-4 exit, which waits 
   I. backlog check refuses (exit 2, never CLEAR) a state with a CRITICAL backlog item, a closure
      without text evidence or closed_at, or a backlog the round history names but the state lost.
   J. Spec alignment: the findings are weighed as in A, but ALIGNED is refused while a MEDIUM or higher,
-     new or of an earlier round, is not confirmed fixed, and unless the decision is PASS; the verdict is
-     required and kept in the round's history entry.
+     new or of an earlier round, is not confirmed fixed, whatever the decision is; the verdict is
+     required and kept in the round's history entry; the gate is recorded in phase 2 only.
 
 REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
 the released 0.2.15 script fails most of them (it re-dispatches for every severity and has no
@@ -363,12 +363,25 @@ for first, again in (({"category": "security", "severity": "HIGH"}, "LOW"), ({"c
     rc, out, _ = aligned(state, [{"id": "SA-1", "title": "t", **first, "severity": again}], "ALIGNED")
     check(rc == 2 and sha(state) == before, f"J: a {first['severity']} {first['category']} finding that comes back {again} is not ALIGNED, and nothing is recorded",
           f"rc={rc} {out}")
-d, state = project()
-for _ in range(2):
-    aligned(state, [sa(1, "HIGH")], "DRIFT")
-before = sha(state)
-rc, out, _ = aligned(state, {"findings": [], "resolved": ["SA-1"]}, "ALIGNED")
-check(rc == 2 and "the decision CARRY_FORWARD" in out and sha(state) == before, "J: ALIGNED is refused when the budget's own decision is not PASS", f"rc={rc} {out}")
+# After a CARRY_FORWARD: what counts is what is still open, not the decision
+for mode, answers in (("unattended", ()), ("interactive", ("accept_open_items",)), ("interactive", ("authorize_extra_round",)),
+                      ("interactive", ("authorize_extra_round", "authorize_extra_round"))):
+    name = f"J: {mode}, after a CARRY_FORWARD" + "".join(f", {x}" for x in answers)
+    d, state = project(run_mode={"mode": mode, "source": "x"})
+    rcs = [aligned(state, [sa(1, "HIGH"), sa(2, "HIGH")], "DRIFT")[0] for _ in range(2)]
+    for n, answer in enumerate(answers):
+        if n:
+            rcs.append(aligned(state, [sa(1, "HIGH"), sa(2, "HIGH")], "DRIFT")[0])
+        with open(state) as f:
+            esc = json.load(f)["review_budget"]["escalations"][-1]["id"]
+        rcs.append(rb("answer", "--state", state, "--escalation", esc, "--decision", answer, "--operator-verbatim", "yes", "--question", "q?")[0])
+    before = sha(state)
+    for found in ({"findings": [], "resolved": ["SA-1"]}, {"findings": [sa(2, "LOW")], "resolved": ["SA-1"]}):
+        rc, out, _ = aligned(state, found, "ALIGNED")
+        check(rc == 2 and "SA-2" in out and sha(state) == before, f"{name}: ALIGNED is refused while a HIGH is open ({len(found['findings'])} reported)", f"{rcs} rc={rc} {out}")
+    rc, out, rounds = aligned(state, {"findings": [], "resolved": ["SA-1", "SA-2"]}, "ALIGNED")
+    check(rcs[:2] == [10, 11] and rc in (0, 11) and rounds[-1].get("verdict") == "ALIGNED" and "VERDICT: ALIGNED" in out,
+          f"{name}: ALIGNED with every finding confirmed fixed is recorded", f"{rcs} rc={rc} {out}")
 d, state = project()
 rc, out, rounds = aligned(state, LOW3[1:], "ALIGNED")
 check(rc == 0 and [h.get("verdict") for h in rounds] == ["ALIGNED"] and [b.get("finding_id") for b in items(state)] == ["L-1", "I-1"]
@@ -382,8 +395,23 @@ before = sha(state)
 rc, out, rounds = aligned(state, [])
 check(rc == 2 and "add --verdict ALIGNED, DRIFT or AMBIGUOUS" in out and sha(state) == before,
       "J: a round without --verdict is refused and says what to add: it could hide an AMBIGUOUS", f"rc={rc} {out} {rounds}")
+with open(os.path.join(cfgdir, "lib", "budget-defaults.yaml"), "w") as f:  # an operator makes a security LOW stop-level
+    f.write(text.replace("security_stop_severities: [CRITICAL, HIGH]", "security_stop_severities: [CRITICAL, HIGH, LOW]"))
+saved, SCRIPT = SCRIPT, os.path.join(cfgdir, "scripts", "review-budget.py")
+d, state = project()
+low = [{"id": "SA-1", "severity": "LOW", "category": "security", "title": "x"}]
+first = aligned(state, low, "ALIGNED")[0], aligned(state, low, "DRIFT")[0]
+before = sha(state)
+rc, out, _ = aligned(state, [], "ALIGNED")
+check(first == (2, 10) and rc == 2 and sha(state) == before and aligned(state, {"findings": [], "resolved": ["SA-1"]}, "ALIGNED")[0] == 0,
+      "J: a finding at the configured stop level stands against ALIGNED, new and earlier, until it is confirmed fixed", f"{first} rc={rc} {out}")
+SCRIPT = saved
 d, state = project()
 before = sha(state)
+for phase in ("1", "2.0", "3"):
+    rc, out, err = rb("round", "--state", state, "--phase", phase, "--gate", "spec_alignment", "--reviewer", "conductor-kernel:critic",
+                      "--findings", write(d, []), "--verdict", "DRIFT")
+    check(rc == 2 and "--phase 2" in err and sha(state) == before, f"J: spec_alignment recorded in phase {phase} is refused", f"rc={rc} {out}{err}")
 rc, out, err = review(state, write(d, []), verdict="ALIGNED")
 check(rc == 2 and "only for the gate spec_alignment" in err and sha(state) == before, "J: --verdict at another gate is refused", f"rc={rc} {out}{err}")
 

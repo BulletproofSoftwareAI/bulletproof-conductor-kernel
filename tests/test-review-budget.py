@@ -1513,7 +1513,7 @@ wrong = []
 for finding, level in ((C1, "CRITICAL"), (S1, "stop"), (H1, "plain"), (None, "none")):
     for mode in ("attended", "unattended"):
         for phase in (1, 2, 2.5, 3, 4):
-            for gate in ("post_architect", "post_ciso", "spec_alignment"):
+            for gate in ("post_architect", "post_ciso") + (("spec_alignment",) if phase == 2 else ()):
                 state = started(phase, mode)
                 cap = 2 if phase < 3 else 3
                 got = [word(review(state, [finding] if finding else [], phase=str(phase), gate=gate)) for _ in range(cap + 1)]
@@ -1524,7 +1524,7 @@ for finding, level in ((C1, "CRITICAL"), (S1, "stop"), (H1, "plain"), (None, "no
                     want = ["REVISE", "STOP" if gate == "spec_alignment" else "CARRY_FORWARD"]
                 if got[cap - 1:] != want or ("repair_round" in actions(state)) != repaired:
                     wrong.append((level, mode, phase, gate, got))
-check(not wrong, "table: severity x mode x phase x gate, 120 cases", wrong[:4])
+check(not wrong, "table: severity x mode x phase x gate, 88 cases", wrong[:4])
 state = started(2, "attended")
 got = [word(review(state, [S1], CONDUCTOR_UNATTENDED="1")) for _ in range(3)]
 check(got == ["REVISE", "REVISE", "CARRY_FORWARD"], "table: CONDUCTOR_UNATTENDED=1 is an unattended run", got)
