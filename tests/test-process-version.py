@@ -39,7 +39,7 @@ def state(version=2, phase=2, tier="MAJOR", vs=None, **extra):
           "verification_status": {**gates, **(vs or {})}, "spec_alignment": {"verdict": "ALIGNED"},
           "builder_readback": {"verdict": "PROCEED"}, "hardening": {"status": "completed"},
           "adversarialReview": {"status": "completed"},
-          "review_budget": {"gates": {"2:spec_alignment": {"gate": "spec_alignment", "history": [
+          "review_budget": {"gates": {"2:spec_alignment": {"phase": "2", "gate": "spec_alignment", "history": [
               {"round": 1, "at": "2026-12-22T01:00:00Z", "reviewer": "conductor-kernel:critic", "verdict": "ALIGNED"}]}}}, **extra}
     return st if version is None else {**st, "process_version": version}
 
