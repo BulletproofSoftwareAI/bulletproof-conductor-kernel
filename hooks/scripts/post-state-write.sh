@@ -470,7 +470,19 @@ _is_advisory() { case "$1" in MINOR|TRIVIAL) return 0 ;; esac; return 1; }
 _gate_status() {
     local state_file="$1" gate="$2" expr
     case "$gate" in
-        spec_alignment)      expr='.spec_alignment?.verdict?' ;;
+        # ALIGNED counts only when the critic's last recorded review (review-budget.py round) says so.
+        # A round of an older kernel has no verdict: there, nothing blocking and no MEDIUM backlogged.
+        spec_alignment)      expr='.spec_alignment?.verdict? as $said
+            | ([.review_budget?.gates?[]? | objects | select(.gate? == "spec_alignment") | .history? | arrays | .[] | objects]
+               | sort_by(.at? | tostring) | last) as $last
+            | [.review_budget?.backlog?[]? | objects | select(.severity? == "MEDIUM") | .id?] as $medium
+            | if $said != "ALIGNED" then $said
+              elif $last == null then "ALIGNED without a recorded review"
+              elif ($last.reviewer? | tostring | ascii_downcase | split(":") | last) != "critic" then "ALIGNED without a review by the critic"
+              elif ($last | if has("verdict") then .verdict
+                            elif .blocking? == 0 and all(.backlogged?[]?; . as $id | $medium | index([$id]) == null) then "ALIGNED"
+                            else "DRIFT" end) != "ALIGNED" then "ALIGNED against the last recorded review"
+              else $said end' ;;
         builder_readback)    expr='.builder_readback?.verdict?' ;;
         hardening)           expr='.hardening?.status?' ;;
         adversarial_review)  expr='(.adversarialReview?.status? // .adversarial_review?.status?)' ;;
@@ -1133,7 +1145,7 @@ _enforce_phase_gates() {
         elif [ "$MODE" = "blocking" ]; then
             if [ -n "$REQUIRED_GATES" ]; then
 
-                local MISSING_GATES="" HINT=""
+                local MISSING_GATES="" HINT="" REVIEW_HINT=""
                 for gate in ${REQUIRED_GATES//,/ }; do
                     _gate_applicable "$gate" "$STATE_FILE" || continue
 
@@ -1142,6 +1154,9 @@ _enforce_phase_gates() {
 
                     if ! _gate_satisfied "$STATUS" "$gate" "$MODE"; then
                         MISSING_GATES="${MISSING_GATES}${MISSING_GATES:+, }gate $gate is $STATUS"
+                        case "$gate:$STATUS" in "spec_alignment:ALIGNED "*)
+                            REVIEW_HINT=" ALIGNED counts only when the critic's last recorded review says it, also in a run that an older version started. Dispatch conductor-kernel:critic in spec-alignment mode on the current architecture, then record its answer with the kernel's review-budget.py round --state <state file> --findings <findings file> --phase 2 --gate spec_alignment --reviewer conductor-kernel:critic --verdict <its verdict>. Never record a review that did not take place." ;;
+                        esac
                         # A gate of an optional phase that only the marker shows as entered: say how to go on.
                         local _op
                         for _op in $OPTIONAL_PHASES; do
@@ -1158,7 +1173,7 @@ _enforce_phase_gates() {
                     fi
                 done
                 # Every missing gate at once. Do NOT update the phase cache: at PREV_PHASE the block persists
-                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT" \
+                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT$REVIEW_HINT" \
                     '{decision:"block", reason:"Phase transition blocked: \($g). The gate contract needs each of them satisfied on the way from phase \($p) to \($c) (tier \($t)).\($h)"}')"
             fi
 

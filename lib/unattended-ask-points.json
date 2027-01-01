@@ -161,7 +161,7 @@
       "anchor": "AMBIGUOUS",
       "asks": "Answers to the spec-alignment reviewer's AMBIGUOUS items.",
       "unattended": "default",
-      "behaviour": "Re-dispatch the architect once with the ambiguous items, resolving each from the BRD or else by the most conservative reading inside the PRD's scope; record the resolutions in spec_alignment.issues and run_mode.decisions."
+      "behaviour": "Re-dispatch the architect once with the ambiguous items, resolving each from the BRD or else by the most conservative reading inside the PRD's scope; record the resolutions in spec_alignment.issues and run_mode.decisions. Then the reviewer reviews again: only its recorded ALIGNED opens Phase 3."
     },
     {
       "id": "readback-questions",

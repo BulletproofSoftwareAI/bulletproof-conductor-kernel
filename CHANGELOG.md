@@ -6,6 +6,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ### Changed
 
+- **A spec-alignment review with only LOW or INFO findings is ALIGNED; one with a MEDIUM or higher is DRIFT.** The LOW and INFO findings wait in the review backlog until the Phase-4 exit. The gate takes ALIGNED only when the critic's last recorded review says it, so an AMBIGUOUS answer needs a second review. `review-budget.py round` has `--verdict` for it. A run that is in Phase 2 during the upgrade may be asked for that review once; the message says how ([`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md)).
 - **New overview picture, briefing and slide deck.** They describe 0.7.1 (before: 0.2.10). The video is still the one for 0.2.10.
 
 ### Fixed

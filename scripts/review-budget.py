@@ -21,6 +21,11 @@ Subcommands
           "BACKLOG: BL-n, ..." line follows REASON. The same id and severity still open at the
           gate is the same item. A finding the gate still tracks (reopened, carried, or
           unresolved from an earlier round) stays with the round.
+          Spec alignment: `--verdict ALIGNED|DRIFT|AMBIGUOUS` is the reviewer's own word and is kept
+          in the history entry, which the phase hook asks for before it lets ALIGNED open Phase 3.
+          At this gate a MEDIUM finding blocks too (only LOW and INFO go to the backlog), and ALIGNED
+          with a finding of MEDIUM or higher is refused (exit 2). Without --verdict the findings
+          decide: DRIFT with one of MEDIUM or higher, else ALIGNED.
           Severity: the key is matched case-insensitively ("Severity", "SEVERITY"); the value is
           stripped of whitespace (newlines included) and case-folded, and the aliases CRIT, MED
           and INFORMATIONAL are accepted. A missing or unrecognised severity counts as CRITICAL
@@ -289,6 +294,8 @@ GATE_STATUSES = ("open", "passed", "carried_forward", "stopped", "repaired")
 ESCALATION_STATUSES = ("pending", "answered", "superseded")
 MUST_FIX_ACTIONS = ("repair_round", "must_fix")  # cap hits that name a must-fix: it blocks the release, not the run
 ANSWERS = ("accept_open_items", "authorize_extra_round", "stop_run")
+VERDICTS = ("ALIGNED", "DRIFT", "AMBIGUOUS")  # the spec-alignment reviewer's, the one verdict kept with its round
+DRIFTS = ("CRITICAL", "HIGH", "MEDIUM")  # a spec-alignment finding this severe is DRIFT, never ALIGNED with a backlog
 RUN_ID_VAR = "REVIEW_BUDGET_RUN_ID"
 ID_MAX = 120
 # The state field holding a finding's identity (the SHA-256 of its full id). 0.2.14 wrote it as
@@ -1608,6 +1615,8 @@ def cmd_round(a):
     cfg, _ = load_config()
     for value, what in ((a.phase, "--phase"), (a.gate, "--gate"), (a.reviewer, "--reviewer")):
         _check_name(value, what)
+    if a.verdict and a.gate != "spec_alignment":
+        raise UsageError("--verdict is only for the gate spec_alignment")
     fd, lock_error = try_lock(a.state)
     try:
         state = load_state(a.state)
@@ -1676,6 +1685,8 @@ def cmd_round(a):
             if k not in unique or (stops_run(f, cfg, a.reviewer) and not stops_run(unique[k], cfg, a.reviewer)):
                 unique[k] = f
         findings = [f for f in findings if unique.get((f[DIGEST_FIELD], f["severity"])) is f]
+        drifts = [f for f in findings if f["severity"] in DRIFTS] if a.gate == "spec_alignment" else []
+        reported = {f[DIGEST_FIELD] for f in findings}
         # P2: only CRITICAL and HIGH findings (and any stop-level one) go back to the producing
         # agent. MEDIUM, LOW and INFO go to the review backlog, fixed in one batch before the
         # Phase-4 exit; they never cost a re-dispatch. A finding this gate still tracks (an item the
@@ -1685,7 +1696,8 @@ def cmd_round(a):
                    if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") in ("open", "reopened", "blocks_run")}
         tracked |= {_key_of(e) for e in gate.get("findings", []) if not e.get("resolved")}
         to_backlog = [f for f in findings if f["severity"] in cfg["backlog_severities"]
-                      and not stops_run(f, cfg, a.reviewer) and f[DIGEST_FIELD] not in tracked]
+                      and not stops_run(f, cfg, a.reviewer) and f[DIGEST_FIELD] not in tracked
+                      and not any(f is d for d in drifts)]
         findings = [f for f in findings if not any(f is b for b in to_backlog)]
         backlogged = add_to_backlog(rb, a, round_no, to_backlog)
         resolved_keys = {k for k, _ in resolved}
@@ -1713,6 +1725,13 @@ def cmd_round(a):
                 f["must_fix"] = True
         _hold_must_fixes(gate, _must_fixes(rb, a), round_no)
         carried = track_findings(gate, findings, resolved_keys, round_no, cfg, a.reviewer)
+        if a.gate == "spec_alignment":  # an earlier one counts until a round lists it as resolved or rates it lower
+            drifts += [e for e in gate["findings"] if e["severity"] in DRIFTS and not e.get("resolved") and _key_of(e) not in reported]
+        if drifts and a.verdict == "ALIGNED":
+            raise UsageError(f"ALIGNED does not fit {', '.join(_describe(f) for f in drifts)}: a finding of MEDIUM or higher is "
+                             f"DRIFT. Record the reviewer's own verdict; an earlier finding it confirms fixed goes under "
+                             f"\"resolved\"")
+        verdict = a.verdict or ("DRIFT" if drifts else "ALIGNED")
         # Stop level sticks to a finding until a round resolves it: the same id and severity
         # reported again without its security classification is still stop-level.
         sticky = {(_key_of(e), e.get("severity")) for e in gate.get("findings", [])
@@ -1756,6 +1775,7 @@ def cmd_round(a):
         gate.setdefault("history", []).append(dict(
             {"round": round_no, "at": now(), "reviewer": a.reviewer, "blocking": len(findings),
              "ids": [f["id"] for f in findings]},
+            **({"verdict": verdict} if a.gate == "spec_alignment" else {}),
             **({"closing": gate["closing_rounds"], "commit": _head_commit(a.state)} if a.closing else
                {"over_cap": True, "over_cap_attempt": gate["over_cap_attempts"]} if over_cap else {}),
             **({"resolved": [d for _, d in resolved]} if resolved else {}),
@@ -1900,6 +1920,9 @@ def cmd_round(a):
                          f"{key} was NOT recorded and its decision ({decision}) is withheld")
     print(f"REVIEW-BUDGET: {decision}")
     print(f"REASON: {_one_line(reason)}")
+    if a.gate == "spec_alignment":
+        print(f"VERDICT: {verdict}" + ("" if a.verdict else " (from the findings: no --verdict was given)")
+              + ("" if verdict == "ALIGNED" else "; Phase 3 stays closed until a later review says ALIGNED"))
     if backlogged:
         print(_one_line(f"BACKLOG: {', '.join(backlogged)} (MEDIUM/LOW/INFO: fix in the batch before the "
                         f"Phase-4 exit; not a reason to re-dispatch)"))
@@ -2544,6 +2567,7 @@ def main(argv=None):
     r.add_argument("--reviewer", required=True)
     r.add_argument("--findings", required=True)
     r.add_argument("--closing", action="store_true")
+    r.add_argument("--verdict", choices=VERDICTS)
     x = sub.add_parser("run")
     x.add_argument("--state", required=True)
     x.add_argument("--phase", required=True)
