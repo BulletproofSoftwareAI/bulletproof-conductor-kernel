@@ -56,7 +56,6 @@
           {"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "file": "docs/architecture.md"}
         ],
         "source_round": {
-          "post_ciso": 2,
           "post_extraction": 2,
           "post_architect": 2,
           "spec_alignment": 2

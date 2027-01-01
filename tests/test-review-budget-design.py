@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "review-budget.py")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "design-review")
 SECTIONS = ["requirements", "security", "architecture", "alignment"]
-GATES = ["post_ciso", "post_extraction", "post_architect", "spec_alignment"]
+GATES = ["post_extraction", "post_architect", "spec_alignment"]
 WORDS = {0: "PASS", 2: "REFUSED", 10: "REVISE", 11: "CARRY_FORWARD", 20: "STOP"}
 PASSED = FAILED = 0
 TMP = []
@@ -128,10 +128,10 @@ def gate_of(path):
 def gates(path):
     st = of(path)
     vs = st.get("verification_status") or {}
-    return [vs.get(g) for g in GATES[:3]] + [(st.get("spec_alignment") or {}).get("verdict")]
+    return [vs.get(g) for g in ("post_ciso", "post_extraction", "post_architect")] + [(st.get("spec_alignment") or {}).get("verdict")]
 
 
-WRITTEN = ["pass", "pass", "pass", "ALIGNED"]
+WRITTEN = [None, "pass", "pass", "ALIGNED"]  # post_ciso has its own review
 
 # 1. The report: four sections, one for each finding ---------------------------------------
 p = project()
@@ -169,7 +169,7 @@ bold = report().replace("ALIGNMENT: ALIGNED", "**ALIGNMENT: ALIGNED**").replace(
 decides("PASS", review(project(), bold), "bold section and alignment lines")
 
 # 2. Gates only on PASS with ALIGNED, with their round -------------------------------------
-check(gates(p) == WRITTEN, "PASS and ALIGNED write the four gates as plain strings", gates(p))
+check(gates(p) == WRITTEN, "PASS and ALIGNED write their three gates as plain strings, and no post_ciso", gates(p))
 check(gate_of(p)["source_round"] == {g: 1 for g in GATES}, "source_round names the round for each gate", gate_of(p))
 with open(os.path.join(FIXTURES, "review-rounds.json"), encoding="utf-8") as f:
     fixture = json.load(f)
@@ -192,7 +192,28 @@ refused(q, "has had its last round", "a third round after a PASS")
 q = project()
 decides("PASS", review(q), "a first round that passes")
 decides("STOP", review(q, word="MISALIGNED", findings=[finding("DR-9", "alignment", "MEDIUM")]), "a second one with an alignment finding")
-check(gates(q) == ["fail"] * 3 + ["MISALIGNED"] and "source_round" not in gate_of(q), "takes the gates of the earlier PASS back", gates(q))
+check(gates(q) == [None, "fail", "fail", "MISALIGNED"] and "source_round" not in gate_of(q), "takes the gates of the earlier PASS back", gates(q))
+
+for was in ("pass", "fail", "pending"):
+    q = project(verification_status={"post_ciso": was})
+    review(q)
+    first = gates(q)
+    review(q, word="MISALIGNED", findings=[finding(section="alignment", severity="MEDIUM")])
+    check((first, gates(q)) == ([was, "pass", "pass", "ALIGNED"], [was, "fail", "fail", "MISALIGNED"]),
+          f"a design review that passes, then one that does not, leave post_ciso {was} as it is", (first, gates(q)))
+said = []
+for version in (None, 2):
+    q = project(process_version=version, current_phase={"number": 1})
+    f = write(os.path.dirname(q), "f.json", [finding(security=True)])
+    args = ["round", "--state", q, "--phase", "1", "--gate", "post_ciso", "--reviewer", "conductor-kernel:critic", "--findings", f]
+    runs = [call(args)]
+    write(os.path.dirname(q), "f.json", {"findings": [], "resolved": ["DR-1"]})
+    runs.append(call(args))
+    g = of(q)["review_budget"]["gates"]["1:post_ciso"]
+    said.append((runs, gates(q), [{k: v for k, v in h.items() if k != "at"} for h in g.pop("history")],
+                 {k: v for k, v in g.items()}))
+check(said[0] == said[1] and [word(r) for r in said[1][0]] == ["REVISE", "PASS"],
+      "POST-CISO in Phase 1 is recorded in version 2 exactly as in version 1", said)
 
 # 3. ALIGNED and MISALIGNED are opposites; AMBIGUOUS never passes ---------------------------
 p = project()
@@ -383,6 +404,25 @@ check(word(r) == "REFUSED" and "NOT CHECKED" in r[2] and raw(p) == before, "a ro
       "(no gates.yaml) is refused", r)
 shutil.copy(os.path.join(ROOT, "gates.yaml"), kernel)
 decides("PASS", call(args, script=os.path.join(kernel, "scripts", "review-budget.py")), "the same with gates.yaml")
+strict = os.path.join(kernel, "lib", "budget-defaults.yaml")  # an operator makes LOW stop-level
+with open(strict) as f:
+    text = f.read()
+with open(strict, "w") as f:
+    f.write(text.replace("  stop_severities: [CRITICAL]", "  stop_severities: [CRITICAL, LOW]"))
+low = dict(findings=[finding(section="alignment", severity="LOW")])
+for at, first in ((1, None), (2, "MISALIGNED")):
+    p = project()
+    args[2] = p
+    if first:
+        args[-1] = write(os.path.dirname(p), "report.md", report(word=first, **low))
+        decides("REVISE", call(args, script=os.path.join(kernel, "scripts", "review-budget.py")), "MISALIGNED with a LOW one at stop level")
+    args[-1] = write(os.path.dirname(p), "report.md", report(**low))
+    before = raw(p)
+    r = call(args, script=os.path.join(kernel, "scripts", "review-budget.py"))
+    check(word(r) == "REFUSED" and "ALIGNED does not fit" in r[2] and raw(p) == before,
+          f"ALIGNED with a LOW alignment finding at the configured stop level is refused in round {at}", r)
+args[-1] = write(os.path.dirname(p), "report.md", report(resolved=["DR-1"]))
+decides("PASS", call(args, script=os.path.join(kernel, "scripts", "review-budget.py")), "and ALIGNED once it is confirmed fixed")
 p = project()
 other = os.path.join(os.path.dirname(p), "state.json")
 shutil.copy(p, other)
@@ -393,7 +433,8 @@ for change, what, needle in (
         (lambda g: g["history"][-1].update(alignment="MISALIGNED"), "PASS without ALIGNED", "PASS without ALIGNED"),
         (lambda g: g["history"][-1].pop("alignment"), "a round without its alignment", "alignment"),
         (lambda g: g["history"][-1].update(sections=SECTIONS[:3]), "a round without a section", "four sections"),
-        (lambda g: g["source_round"].update(post_ciso=2), "a source_round of another round", "source_round"),
+        (lambda g: g["source_round"].update(post_ciso=1), "a source_round with post_ciso", "source_round"),
+        (lambda g: g["source_round"].update(post_architect=2), "a source_round of another round", "source_round"),
         (lambda g: g.pop("source_round"), "a PASS without source_round", "source_round"),
         (lambda g: g["history"][-1].update(verdict="FAIL"), "a source_round after a FAIL", "source_round"),
         (lambda g: g.update(rounds_used=3), "a third round", "more than 2 rounds"),

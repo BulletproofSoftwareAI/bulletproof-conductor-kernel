@@ -35,7 +35,8 @@ Subcommands
           An open finding that comes back with a lower severity needs a "downgrade_reason" and then
           counts at the new one. AMBIGUOUS without an alignment finding is recorded as the MEDIUM
           alignment finding DR-AMBIGUOUS. PASS, which needs ALIGNED, writes spec_alignment,
-          post_architect, post_ciso and post_extraction, and their round to the gate's source_round; a
+          post_architect and post_extraction, and their round to the gate's source_round (never
+          post_ciso, which keeps its own review in Phase 1, as in version 1); a
           later round that does not pass takes them back. There are two rounds at most: no repair round,
           no authorized extra round and no review past the cap. An alignment or stop-level finding still
           open after the second stops the run, any other is carried forward. The second round must name
@@ -318,7 +319,7 @@ DRIFTS = ("CRITICAL", "HIGH", "MEDIUM")  # a spec-alignment finding this severe 
 DESIGN_REVIEW = "design_review"  # process version 2: one review of the whole design, which writes DESIGN_GATES
 DESIGN_KEY = "2:design_review"
 DESIGN_SECTIONS = ("requirements", "security", "architecture", "alignment")
-DESIGN_GATES = ("post_ciso", "post_extraction", "post_architect", "spec_alignment")
+DESIGN_GATES = ("post_extraction", "post_architect", "spec_alignment")  # not post_ciso: it has its own review
 DESIGN_WORDS = ("ALIGNED", "MISALIGNED", "AMBIGUOUS")
 DESIGN_MAX_ROUNDS = 2
 AMBIGUOUS_ID = "DR-AMBIGUOUS"
@@ -813,7 +814,7 @@ def _check_block(state, state_path):
 
 
 def _check_design_gate(name, g, where):
-    """Raise UsageError unless a design_review gate holds what its rounds write: the phase hook opens four gates on it."""
+    """Raise UsageError unless a design_review gate holds what its rounds write: the phase hook opens three gates on it."""
     history, source = g.get("history", []), g.get("source_round")
     if name != DESIGN_KEY:
         raise UsageError(f"{where}: the design review belongs to phase 2")
@@ -1573,12 +1574,12 @@ def _downgrades(gate, findings):
 
 
 def _write_design_gates(state, gate, entry, alignment):
-    """Write the four gates of the contract on PASS; take back those that an earlier PASS wrote on anything else."""
+    """Write the gates of the contract on PASS; take back those that an earlier PASS wrote on anything else."""
     if entry["verdict"] != "PASS" and "source_round" not in gate:
         return
     passed = entry["verdict"] == "PASS"
     status = state["verification_status"] = state.get("verification_status") or {}
-    for k in DESIGN_GATES[:3]:
+    for k in DESIGN_GATES[:-1]:
         status[k] = "pass" if passed else "fail"
     state["spec_alignment"] = dict(state.get("spec_alignment") or {}, verdict=alignment, checked_at=entry["at"])
     gate.pop("source_round", None)
@@ -2064,14 +2065,14 @@ def cmd_round(a):
         if a.gate == "spec_alignment":  # an earlier one counts until a round lists it as resolved or rates it lower
             drifts += [e for e in gate["findings"] if e["severity"] in DRIFTS and not e.get("resolved") and _key_of(e) not in reported]
         if design:
-            drifts += [e for e in gate["findings"] if e["section"] == "alignment" and e["severity"] in DRIFTS
-                       and not e.get("resolved") and _key_of(e) not in reported]
+            drifts += [e for e in gate["findings"] if e["section"] == "alignment" and not e.get("resolved")
+                       and (e["severity"] in DRIFTS or e.get("stop_level"))]
         if drifts and (word if design else a.verdict) == "ALIGNED":
-            raise UsageError(f"ALIGNED does not fit {', '.join(_describe(f) for f in drifts)}: a finding of MEDIUM or higher is "
+            raise UsageError(f"ALIGNED does not fit {', '.join(_describe(f) for f in _once(drifts))}: a finding of MEDIUM or higher, or at stop level, is "
                              f"{'MISALIGNED' if design else 'DRIFT'}. Record the reviewer's own verdict; an earlier finding it confirms fixed goes under "
                              f"\"resolved\"")
         if design and word == "MISALIGNED" and not drifts:
-            raise UsageError("MISALIGNED does not fit: no alignment finding of MEDIUM or higher is reported. A missing or "
+            raise UsageError("MISALIGNED does not fit: no alignment finding of MEDIUM or higher is open. A missing or "
                              "misread requirement is at least MEDIUM; otherwise the word is ALIGNED")
         verdict = a.verdict or ("DRIFT" if drifts else "ALIGNED")
         # Stop level sticks to a finding until a round resolves it: the same id and severity
