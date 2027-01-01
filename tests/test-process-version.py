@@ -29,7 +29,9 @@ TWO = CONTRACT["process_versions"]["2"]
 REVIEWED, SECTIONS = TWO["design_review"]["gates"], TWO["design_review"]["sections"]
 READY, ROUNDS, PINS = L.READY, ".conductor/runs/review-rounds.json", L.PINS
 RUN = {"workflow_id": "w1", "initiated_at": "2026-12-22T00:00:00Z"}
-TEXTS = {"PRD.md": L.SOURCE, "BRD-tracker.json": json.dumps(L.TRACKER)}
+REVIEW, DESIGN = "docs/security-review.md", ".conductor/design.json"
+PLAN = [{"id": "SEC-1", "kind": "security", "rule": "an empty value is refused"}, {"id": "PRIV-1", "kind": "privacy", "rule": "no name is logged"}]
+TEXTS = {"PRD.md": L.SOURCE, "BRD-tracker.json": json.dumps(L.TRACKER), REVIEW: "# Threats\n", DESIGN: json.dumps({"rules": PLAN})}
 
 
 def state(version=2, phase=2, tier="MAJOR", vs=None, **extra):
@@ -50,7 +52,8 @@ def sha(text):
 
 def ready(**change):
     entry = {"workflow": "w1", "phase1_ready": True, "checked_at": "2026-12-22T00:30:00Z", "tracker_sha256": sha(TEXTS["BRD-tracker.json"]),
-             "source": {"path": "PRD.md", "sha256": sha(TEXTS["PRD.md"])}, **change}
+             "source": {"path": "PRD.md", "sha256": sha(TEXTS["PRD.md"])}, "security_review_sha256": sha(TEXTS[REVIEW]),
+             "security_plan": PLAN, **change}
     return {"format": "bulletproof.design-phase1.v1", "workflows": {entry["workflow"]: entry}}
 
 
@@ -164,6 +167,26 @@ def test_phase1():
         blocks(f"phase 1: {name} record opens nothing", f"phase1_ready is {want}" if "changed" not in want else want, state(), 1, {READY: value})
     blocks("phase 1: nor does one whose source is gone", "the source changed", state(), 1, {"PRD.md": None})
 
+    for name, files, want in (
+            ("whose security review changed", {REVIEW: "# Threats\n\nnone\n"}, "docs/security-review.md changed"),
+            ("whose security review is gone", {REVIEW: None}, "docs/security-review.md changed"),
+            ("with a security rule that changed", {DESIGN: {"rules": [{**PLAN[0], "rule": "any value is taken"}, PLAN[1]]}}, "a security or privacy rule changed"),
+            ("with a privacy rule that went", {DESIGN: {"rules": PLAN[:1]}}, "a security or privacy rule changed"),
+            ("with a security rule more", {DESIGN: {"rules": [*PLAN, {**PLAN[0], "id": "SEC-2"}]}}, "a security or privacy rule changed"),
+            ("with a security rule of another kind", {DESIGN: {"rules": [{**PLAN[0], "kind": "acceptance"}, PLAN[1]]}}, "a security or privacy rule changed"),
+            ("whose design is gone", {DESIGN: None}, "a security or privacy rule changed"),
+            ("whose design is damaged", {DESIGN: "{"}, "phase1_ready is not readable"),
+            ("without the hash of the security review", {READY: ready(security_review_sha256=None)}, "phase1_ready is not readable"),
+            ("without the security plan", {READY: ready(security_plan=None)}, "phase1_ready is not readable")):
+        blocks(f"phase 1: a record {name} opens nothing", want, state(), 1, files)
+    filled = [{**PLAN[1], "requirements": ["REQ-002"]}, {"id": "AC-1", "kind": "acceptance", "rule": "two numbers are added"},
+              {"test": "test_refuses", "file": "tests/check.py", "requirements": ["REQ-001"], **PLAN[0]}]
+    later = {DESIGN: {"format": "bulletproof.design.v1", "run": {"argv": ["x"]}, "rules": filled}}
+    passes("phase 1: what the architect and QA add to the design does not touch the record", state(), 1, later)
+    passes("phase 1: nor does it lock a run whose phase record was lost", state(2, 3), None, later)
+    passes("phase 1: a security plan corrected in phase 2 does not hold the way out of phase 2", state(2, 3), 2, {
+        REVIEW: "# Threats\n\nmore\n", DESIGN: {"rules": [{**PLAN[0], "rule": "an empty or blank value is refused"}, PLAN[1]]}})
+
     def link(p):
         (p / READY).rename(p / "elsewhere.json")
         (p / READY).symlink_to(p / "elsewhere.json")
@@ -183,6 +206,14 @@ def test_phase1_for_real():
         blocks("phase 1, with the real script: not before its check", "phase1_ready is not on record", new, 1, real=p)
         code, out, err = L.phase1(p)
         check("phase 1, with the real script: the check passes", code == 0, out + err)
+        was, plan = (p / REVIEW).read_text(), get(p, DESIGN)
+        put(p, REVIEW, was + "\nmore\n")
+        blocks("phase 1, with the real script: not after a change of the security review", "docs/security-review.md changed", new, 1, real=p)
+        put(p, REVIEW, was)
+        put(p, DESIGN, {**plan, "rules": [{**r, "rule": r["rule"] + " at once"} for r in plan["rules"]]})
+        blocks("phase 1, with the real script: nor of a security rule", "a security or privacy rule changed", new, 1, real=p)
+        put(p, DESIGN, {**plan, "rules": [{**r, "requirements": []} for r in plan["rules"]]})
+        L.git(p, "checkout", "--", REVIEW)
         passes("phase 1, with the real script: then the phase ends", new, 1, real=p)
 
 
@@ -267,6 +298,8 @@ def test_version_kept():
     passes("version: the same one goes on", state(2, 3), 2, {PINS: pins(2)})
     passes("version: absent is 1", state(None, 3), 2, {PINS: pins(1)})
     passes("version: another run may have another", state(2, 3), 2, {PINS: pins(1, "w9")})
+    blocks("version: nor does a name from before the last one", "began with process version 1", state(2, 3), 2, {PINS: {
+        **pins(1, "w2"), "_process_version:conductor-state.json#1": {"version": 1, "workflows": ["w1"]}}})
     blocks("version: a new name does not make another run", "began with process version 1", state(2, 3, workflow_id="w2"), 2, {PINS: pins(1, "w1", RUN["initiated_at"])})
     for value in (3, 0, 1.5, "2", True, None, [2]):
         blocks(f"version: {value!r} is none", "must be the number 1 or 2", {**state(None, 2), "process_version": value}, 2)
@@ -366,6 +399,9 @@ MUTANTS = [  # (what goes, the file, its text, what takes its place, the cases t
     ("phase 1: true", HOOK, "any($mine[]; .phase1_ready? != true)", "false", test_phase1),
     ("phase 1: the tracker", HOOK, '[ "$(_sha_of "$REAL_DIR/BRD-tracker.json")" != "$tracker" ]', "false", test_phase1),
     ("phase 1: the source", HOOK, '[ "$(_sha_of "$REAL_DIR/$said")" != "$source" ]', "false", test_phase1),
+    ("phase 1: the security review", HOOK, '[ "$(_sha_of "$REAL_DIR/docs/security-review.md")" != "$review" ]', "false", test_phase1),
+    ("phase 1: the security plan", HOOK, "($mine[0].security_plan | plan) != ($d[0].rules? | plan)", "false", test_phase1),
+    ("phase 1: only what POST-CISO reads", HOOK, "| {id, kind, rule}]", "]", test_phase1),
     ("phase 1: inside the project", HOOK, 'case "/$said/" in //*|*/../*)', 'case "/$said/" in //*)', test_phase1),
     ("phase 1: no link", HOOK, '&& [ ! -L "$RUNS_FILE" ] && [ -f', "&& [ -f", test_phase1),
     ("review: asked", HOOK, 'said="$said${round:+ $round}"', ":", test_design_review),

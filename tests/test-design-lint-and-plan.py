@@ -66,6 +66,8 @@ GATES = {"post_architect": "pass", "post_qa": "pass", "post_ciso": "pass", "post
 PINS = ".conductor/runs/gate-status.json"
 PLANS = ".conductor/runs/design-plans.json"
 READY = ".conductor/runs/design-phase1.json"
+ROUNDS = ".conductor/runs/review-rounds.json"
+REVIEWED = json.loads((KERNEL[0] / "tests/fixtures/design-review/review-rounds.json").read_text())  # FAIL, then PASS
 
 
 def check(name, cond, detail=""):
@@ -167,9 +169,17 @@ def landed(p, new):
     return launch({"tool_name": "Write", "tool_input": {"file_path": str(p / "conductor-state.json")}})
 
 
-def dispatch(p, prompt="MODE: plan-and-implement\nPLAN-TO: docs/plans/add.md\nBuild it."):
-    return launch({"tool_name": "Agent", "cwd": str(p), "tool_input": {"subagent_type": BUILDER, "prompt": prompt}},
-                  "--dispatch")
+def dispatch(p, prompt="MODE: plan-and-implement\nPLAN-TO: docs/plans/add.md\nBuild it.", rounds=REVIEWED):
+    """With a passed design review of this run on record, for this call only; `rounds` is another record or None."""
+    st = get(p, "conductor-state.json")
+    if rounds is not None:
+        run = {k: st[k] for k in ("workflow_id", "initiated_at") if k in st}
+        put(p, ROUNDS, {**rounds, "run": run} if rounds is REVIEWED else rounds)
+    try:
+        return launch({"tool_name": "Agent", "cwd": str(p), "tool_input": {"subagent_type": BUILDER, "prompt": prompt}},
+                      "--dispatch")
+    finally:
+        (p / ROUNDS).unlink(missing_ok=True)
 
 
 def record_plan(p, text=PLAN, plan="docs/plans/add.md"):
@@ -227,6 +237,8 @@ FAULTS = {
     "a placeholder in a rule": (rules({"SEC-1": {"rule": "the limit is TBD"}}), "SEC-1: placeholder"),
     "a placeholder in a requirement": (tracker(description="Lorem ipsum"), "REQ-001: placeholder"),
     "a rule's text in a second document": (edit("docs/security-review.md", "# Threats", "# Threats\n\nAn *empty* value\nis refused."), "repeats the text of rule SEC-1"),
+    "no architecture": (lambda p: (p / "docs/architecture.md").unlink(), "docs/architecture.md is missing"),
+    "no security review": (lambda p: (p / "docs/security-review.md").unlink(), "docs/security-review.md is missing"),
     "an unknown rule id": (edit("docs/security-review.md", "SEC-1", "SEC-7"), "unknown rule id SEC-7"),
 }
 
@@ -330,6 +342,7 @@ GAPS = {
     "no hard limits": (in_state(intent={**INTENT, "hard_limits": []}), "intent.hard_limits"),
     "no security rule": (lambda p: design_file(p, RULES[:1]), "no security rule"),
     "no design file": (lambda p: (p / ".conductor/design.json").unlink(), "no security rule"),
+    "no security review": (lambda p: (p / "docs/security-review.md").unlink(), "docs/security-review.md is missing"),
     "no session of the security officer": (in_state(completed_tasks=[{"agent": "conductor-dev:conductor-qa", "outcome": "success"}]), "no finished session"),
     "a failed session of the security officer": (in_state(completed_tasks=[{**DONE[0], "outcome": "failed"}]), "no finished session"),
 }
@@ -343,7 +356,7 @@ def test_phase1_ready():
         rec = ready(p) or {}
         check("phase 1: ready, also while the rules have no tests yet", code == 0 and "PHASE 1 READY" in out and "NOT VERIFIED" not in out, out + err)
         check("phase 1: the record has the documented fields", get(p, READY).get("format") == "bulletproof.design-phase1.v1" and sorted(rec) == [
-            "checked_at", "not_verified_by_script", "phase1_ready", "requirements", "security_rules", "source",
+            "checked_at", "not_verified_by_script", "phase1_ready", "requirements", "security_plan", "security_review_sha256", "security_rules", "source",
             "tracker_sha256", "workflow"] and rec["phase1_ready"] is True and rec["not_verified_by_script"] == [], rec)
         first = {"format": "bulletproof.design.v1", "rules": [{"id": "SEC-1", "kind": "security", "rule": "an empty value is refused"}]}
         put(p, ".conductor/design.json", first)
@@ -407,6 +420,17 @@ def test_dispatch():
         check("dispatch: refused without the failing tests", "no recorded run before the code" in dispatch(p)[1], dispatch(p))
         rr(p, "design", "--red")
         check("dispatch: STANDARD in version 2 plans and builds in one session", dispatch(p)[0] is None, dispatch(p))
+        mine = {"workflow_id": "w1", "initiated_at": "2026-12-22T00:00:00Z"}
+        failed = json.loads(json.dumps({**REVIEWED, "run": mine}))
+        gate = failed["review_budget"]["gates"]["2:design_review"]
+        gate["history"], gate["rounds_used"] = gate["history"][:1], 1
+        gate.pop("source_round")
+        gate["findings"][0]["resolved"] = False
+        for name, rounds in {"without a recorded design review, its gates written by hand": None, "after a design review that failed": failed,
+                             "on another run's design review": {**REVIEWED, "run": {**mine, "workflow_id": "w9"}},
+                             "on a damaged record of reviews": "{"}.items():
+            got = dispatch(p, rounds=rounds)
+            check(f"dispatch: refused {name}", got[0] == "deny" and "no design review of this run is on record as passed" in got[1], got)
         for name, st, want in (
                 ("version 1", state(None), "names no accepted plan"),
                 ("MAJOR", state(tier="MAJOR"), "names no accepted plan"),
@@ -564,6 +588,30 @@ def test_pin():
         check("pin: a new workflow may have another version", before_write(p, other)[0] is None and landed(p, other)[0] is None)
 
 
+def test_pin_renamed():
+    """A run keeps its version under each name it had, also after the file named other runs."""
+    later = {"workflow_id": "w2", "initiated_at": "2026-12-23T00:00:00Z"}
+    for was, now in ((None, 2), (2, None)):
+        for steps in ([{"workflow_id": "w2"}, later], [later], [later, {**later, "workflow_id": "w3"}]):
+            with tempfile.TemporaryDirectory() as t:
+                p = project(t, state(was, phase=1))
+                ok = [landed(p, state(was, phase=1, **names))[0] for names in ({}, *steps)]
+                check(f"pin: the control, a run of version {was or 1} is renamed in {len(steps)} step(s) and goes on", ok == [None] * len(ok), ok)
+                got = before_write(p, state(was, phase=1))
+                check("pin: back under its first name with its own version", got[0] is None, got)
+                got = before_write(p, state(now, phase=1))
+                check(f"pin: back under its first name as version {now or 1} is refused", got[0] == "deny" and "began with process version" in got[1], got)
+                got = landed(p, state(now, phase=1))
+                check("pin: and after the write", got[0] == "block" and "began with process version" in got[1], got)
+                got = before_write(p, state(now, phase=1, workflow_id="w9", initiated_at="2026-12-30T00:00:00Z"))
+                check("pin: a new workflow may still have another", got[0] is None, got)
+    with tempfile.TemporaryDirectory() as t:
+        p = project(t, state(phase=1))
+        put(p, PINS, {"_process_version:conductor-state.json#1": {"version": 1}})
+        got = before_write(p, state(phase=1, note="x"))
+        check("pin: a damaged list of earlier names refuses version 2", got[0] == "deny" and "cannot be read" in got[1], got)
+
+
 def test_pin_added():
     with tempfile.TemporaryDirectory() as t:
         p = project(t, state(None, phase=1))
@@ -622,6 +670,7 @@ MUTANTS = [  # (what goes, the text in record-run.py, what takes its place, the 
     ("phase 1: descriptions", 'if not (isinstance(x.get("description"), str) and x["description"].strip())]', "if False]", test_phase1_gaps),
     ("phase 1: intent", 'faults += _intent_gaps(state.get("intent"))', "pass", test_phase1_gaps),
     ("phase 1: security rule", "if not security:", "if False:", test_phase1_gaps),
+    ("lint: design documents", "for rel in DESIGN_DOCS if rel not in texts]", "for rel in []]", test_lint_faults),
     ("phase 1: security session", "if not _security_session(state):", "if False:", test_phase1_gaps),
     ("phase 1: earlier record", "save(None)  #", "pass  #", test_phase1_gaps),
     ("phase 1: source without numbers", 'return [], [f"the requirements of {source}: they have no numbers"]', "return [], []", test_phase1_unnumbered),
@@ -631,6 +680,7 @@ MUTANTS = [  # (what goes, the text in record-run.py, what takes its place, the 
     ("dispatch: pinned tier", '_pinned_tier(project, path.name) in (None, "STANDARD")', "True", test_dispatch),
     ("dispatch: design gates", "for g in DESIGN_GATES if", "for g in () if", test_dispatch),
     ("dispatch: alignment", 'if aligned.get("verdict") == "ALIGNED"', "if True", test_dispatch),
+    ("dispatch: recorded design review", '.design_review_passed(state, str(project)):', ".design_review_passed(state, str(project)) and False:", test_dispatch),
     ("dispatch: PLAN-TO", "return reasons if ok else", "return reasons if True else", test_dispatch),
     ("plan: whole plan", 'sections["questions"].strip(" .-*").casefold() != "none"', "False", test_record_plan),
     ("plan: other text", 'elif old.get("sha256") != _sha(full):', "elif False:", test_record_plan),
@@ -642,6 +692,7 @@ MUTANTS = [  # (what goes, the text in record-run.py, what takes its place, the 
     ("pin: compared", 'and pin["version"] != version:', "and False:", test_pin),
     ("pin: version on disk", "_known_version(before) not in (None, version):", "False:", test_pin_added),
     ("pin: stored", 'seen[f"_process_version:{state_name}"] = began', "pass", test_pin),
+    ("pin: earlier names", '_keep_names(seen, f"_process_version:{state_name}", began["workflows"])', "pass", test_pin_renamed),
     ("pin: start time", 'set(_identities(state) or [""]))', 'set((_identities(state) or [""])[:1]))', test_pin),
     ("pin: number only", "if type(version) is not int or version not in (1, 2):", "if version not in (1, 2):", test_pin_damaged),
     ("pin: damaged", "if version == 2 and (pins is None or", "if False and (pins is None or", test_pin_damaged),

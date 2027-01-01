@@ -157,7 +157,27 @@ refused(p, "```json blocks", "a report with two findings blocks", report() + "\n
 refused(p, "does not end", "a report with an open code block", report()[:-5])
 refused(p, "exactly one line", "a report without the alignment line", report().replace("ALIGNMENT: ALIGNED", ""))
 refused(p, "exactly one line", "a report with two alignment lines", report(prose="ALIGNMENT: MISALIGNED"))
+for line in ("- ALIGNMENT: MISALIGNED", "* ALIGNMENT: MISALIGNED", "> ALIGNMENT: MISALIGNED", "> - ALIGNMENT: AMBIGUOUS", "1. ALIGNMENT: MISALIGNED",
+             "2) ALIGNMENT: MISALIGNED", "- [x] ALIGNMENT: MISALIGNED", "Alignment: MISALIGNED", "alignment: misaligned", "**ALIGNMENT**: MISALIGNED",
+             "**Alignment:** MISALIGNED", "- **ALIGNMENT**: **MISALIGNED**", "ALIGNMENT : MISALIGNED", "ALIGNMENT = MISALIGNED", "ALIGNMENT \u2013 MISALIGNED",
+             "Alignment verdict: MISALIGNED", "- Alignment: misaligned because the export is missing", "Alignment: not aligned with L-1",
+             "Alignment: ambiguous.", "- ALIGNMENT: ALIGNED"):
+    refused(p, "exactly one line", f"a second answer, written {line!r},", report(prose=line))
+for line in ("- ALIGNMENT: ALIGNED", "Alignment: ALIGNED"):
+    refused(p, "exactly one line", f"{line!r} as the only answer", report().replace("ALIGNMENT: ALIGNED", line))
+for line in ("Alignment: items checked L-1 to L-4, none failed.", "- Alignment: aligned with the request in each of L-1 to L-4",
+             "Alignment: ambiguous wording in L-3 was checked", "The alignment of the design with the request was checked by hand.",
+             "- Alignment was judged last", "Alignment: see section 4", "An answer of MISALIGNED would need a finding",
+             "| L-1 | ALIGNMENT: MISALIGNED | no |\n|---|---|---|", "```\n- ALIGNMENT: MISALIGNED\n```", "~~~\nALIGNMENT: MISALIGNED\n~~~"):
+    decides("PASS", review(project(), report(prose=line)), f"no second answer: {line!r}")
 refused(p, "exactly one line", "a report with an unknown alignment word", report(word="FINE"))
+for rel in ("docs/architecture.md", "docs/security-review.md"):
+    q = project()
+    os.unlink(os.path.join(os.path.dirname(q), rel))
+    refused(q, f"cannot read {rel}", f"a review without {rel}")
+q = project()
+os.unlink(os.path.join(os.path.dirname(q), "BRD-tracker.json"))
+decides("PASS", review(q), "a review without BRD-tracker.json, which `design --lint` judges, as before")
 refused(p, "is not what the report says", "a --verdict that is not the report's word", None, "--verdict", "MISALIGNED")
 refused(p, "by the critic", "another reviewer", who="conductor-kernel:ciso")
 refused(p, "by the critic", "another phase", phase="2.5")

@@ -543,24 +543,30 @@ _sha_of() {
     [ "${#said}" -eq 64 ] && printf '%s' "$said"
 }
 
-# Process version 2, the way out of phase 1: "true" when record-run.py phase1-check found this run ready and the two files
-# it read are as they were. What the state itself says about it is never asked.
+# Process version 2, the way out of phase 1: "true" when record-run.py phase1-check found this run ready and what it and
+# POST-CISO read is as it was: the source, BRD-tracker.json, docs/security-review.md and the security and privacy rules (id,
+# kind and text; the rest of a rule is added in phase 2). What the state itself says about it is never asked.
 _phase1_status() {
-    local said tracker source
+    local said tracker source review design="$REAL_DIR/.conductor/design.json"
+    [ -f "$design" ] || design=/dev/null
     _runs_file design-phase1.json || { printf 'not on record'; return 0; }
-    said="$(jq -rn --slurpfile s "$1" --slurpfile r "$RUNS_FILE" "$JQ_RUN"'
+    said="$(jq -rn --slurpfile s "$1" --slurpfile r "$RUNS_FILE" --slurpfile d "$design" "$JQ_RUN"'
+        def plan: [.[]? | objects | select(.kind == "security" or .kind == "privacy") | {id, kind, rule}] | sort;
         ($s[0] | ids) as $ids
         | [$r[0].workflows? | objects | .[] | objects | select(.workflow? as $w | $ids | index([$w]) != null)] as $mine
         | if $mine == [] then "not on record"
           elif any($mine[]; .phase1_ready? != true) then "false"
-          elif ($mine | length) > 1 or any($mine[]; [.tracker_sha256?, .source?.sha256?, .source?.path?] | any(.[]; type != "string"))
-          then "not readable"
-          else $mine[0] | "\(.tracker_sha256) \(.source.sha256) \(.source.path)" end' 2>/dev/null)" || said="not readable"
-    case "$said" in "not "*|false|"") printf '%s' "${said:-not readable}"; return 0 ;; esac
-    tracker="${said%% *}"; said="${said#* }"; source="${said%% *}"; said="${said#* }"
+          elif ($mine | length) > 1 or any($mine[]; [.tracker_sha256?, .source?.sha256?, .security_review_sha256?, .source?.path?] | any(.[]; type != "string"))
+            or ($mine[0].security_plan? | type) != "array" then "not readable"
+          elif ($mine[0].security_plan | plan) != ($d[0].rules? | plan)
+          then "out of date (a security or privacy rule changed after the check)"
+          else $mine[0] | "\(.tracker_sha256) \(.source.sha256) \(.security_review_sha256) \(.source.path)" end' 2>/dev/null)" || said="not readable"
+    case "$said" in "not "*|"out of date "*|false|"") printf '%s' "${said:-not readable}"; return 0 ;; esac
+    tracker="${said%% *}"; said="${said#* }"; source="${said%% *}"; said="${said#* }"; review="${said%% *}"; said="${said#* }"
     case "/$said/" in //*|*/../*) printf 'not readable'; return 0 ;; esac
     if [ "$(_sha_of "$REAL_DIR/BRD-tracker.json")" != "$tracker" ]; then printf 'out of date (BRD-tracker.json changed after the check)'
     elif [ "$(_sha_of "$REAL_DIR/$said")" != "$source" ]; then printf 'out of date (the source changed after the check)'
+    elif [ "$(_sha_of "$REAL_DIR/docs/security-review.md")" != "$review" ]; then printf 'out of date (docs/security-review.md changed after the check)'
     else printf 'true'; fi
 }
 
@@ -1284,7 +1290,7 @@ _enforce_phase_gates() {
                         MISSING_GATES="${MISSING_GATES}${MISSING_GATES:+, }gate $gate is $STATUS"
                         case "$PROCESS:$gate:$STATUS" in
                         2:phase1_ready:*)
-                            PHASE1_HINT=" phase1_ready is a record, not a value in the state: run the kernel's record-run.py phase1-check --source <requirements file>, and again after every change to that file or to BRD-tracker.json." ;;
+                            PHASE1_HINT=" phase1_ready is a record, not a value in the state: run the kernel's record-run.py phase1-check --source <requirements file>, and again after every change to that file, to BRD-tracker.json, to docs/security-review.md or to a security or privacy rule; a changed security plan goes through POST-CISO first." ;;
                         2:post_qa:*|2:builder_readback:*) ;;
                         2:post_ciso:*)
                             CISO_HINT=" post_ciso is its own check, no design review passes it: dispatch conductor-kernel:critic at checkpoint POST-CISO on the security review, have the security officer fix what it finds, then run phase1-check again." ;;

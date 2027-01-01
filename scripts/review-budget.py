@@ -897,6 +897,13 @@ def _read_mark(project, state):
     return (block, None) if "gates" in block else (None, "its review_budget has no gates")
 
 
+def design_review_passed(state, project):
+    """Whether the last recorded design review of this run passed. The mark is asked, never the state; _check_block lets a
+    source_round stand there only after PASS with ALIGNED and all four sections."""
+    block = _read_mark(project, state)[0] or {}
+    return "source_round" in (block.get("gates") or {}).get(DESIGN_KEY, {})
+
+
 def _write_mark(state_path, state):
     """Write the mark of the state's run, if it has a name; return what the caller must say, or None."""
     names, block = {k: state[k] for k in RUN_KEYS if isinstance(state.get(k), str) and state[k]}, state.get("review_budget")
@@ -1391,6 +1398,13 @@ HEADING_RE = re.compile(r"(?:#{1,6}\s+|\*\*)(?:section\s+(?P<number>\d+)\s*[:.)\
                         r"\s*(?:[*#:(\u2013\u2014].*)?", re.I)
 
 
+# A line that gives an alignment answer in any form: in a list, a quote, bold, another case, a space before the colon. A
+# sentence such as "Alignment: aligned with the request in L-1" gives none; "misaligned" and "not aligned" always do.
+ANSWER_RE = re.compile(r"(?:[\s>*+_`#~\u2022-]|\d+[.)]|\[[ xX]\])*(?i:alignment)(?:\s+(?i:verdict|answer|result))?[\s*_`~]*"
+                       r"[:\uff1a=\u2013\u2014-][\s*_`~\"']*(?:(?:ALIGNED|AMBIGUOUS)\b|(?i:misaligned|not\s+aligned)\b|"
+                       r"(?i:aligned|ambiguous)\b(?![\s*_`~\"']*\w))")
+
+
 def read_design_report(path):
     """(the prose, the findings JSON, the alignment word) of the critic's report, or UsageError.
 
@@ -1432,9 +1446,9 @@ def read_design_report(path):
     data = ["\n".join(body) for kind, body in blocks if kind == "json"]
     if len(data) != 1:
         raise UsageError(f"the report has {len(data)} ```json blocks; its findings stand in exactly one")
-    said = [line.strip("*`_ ") for line in prose if line.strip("*`_ ").startswith("ALIGNMENT:")]
-    words = [x[len("ALIGNMENT:"):].strip("*`_ .") for x in said]
-    if len(words) != 1 or words[0] not in DESIGN_WORDS:
+    said = [line.strip("*`_ ") for line in prose if line.strip("*`_ ").startswith("ALIGNMENT:") or ANSWER_RE.match(line)]
+    words = [x[len("ALIGNMENT:"):].strip("*`_ .") for x in said if x.startswith("ALIGNMENT:")]
+    if len(said) != 1 or len(words) != 1 or words[0] not in DESIGN_WORDS:
         raise UsageError(f"the report needs exactly one line \"ALIGNMENT: {'|'.join(DESIGN_WORDS)}\" with one of the words, "
                          f"and has {said}")
     return "\n".join(prose), data[0], words[0]
@@ -1511,8 +1525,8 @@ def _design_now(state, state_path):
     line = lambda value: json.dumps(value, sort_keys=True).encode()
     out = [{"sha256": sha(line(r)), "rule": k} for k, r in sorted(rules.items())]
     rest = {k: v for k, v in data.items() if k != "rules"}
-    files = [rel for rel in ("BRD-tracker.json", "docs/architecture.md", "docs/security-review.md")
-             if os.path.lexists(os.path.join(project, rel))]
+    files = ["docs/architecture.md", "docs/security-review.md"]  # one that is missing is refused
+    files += ["BRD-tracker.json"] if os.path.lexists(os.path.join(project, "BRD-tracker.json")) else []
     try:
         with open(os.path.join(project, ".conductor", "runs", "design-phase1.json"), encoding="utf-8") as f:
             flows = json.load(f)["workflows"]

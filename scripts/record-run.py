@@ -1089,6 +1089,7 @@ def lint_design(project: Path, design: dict[str, Any]) -> tuple[list[str], list[
     specs = sorted(p.relative_to(project).as_posix() for p in todo.rglob("*.md"))
     for rel in [*specs, *(d for d in DESIGN_DOCS if os.path.lexists(project / d))]:
         read(rel)
+    faults += [f"{rel} is missing" for rel in DESIGN_DOCS if rel not in texts]
     maps = [rel for rel in texts if Path(rel).name.startswith("00-") or rel == DESIGN_DOCS[0]]
     mapped = "\n".join(texts[rel] for rel in maps)
     faults += [f"{rel}: orphan, no requirement and no map names it" for rel in specs if rel not in maps
@@ -1173,11 +1174,13 @@ def cmd_phase1_check(args: argparse.Namespace) -> int:
                    if not (isinstance(x.get("description"), str) and x["description"].strip())]
         faults += _intent_gaps(state.get("intent"))
         # its tests come in phase 2, so the rules are not loaded as `--red` loads them
-        security = [str(r["id"]) for r in (_design_data(project) or {"rules": []})["rules"]
-                    if isinstance(r, dict) and r.get("kind") == "security" and r.get("id")
+        rules = [r for r in (_design_data(project) or {"rules": []})["rules"] if isinstance(r, dict)]
+        security = [str(r["id"]) for r in rules if r.get("kind") == "security" and r.get("id")
                     and isinstance(r.get("rule"), str) and r["rule"].strip() and not PLACEHOLDER.search(r["rule"])]
         if not security:
             faults.append(f"no security rule in {DESIGN_FILE}")
+        if not (project / DESIGN_DOCS[1]).is_file():
+            faults.append(f"{DESIGN_DOCS[1]} is missing")
         if not _security_session(state):
             faults.append(f"the state records no finished session of {SECURITY_OFFICER[0]} (completed_tasks with outcome "
                           "success, or agent_instances with status completed)")
@@ -1185,6 +1188,10 @@ def cmd_phase1_check(args: argparse.Namespace) -> int:
             save({"workflow": who, "phase1_ready": True, "checked_at": _now(),
                   "source": {"path": args.source, "sha256": _sha(full)},
                   "tracker_sha256": _sha(project / "BRD-tracker.json"), "requirements": len(requirements),
+                  "security_review_sha256": _sha(project / DESIGN_DOCS[1]),
+                  # what POST-CISO reads of a rule: the requirement ids and the test are added to it in phase 2
+                  "security_plan": [{k: r.get(k) for k in ("id", "kind", "rule")} for r in rules
+                                    if r.get("kind") in ("security", "privacy")],
                   "security_rules": security, "not_verified_by_script": unverified})
     except (RunError, OSError, ValueError) as exc:
         print(f"record-run: phase 1 not checked: {exc}", file=sys.stderr)
@@ -1740,6 +1747,9 @@ def _direct_build(project: Path, state: dict[str, Any], prompt: str) -> list[str
     left = [g for g in DESIGN_GATES if not _satisfying(vs.get(g), False)]
     left += [] if aligned.get("verdict") == "ALIGNED" else ["spec_alignment"]
     reasons = [f"the design is not approved: {', '.join(left)} not passed"] if left else []
+    if not _load_module(KERNEL_ROOT / "scripts" / "review-budget.py", "review_budget").design_review_passed(state, str(project)):
+        reasons.append("no design review of this run is on record as passed, whatever the state says: dispatch the critic for "
+                       "it and record its report with review-budget.py round --phase 2 --gate design_review")
     files = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN-TO[\"'*`]*:(.*)$", prompt)]
     ok = len(files) == 1 and files[0] and not files[0].startswith("-") and not os.path.isabs(files[0]) and \
         ".." not in Path(files[0]).parts and project.resolve() in (project / files[0]).resolve().parents
@@ -2277,16 +2287,30 @@ def _read_pins(path: Path) -> dict[str, Any] | None:
 
 
 def _against_pin(pins: dict[str, Any] | None, state_name: str, state: dict[str, Any]) -> int:
-    """The state's process version; refuses one that differs from the version this run began with."""
-    version, pin = _version(state), (pins or {}).get(f"_process_version:{state_name}")
-    sound = isinstance(pin, dict) and _strings(pin.get("workflows")) and pin.get("version") in (1, 2)
-    if version == 2 and (pins is None or not (pin is None or sound)):
+    """The state's process version; refuses one that differs from the version this run began with, under any name it had."""
+    version, key = _version(state), f"_process_version:{state_name}"
+    kept = [v for k, v in (pins or {}).items() if k == key or k.startswith(f"{key}#")]
+    sound = [p for p in kept if isinstance(p, dict) and _names_runs(p.get("workflows")) and p.get("version") in (1, 2)]
+    if version == 2 and (pins is None or len(sound) != len(kept)):
         raise RunError("gate-status.json in .conductor/runs cannot be read, so nothing shows which process version the run "
                        "began with: a person looks at it, then deletes it")
-    if sound and _one_run(pin["workflows"], state) and pin["version"] != version:
-        raise RunError(f"this run began with process version {pin['version']} and keeps it (the state says {version}): "
-                       "put process_version back; only a new workflow can have another")
+    for pin in sound:
+        if _one_run(pin["workflows"], state) and pin["version"] != version:
+            raise RunError(f"this run began with process version {pin['version']} and keeps it (the state says {version}): "
+                           "put process_version back; only a new workflow can have another")
     return version
+
+
+def _keep_names(seen: dict[str, Any], key: str, now: list[str]) -> None:
+    """Before the pin `key` gets the names `now`: names it loses stay on record with their version, in `key#<version>`."""
+    pin = seen.get(key)
+    if not (isinstance(pin, dict) and _names_runs(pin.get("workflows")) and pin.get("version") in (1, 2)):
+        return
+    lost = set(pin["workflows"] or [""]) - set(now or [""])
+    if lost:
+        older = seen.get(f"{key}#{pin['version']}")
+        older = older["workflows"] if isinstance(older, dict) and _names_runs(older.get("workflows")) else []
+        seen[f"{key}#{pin['version']}"] = {"version": pin["version"], "workflows": sorted(lost | set(older))}
 
 
 def _pinned_version(project: Path, state_name: str, state: dict[str, Any]) -> int:
@@ -2518,6 +2542,7 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         seen[pin_key] = tier
     began = {"version": version, "workflows": _identities(state)}
     if not pre and seen.get(f"_process_version:{state_name}") != began:
+        _keep_names(seen, f"_process_version:{state_name}", began["workflows"])
         seen[f"_process_version:{state_name}"] = began
         pin_changed = True
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
