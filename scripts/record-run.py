@@ -1359,7 +1359,7 @@ def _plan_evidence(project: Path, state: dict[str, Any], tests: set[str]) -> tup
     found = [(when(e, "accepted_at"), name, e, "accepted") for name, e in plans.items() if _same_run(e, state)]
     if _tier_of(state) == "STANDARD":
         found += [(when(e, "recorded_at"), name, e, "recorded by its builder, not approved")
-                  for name, e in own.items() if _same_run(e, state)]
+                  for name, e in own.items() if _same_run(e, state) and not _was_major(project, state)]
     if not found:
         return ["no plan is on record: the builder writes one and runs "
                 f"{_run_me(project, 'record-plan --plan <file>')} before its first edit"], []
@@ -1709,7 +1709,8 @@ def _judge_dispatch(path: Path, prompt: str) -> tuple[list[str], str, str]:
         reasons.append("the state does not say Phase 3 yet: write current_phase.number 3 first (a dispatch that only "
                        "plans says `MODE: plan-only` on a line of its own)")
     if modes == {"plan-and-implement"} and _pinned_version(project, path.name, state) == 2 and \
-            _tier_of(state) == "STANDARD" and _pinned_tier(project, path.name) in (None, "STANDARD"):
+            _tier_of(state) == "STANDARD" and _pinned_tier(project, path.name) in (None, "STANDARD") and \
+            not _was_major(project, state):
         return reasons + _direct_build(project, state, prompt), "", how
     plans = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN[\"'*`]*:(.*)$", prompt)]
     if not plans:
@@ -2232,13 +2233,13 @@ def _same_run(entry: dict[str, Any], state: dict[str, Any]) -> bool:
     return entry.get("workflow") in (_identities(state) or [""])
 
 
-def _tier_of(state: dict[str, Any]) -> str:
+def _tier_of(state: dict[str, Any], unknown: str = "MAJOR") -> str:
     """As post-state-write.sh reads it: `tier`, else governance.conductor_tier; unknown or absent is MAJOR."""
     tier = state.get("tier")
     if (tier is None or tier is False) and isinstance(state.get("governance"), dict):  # jq's `//`: null, false only
         tier = state["governance"].get("conductor_tier")
     tier = _as_shell_reads(tier)
-    return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else "MAJOR"
+    return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else unknown
 
 
 def _version(state: dict[str, Any]) -> int:
@@ -2294,6 +2295,17 @@ def _pinned_version(project: Path, state_name: str, state: dict[str, Any]) -> in
 
 def _pinned_tier(project: Path, state_name: str) -> Any:
     return (_read_pins(project / ".conductor" / "runs" / "gate-status.json") or {}).get(f"_tier:{state_name}")
+
+
+def _names_runs(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)  # "" is the run without a name
+
+
+def _was_major(project: Path, state: dict[str, Any]) -> bool:
+    """Whether this run was once recorded as MAJOR or CRITICAL: lowering it later does not bring the one-session build back."""
+    pins = _read_pins(project / ".conductor" / "runs" / "gate-status.json")
+    runs = None if pins is None else pins.get("_major_runs", [])
+    return not _names_runs(runs) or bool(runs) and _one_run(runs, state)
 
 
 def _version_two(project: Path, what: str) -> dict[str, Any]:
@@ -2477,6 +2489,17 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
                            "only a new workflow can have another")
     except RunError as exc:
         return refuse(f"PROCESS VERSION REFUSED (docs/DESIGN-GATE.md): {exc}")
+    # process version 2: that a run was MAJOR or CRITICAL stays on record under every name it has, whatever it says later
+    major = seen.get("_major_runs", [])
+    if version == 2 and _names_runs(major):
+        on_disk = pre and isinstance(before, dict) and _one_run(_identities(before), state) and _tier_of(before, "")
+        if on_disk in ("MAJOR", "CRITICAL") or not pre and (
+                _tier_of(state, "") in ("MAJOR", "CRITICAL") or major and _one_run(major, state)):
+            names = _identities(state) or [""]
+            known = sorted({*major, *names, *(_identities(before) if on_disk else [])})
+            if known != major:
+                seen["_major_runs"] = known
+                _store_seen(seen_path, seen)
     # one workflow's bookkeeping never vouches for another's: keyed by the state file and the workflow's identity
     ident = _identity(state)
     key = state_name + (f"#{ident}" if ident else "")

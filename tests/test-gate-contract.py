@@ -218,6 +218,7 @@ PROBE_UNIVERSE = [
     ("fail", "fail"), ("pending", "pending"), ("skipped", "skipped"),
     ("pass", "pass"), ("advisory_pass_with_findings", "advisory_pass_with_findings"),
     ("DRIFT", "DRIFT"), ("AMBIGUOUS", "AMBIGUOUS"),
+    ("MISALIGNED", "MISALIGNED"), ("PLAN_RECORDED", "PLAN_RECORDED"),  # words of process version 2
     ("ESCALATE", "ESCALATE"), ("CORRECT", "CORRECT"),
     ("in_progress", "in_progress"), ("failed", "failed"),
     ("skipped_unavailable", "skipped_unavailable"),

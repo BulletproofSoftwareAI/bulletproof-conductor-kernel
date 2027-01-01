@@ -253,7 +253,7 @@ fi
 # ============================================================================
 
 # Phase gates: which gates must be satisfied before transitioning FROM this phase.
-# Runtime mirror of schemas/gate-contract.json (contract_version 1.0.0).
+# Runtime mirror of schemas/gate-contract.json (contract_version 2.0.0), process version 1.
 #
 # NOTE (intentional): there are no fractional rows (0.5 / 2.5 / 3.5 / 5.5 / 5.6 / 5.7).
 # Fractional phases are sub-steps; their gates fire at the parent integer phase exit
@@ -270,6 +270,20 @@ PHASE_GATES="
 6:post_deployment
 7:completeness_validation
 "
+# The same for a run of process version 2, which exists in the dev domain only.
+PHASE_GATES_V2="
+1:phase1_ready
+2:spec_alignment,post_architect,post_qa,post_ciso,post_extraction
+3:builder_readback,post_implementation,hardening,adversarial_review
+4:pre_release,post_pentest
+5:post_documentation,post_supply_chain
+6:post_deployment
+7:completeness_validation
+"
+# Of those, the gates that one design review passes, and the sections it has to cover.
+DESIGN_REVIEW_GATES=" post_ciso post_extraction post_architect spec_alignment "
+DESIGN_REVIEW_SECTIONS='["requirements","security","architecture","alignment"]'
+ACTIVE_GATES="$PHASE_GATES" PROCESS=1 PLAN_COUNTS=""
 
 # Optional phases (gate-contract.json, post_deployment: "Phase 6 is optional; if never
 # entered, no 6-exit transition occurs and the gate never fires"). A forward jump
@@ -422,7 +436,7 @@ _phase_gt() {
 _gates_for_range() {
     local row
     RANGE_GATES=""
-    for row in $PHASE_GATES; do
+    for row in $ACTIVE_GATES; do
         [ "${row%%:*}" -lt "$1" ] || [ "${row%%:*}" -gt "$2" ] || RANGE_GATES="${RANGE_GATES}${RANGE_GATES:+,}${row#*:}"
     done
 }
@@ -468,7 +482,21 @@ _is_advisory() { case "$1" in MINOR|TRIVIAL) return 0 ;; esac; return 1; }
 # An object/array/boolean/number under a gate path can never satisfy a gate: it is
 # rendered as "<non-string:TYPE>" so the block reason names what was actually found.
 _gate_status() {
-    local state_file="$1" gate="$2" expr
+    local state_file="$1" gate="$2" expr said round
+    if [ "$PROCESS" = 2 ]; then
+        case "$gate" in phase1_ready) _phase1_status "$state_file"; return 0 ;; esac
+        case "$DESIGN_REVIEW_GATES" in *" $gate "*)
+            expr=".verification_status?.\"${gate}\"?"
+            [ "$gate" != "spec_alignment" ] || expr='.spec_alignment?.verdict?'
+            said="$(_gate_text "$state_file" "$expr")"
+            if _gate_satisfied "$said" "$gate" blocking; then
+                round="$(_design_round "$state_file" "$gate")" || round="(the recorded design review could not be read)"
+                said="$said${round:+ $round}"
+            fi
+            printf '%s' "$said"
+            return 0 ;;
+        esac
+    fi
     case "$gate" in
         # ALIGNED counts only when the critic's last recorded review (review-budget.py round) says so.
         # A round of an older kernel has no verdict: there, nothing blocking and no MEDIUM backlogged.
@@ -488,11 +516,111 @@ _gate_status() {
         adversarial_review)  expr='(.adversarialReview?.status? // .adversarial_review?.status?)' ;;
         *)                   expr=".verification_status?.\"${gate}\"?" ;;
     esac
-    jq -r "( ${expr} ) as \$v
+    _gate_text "$state_file" "$expr"
+}
+
+_gate_text() {
+    jq -r "( $2 ) as \$v
            | if   \$v == null        then \"null\"
              elif (\$v|type) == \"string\" then \$v
              else \"<non-string:\" + (\$v|type) + \">\" end" \
-        "$state_file" 2>/dev/null || printf '<unreadable: jq failed>'
+        "$1" 2>/dev/null || printf '<unreadable: jq failed>'
+}
+
+# The files that the kernel's scripts keep about a run, beside the real state file. A link on the way there counts as none.
+_runs_file() {
+    RUNS_FILE="$REAL_DIR/.conductor/runs/$1"
+    [ ! -L "$REAL_DIR/.conductor" ] && [ ! -L "$REAL_DIR/.conductor/runs" ] && [ ! -L "$RUNS_FILE" ] && [ -f "$RUNS_FILE" ]
+}
+
+# The names of a run, as scripts/record-run.py (_identities) reads them; without any it is the run without a name.
+JQ_RUN='def ids: [.workflow_id?, .initiated_at?, .session_started_at?, .started_at?, .created_at? | strings | select(. != "")]
+            | if . == [] then [""] else . end;
+        def shares($a; $b): any($a[]; . as $x | $b | index([$x]) != null);'
+
+_sha_of() {
+    local said
+    if command -v shasum >/dev/null 2>&1; then said="$(shasum -a 256 < "$1" 2>/dev/null)" || return 1
+    else said="$(sha256sum < "$1" 2>/dev/null)" || return 1; fi
+    said="${said%% *}"
+    [ "${#said}" -eq 64 ] && printf '%s' "$said"
+}
+
+# Process version 2, the way out of phase 1: "true" when record-run.py phase1-check found this run ready and the two files
+# it read are as they were. What the state itself says about it is never asked.
+_phase1_status() {
+    local said tracker source
+    _runs_file design-phase1.json || { printf 'not on record'; return 0; }
+    said="$(jq -rn --slurpfile s "$1" --slurpfile r "$RUNS_FILE" "$JQ_RUN"'
+        ($s[0] | ids) as $ids
+        | [$r[0].workflows? | objects | .[] | objects | select(.workflow? as $w | $ids | index([$w]) != null)] as $mine
+        | if $mine == [] then "not on record"
+          elif any($mine[]; .phase1_ready? != true) then "false"
+          elif ($mine | length) > 1 or any($mine[]; [.tracker_sha256?, .source?.sha256?, .source?.path?] | any(.[]; type != "string"))
+          then "not readable"
+          else $mine[0] | "\(.tracker_sha256) \(.source.sha256) \(.source.path)" end' 2>/dev/null)" || said="not readable"
+    case "$said" in "not "*|false|"") printf '%s' "${said:-not readable}"; return 0 ;; esac
+    tracker="${said%% *}"; said="${said#* }"; source="${said%% *}"; said="${said#* }"
+    case "/$said/" in //*|*/../*) printf 'not readable'; return 0 ;; esac
+    if [ "$(_sha_of "$REAL_DIR/BRD-tracker.json")" != "$tracker" ]; then printf 'out of date (BRD-tracker.json changed after the check)'
+    elif [ "$(_sha_of "$REAL_DIR/$said")" != "$source" ]; then printf 'out of date (the source changed after the check)'
+    else printf 'true'; fi
+}
+
+# Process version 2: why the last recorded design review of this run does not back gate $2; nothing when it does. Only the
+# copy in review-rounds.json is asked: what somebody writes into the state is no review. Nor is a round of another phase.
+_design_round() {
+    _runs_file review-rounds.json || { printf 'without a recorded design review'; return 0; }
+    jq -rn --slurpfile s "$1" --slurpfile r "$RUNS_FILE" --arg g "$2" --argjson need "$DESIGN_REVIEW_SECTIONS" '
+        def named($k): .[$k]? | strings | select(. != "");
+        def same($a; $b; $keys): [$keys[] as $k | ($a | named($k)) as $x | ($b | named($k)) as $y | $x == $y];
+        ($r[0].run? // {}) as $run
+        | (same($s[0]; $run; ["workflow_id", "initiated_at"])
+           | if . == [] then same($s[0]; $run; ["session_started_at", "started_at", "created_at"])[:1] else . end) as $same
+        | ([$r[0].review_budget?.gates?["2:design_review"]? | objects | . as $of | $of.history? | arrays | .[] | objects
+            | . + {_of: $of.source_round?}] | sort_by(.at? | tostring) | last) as $last
+        | if $same == [] or ($same | all | not) or $last == null then "without a recorded design review"
+          elif ($last.reviewer? | tostring | ascii_downcase | split(":") | last) != "critic" then "without a design review by the critic"
+          elif $last.verdict? != "PASS" or $last.alignment? != "ALIGNED" then "against the last recorded design review"
+          elif ($last.sections? | type) != "array" or ($need - $last.sections) != [] then "with a design review that lacks a section (\($need - ($last.sections? | arrays // []) | join(", ")))"
+          elif ($last.round? | type) != "number" or ($last._of? | objects | .[$g]?) != $last.round then "without being named by the last recorded design review"
+          else empty end' 2>/dev/null
+}
+
+# A run keeps the process version it began with. Sets PROCESS and ACTIVE_GATES for this write, and PLAN_COUNTS when a plan that
+# its own builder recorded is enough to build. record-run.py writes the pin; here it is only read.
+_process_version() {
+    local said pin="" file="$REAL_DIR/.conductor/runs/gate-status.json"
+    said="$(jq -r 'if type == "object" and has("process_version") then .process_version else 1 end
+                   | if . == 1 then "1" elif . == 2 then "2" else "other" end' "$1" 2>/dev/null)" || said="other"
+    [ "$said" != "other" ] || _refuse_version "process_version in the state must be the number 1 or 2, or absent, which is 1."
+    if _runs_file gate-status.json; then
+        pin="$(jq -rn --argjson v "$said" --slurpfile s "$1" --slurpfile p "$file" "$JQ_RUN"'
+            def words: type == "array" and all(.[]; type == "string");
+            ($s[0] | ids) as $ids
+            | if ($p | length) != 1 or ($p[0] | type) != "object" then "unreadable" else $p[0] end
+            | if . == "unreadable" then . else
+                [to_entries[] | select(.key | startswith("_process_version:")) | .value] as $pins
+                | if any($pins[]; type != "object" or (.version != 1 and .version != 2) or (.workflows | words | not)) then "unreadable"
+                  else ([$pins[] | select(.version != $v and shares((.workflows | if . == [] then [""] else . end); $ids))] | first) as $other
+                  | if $other != null then "other \($other.version)"
+                    elif has("_major_runs") and ((._major_runs | words | not) or shares(._major_runs; $ids)) then "major"
+                    else "fits" end end end' 2>/dev/null)" && [ -n "$pin" ] || pin="unreadable"
+    elif [ -e "$file" ] || [ -L "$file" ] || [ -L "$REAL_DIR/.conductor" ] || [ -L "$REAL_DIR/.conductor/runs" ]; then
+        pin="unreadable"
+    fi
+    case "$pin" in
+        "other "*) _refuse_version "This run began with process version ${pin#other } and keeps it (the state says $said). Put process_version back; only a new workflow can have another." ;;
+        unreadable) [ "$said" = 1 ] || _refuse_version "$file cannot be read, so nothing shows which process version the run began with. A person looks at it, then deletes it." ;;
+    esac
+    [ "$said" = 2 ] && [ "$DOMAIN" = "dev" ] || return 0
+    PROCESS=2 ACTIVE_GATES="$PHASE_GATES_V2"
+    [ "$TIER" != "STANDARD" ] || [ "$pin" = "major" ] || PLAN_COUNTS=1
+}
+
+_refuse_version() {
+    BLOCK_HINT=""
+    _block "$(jq -cn --arg r "$1" '{decision:"block", reason:"Process version refused: \($r)"}')"
 }
 
 # CISO C2 — fail-closed domain guard.
@@ -538,7 +666,8 @@ _gate_satisfied() {
     local status="$1" gate="$2" mode="$3"
     case "$gate" in
         spec_alignment)     [ "$status" = "ALIGNED" ] ;;
-        builder_readback)   [ "$status" = "PROCEED" ] ;;
+        builder_readback)   [ "$status" = "PROCEED" ] || { [ "$status" = "PLAN_RECORDED" ] && [ -n "$PLAN_COUNTS" ]; } ;;
+        phase1_ready)       [ "$status" = "true" ] ;;
         # conduct.md: "Never record a skipped gate as a pass." skipped_unavailable
         # and skipped_operator_override must NOT satisfy either of these.
         hardening)          [ "$status" = "completed" ] ;;
@@ -994,6 +1123,8 @@ _enforce_phase_gates() {
     local DOMAIN
     DOMAIN="$(_effective_domain "$STATE_FILE")"
     [ -n "$DOMAIN" ] || DOMAIN="dev"
+    _process_version "$STATE_FILE"
+    case "$PREV_TIER" in MAJOR|CRITICAL) PLAN_COUNTS="" ;; esac
 
     # ---- A7 Step 3/4: cross-check the DECLARED domain against who authored it --
     # _effective_domain cannot tell a genuine SOC workflow from a dev workflow
@@ -1145,7 +1276,7 @@ _enforce_phase_gates() {
         elif [ "$MODE" = "blocking" ]; then
             if [ -n "$REQUIRED_GATES" ]; then
 
-                local MISSING_GATES="" HINT="" REVIEW_HINT=""
+                local MISSING_GATES="" HINT="" REVIEW_HINT="" PHASE1_HINT=""
                 for gate in ${REQUIRED_GATES//,/ }; do
                     _gate_applicable "$gate" "$STATE_FILE" || continue
 
@@ -1154,7 +1285,13 @@ _enforce_phase_gates() {
 
                     if ! _gate_satisfied "$STATUS" "$gate" "$MODE"; then
                         MISSING_GATES="${MISSING_GATES}${MISSING_GATES:+, }gate $gate is $STATUS"
-                        case "$gate:$STATUS" in "spec_alignment:ALIGNED "*)
+                        case "$PROCESS:$gate:$STATUS" in
+                        2:phase1_ready:*)
+                            PHASE1_HINT=" phase1_ready is a record, not a value in the state: run the kernel's record-run.py phase1-check --source <requirements file>, and again after every change to that file or to BRD-tracker.json." ;;
+                        2:post_qa:*|2:builder_readback:*) ;;
+                        2:spec_alignment:*|2:post_ciso:*|2:post_extraction:*|2:post_architect:*)
+                            REVIEW_HINT=" post_ciso, post_extraction, post_architect and spec_alignment are passed together by one design review: dispatch conductor-kernel:critic for it on the current design, then record its report with the kernel's review-budget.py round --phase 2 --gate design_review. Never record a review that did not take place." ;;
+                        1:spec_alignment:"ALIGNED "*)
                             REVIEW_HINT=" ALIGNED counts only when the critic's last recorded review says it, also in a run that an older version started. Dispatch conductor-kernel:critic in spec-alignment mode on the current architecture, then record its answer with the kernel's review-budget.py round --state <state file> --findings <findings file> --phase 2 --gate spec_alignment --reviewer conductor-kernel:critic --verdict <its verdict>. Never record a review that did not take place." ;;
                         esac
                         # A gate of an optional phase that only the marker shows as entered: say how to go on.
@@ -1173,7 +1310,7 @@ _enforce_phase_gates() {
                     fi
                 done
                 # Every missing gate at once. Do NOT update the phase cache: at PREV_PHASE the block persists
-                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT$REVIEW_HINT" \
+                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT$PHASE1_HINT$REVIEW_HINT" \
                     '{decision:"block", reason:"Phase transition blocked: \($g). The gate contract needs each of them satisfied on the way from phase \($p) to \($c) (tier \($t)).\($h)"}')"
             fi
 
