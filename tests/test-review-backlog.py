@@ -335,6 +335,16 @@ for severity in ("CRITICAL", "HIGH", "MEDIUM"):
     rc, out, rounds = aligned(state, {"findings": [], "resolved": ["SA-1"]}, "ALIGNED")
     check(rc == 0 and [h.get("verdict") for h in rounds] == ["DRIFT", "ALIGNED"], f"J: ALIGNED once the review confirms the {severity} fixed",
           f"rc={rc} {out} {rounds}")
+for severity in ("HIGH", "MEDIUM", "LOW"):  # the category is optional
+    d, state = project()
+    aligned(state, [{"id": "SA-1", "severity": severity, "title": "no category given"}], "DRIFT")
+    before = sha(state)
+    rc, out, _ = aligned(state, [], "ALIGNED")
+    if severity == "LOW":
+        check(rc == 0, "J: an earlier LOW without a category does not stand against ALIGNED", f"rc={rc} {out}")
+    else:
+        check(rc == 2 and f"SA-1 ({severity}" in out and '"resolved"' in out and sha(state) == before,
+              f"J: an earlier {severity} without a category is refused with the reason and the way on", f"rc={rc} {out[-300:]}")
 d, state = project()
 sa = lambda n, severity: {"id": f"SA-{n}", "severity": severity, "category": "design", "title": f"finding {n}"}
 rc1, _, _ = aligned(state, [sa(1, "HIGH"), sa(2, "LOW")], "DRIFT")

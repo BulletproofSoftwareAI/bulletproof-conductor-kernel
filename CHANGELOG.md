@@ -4,12 +4,26 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+### Added
+
+- **Process version 2 for the design phases.** A run whose state has `"process_version": 2` from its creation on uses it. Without the field nothing changes, so runs in progress finish as they began. A run keeps its version: a write that changes, adds or removes it is refused. Domains other than `dev` stay on version 1 ([`docs/DESIGN-GATE.md`](docs/DESIGN-GATE.md)). In version 2:
+  - **One design review (requirements, security, architecture, alignment) replaces two critic checkpoints and the request-versus-plan check; the separate check of the security plan stays.** `post_extraction`, `post_architect` and `spec_alignment` count only when the last design review recorded with `review-budget.py round --gate design_review` passed and covers all four sections. It has at most two rounds.
+  - **Phase 1 ends with a check by a script.** `record-run.py phase1-check` compares the requirements with their source and needs the security officer's finished session. Phase 1 also needs `post_ciso`. When the source, the tracker or the security plan changes before the phase ends, the check must run again.
+  - **`record-run.py design --lint` reads the design on paper**, for example requirements without a rule, dead links and text still to be written. `design --red` does this first.
+  - **On STANDARD one builder can plan and build in one session.** It records its plan with `record-run.py record-plan` before the first edit. MAJOR, CRITICAL and unknown tiers need an accepted plan as before, and so does a run that was MAJOR or CRITICAL at any time.
+
 ### Changed
 
-- **A spec-alignment review with only LOW or INFO findings is ALIGNED; one with a MEDIUM or higher is DRIFT.** The LOW and INFO findings wait in the review backlog until the Phase-4 exit. The gate takes ALIGNED only when the critic's last recorded review says it, so an AMBIGUOUS answer needs a second review. `review-budget.py round` needs `--verdict` there and refuses ALIGNED while a MEDIUM or higher is not confirmed fixed. A MEDIUM is fixed in one batch and closed by the next review, not by another round. A run that is in Phase 2 during the upgrade may be asked for that review once; the message says how ([`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md)).
+- **The gate contract is version 2.0.0.** `schemas/gate-contract.json` holds the gate table of process version 2 beside the one of version 1, which is unchanged.
+
+## 0.7.2 — 2027-01-01
+
+### Changed
+
+- **A spec-alignment review with only LOW or INFO findings is ALIGNED; one with a MEDIUM or higher is DRIFT.** The LOW and INFO findings wait in the review backlog until the Phase-4 exit. The gate takes ALIGNED only when the critic's last recorded review says it, so an AMBIGUOUS answer needs a second review. `review-budget.py round` needs `--verdict` there and refuses ALIGNED while a MEDIUM or higher is not confirmed fixed. A MEDIUM is fixed in one batch, and the next review confirms it. A run that is in Phase 2 during the upgrade may be asked for that review once; the message says how ([`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md)). **Update conductor-dev to 1.13.1 or later together with this version:** 1.13.0 and earlier do not record the verdict, so every STANDARD, MAJOR or CRITICAL run is stopped there until the review is recorded.
 - **An unattended headless run no longer continues an agent with `SendMessage`.** The hook refuses it from the main session and says to start a fresh agent in the foreground with the spec, the findings and the commit. Interactive sessions, helper agents and sessions without a workflow are not affected.
 - **An unattended run that ends unfinished without a reason no longer looks like a success.** The hook `run-end.py` asks once to go on or to record why it stops; otherwise `run_mode.abnormal_end` in the state file says so, until the run is finished or explained. A finished run sets `workflow_status` to `completed`. It never keeps a session open.
-- **`gemini-validate.sh --check <project>` shows whether the second-model reviewer answers.** After one failure because the reviewer cannot run, it is not dispatched again until one repeat before the release gate. Those steps are reported as "not verified", and the gates still block.
+- **`gemini-validate.sh --check <project>` shows whether the second-model reviewer answers.** After one failure because the reviewer cannot run, the conductor is told not to dispatch it again until one repeat before the release gate. Those steps are reported as "not verified", and the gates still block.
 - **New overview picture, briefing and slide deck.** They describe 0.7.1 (before: 0.2.10). The video is still the one for 0.2.10.
 
 ### Fixed

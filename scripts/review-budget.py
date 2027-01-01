@@ -1359,7 +1359,7 @@ def load_findings(path, gate, round_no, stop_severities, id_label=None, text=Non
 
 def _describe(f):
     """'ID (SEVERITY category ...)' for a reason line, with the severity as reported."""
-    what = f"{f['severity']} {f['category'] or f['source'] or 'security'}"
+    what = f"{f['severity']} {f.get('category') or f.get('source') or 'security'}"
     if "severity_raw" in f:
         what += (", no severity given" if f["severity_raw"] is None
                  else f", reported severity {f['severity_raw']!r}")
