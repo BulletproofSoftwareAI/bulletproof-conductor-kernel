@@ -29,6 +29,10 @@ with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
     fh.seek(0)
     ON_BASH = [h["command"] for g in json.load(fh)["hooks"].get("PreToolUse", []) for h in g["hooks"]
                if "efficiency-guard" in h["command"] and g["matcher"] == "Bash"]
+    fh.seek(0)
+    ON_MESSAGE = [h["command"] for g in json.load(fh)["hooks"].get("PreToolUse", []) for h in g["hooks"]
+                  if "efficiency-guard" in h["command"] and g["matcher"] == "SendMessage"]
+check(ON_MESSAGE == COMMAND[:1] and COMMAND, "hooks.json starts the script for SendMessage too, with the same command", ON_MESSAGE)
 check(ON_BASH == COMMAND[:1] and COMMAND, "hooks.json starts the script for Bash too, with the same command", ON_BASH)
 tmp = tempfile.TemporaryDirectory()
 WORK = tmp.name
@@ -50,6 +54,17 @@ def hook(tool, given, entry="sdk-cli", raw=None, attended="0", **event):
     return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout.strip() else {}
 
 
+state()
+MESSAGE = {"to": "a1", "message": "look again"}
+for name, more in (("in the main session", {}), ("in auto mode", {"permission_mode": "auto"}), ("when the main session is a conductor agent", {"agent_type": "conductor-dev:conductor", "cwd": "/"})):
+    answer = hook("SendMessage", MESSAGE, **more)
+    check(answer.get("permissionDecision") == "deny" and all(word in answer["permissionDecisionReason"] for word in ("fresh agent", "foreground", "spec", "findings", "commit")),
+          f"headless: a message to an agent is refused {name}, and the text says what to do", answer)
+for name, more in (("an interactive session", {"entry": "cli"}), ("a person attends an SDK session", {"entry": "sdk-ts", "attended": "1"}),
+                   ("a helper agent", {"agent_id": "a", "agent_type": "conductor-dev:conductor-builder"}), ("no workflow", {"cwd": "/"}),
+                   ("the workflow of another session", {"state": {"run_mode": {"session_id": "other"}}}), ("a finished workflow", {"state": {"workflow_complete": True}})):
+    state(**more.pop("state", {}))
+    check(hook("SendMessage", MESSAGE, **more) == {}, f"a message is left alone: {name}")
 state()
 AGENT = {"subagent_type": "conductor-kernel:ciso", "prompt": "x", "run_in_background": True}
 answer = hook("Agent", AGENT)
