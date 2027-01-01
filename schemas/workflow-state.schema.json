@@ -824,6 +824,10 @@
             "required": ["id", "finding_id", "id_digest", "severity", "phase", "gate", "round", "status"],
             "properties": {
               "id": { "type": "string", "pattern": "^BL-[1-9][0-9]*$" },
+              "confirmed_round": {
+                "type": "integer",
+                "description": "spec_alignment only: the round in which the reviewer confirmed a MEDIUM fixed; without it ALIGNED is refused."
+              },
               "finding_id": { "type": "string" },
               "id_digest": { "type": "string" },
               "severity": { "enum": [  "MEDIUM", "LOW", "INFO"] },

@@ -310,12 +310,12 @@ def base_state(phase, tier, domain=None):
     return state
 
 
-def spec_review(*rounds, backlog=()):
+def spec_review(*rounds):
     """The block review-budget.py writes for these spec_alignment rounds; without one, for the critic's ALIGNED."""
     history = [{"round": n, "at": f"2026-08-12T00:00:0{n}Z", "reviewer": "conductor-kernel:critic", "blocking": 0, "ids": [], **r}
                for n, r in enumerate(rounds or ({"verdict": "ALIGNED"},), 1)]
     return {"gates": {"2:spec_alignment": {"phase": "2", "gate": "spec_alignment", "rounds_used": len(history), "status": "passed",
-                                           "history": history}}, "backlog": list(backlog)}
+                                           "history": history}}}
 
 
 def _apply_probe(state, dotted, value):
@@ -718,8 +718,7 @@ def specials():
         check(f"S1c/C1-skipped-blocks/{g['id']}", rc, out, "block")
 
     # --- S1d ALIGNED needs the critic's recorded review ----------------------
-    medium = {"id": "BL-1", "severity": "MEDIUM", "phase": "2", "gate": "spec_alignment", "status": "open"}
-    low = {**medium, "severity": "LOW"}
+    phase_1 = {"1:spec_alignment": {**spec_review({"verdict": "ALIGNED", "at": "2026-08-13T00:00:00Z"})["gates"]["2:spec_alignment"], "phase": "1"}}
     for label, review, says in (
             ("no-budget", None, "without a recorded review"), ("no-gate", {"gates": {}}, "without a recorded review"),
             ("no-history", {"gates": {"2:spec_alignment": {"gate": "spec_alignment"}}}, "without a recorded review"),
@@ -731,19 +730,18 @@ def specials():
             ("last-DRIFT", spec_review({"verdict": "ALIGNED"}, {"verdict": "DRIFT"}), "against the last recorded review"),
             ("AMBIGUOUS-not-reviewed-again", spec_review({"verdict": "AMBIGUOUS"}), "against the last recorded review"),
             ("null-verdict", spec_review({"verdict": None}), "against the last recorded review"),
-            ("older-kernel-blocking", spec_review({"blocking": 1}), "against the last recorded review"),
-            ("older-kernel-MEDIUM", spec_review({"backlogged": ["BL-1"]}, backlog=[medium]), "against the last recorded review"),
+            ("older-kernel-no-verdict", spec_review({}), "against the last recorded review"),
+            ("only-a-phase-1-round", {"gates": phase_1}, "without a recorded review"),
+            ("DRIFT-then-a-phase-1-ALIGNED", {"gates": {**spec_review({"verdict": "DRIFT"})["gates"], **phase_1}}, "against the last recorded review"),
             ("DRIFT-then-ALIGNED", spec_review({"verdict": "DRIFT"}, {"verdict": "ALIGNED"}), None),
             ("AMBIGUOUS-then-ALIGNED", spec_review({"verdict": "AMBIGUOUS"}, {"verdict": "ALIGNED"}), None),
-            ("bare-reviewer-name", spec_review({"verdict": "ALIGNED", "reviewer": "critic"}), None),
-            ("older-kernel-clean", spec_review({}), None),
-            ("older-kernel-LOW", spec_review({"backlogged": ["BL-1"]}, backlog=[low]), None)):
+            ("bare-reviewer-name", spec_review({"verdict": "ALIGNED", "reviewer": "critic"}), None)):
         st = base_state(3, "MAJOR")
         st["review_budget"] = review
         rc, out, _ = run_hook(st, 2)
         check(f"S1d/recorded-review/{label}", rc, out, "block" if says else "allow")
         if says:
-            _record(f"S1d/recorded-review/{label}-says-what-to-do", f"ALIGNED {says}" in out and "review-budget.py round" in out
+            _record(f"S1d/recorded-review/{label}-says-what-to-do", f"ALIGNED {says}" in out and "review-budget.py round" in out and "0.7.2 or later" in out
                     and "conductor-kernel:critic" in out, out[:300], "reason")
     st = base_state(3, "MINOR")
     del st["review_budget"]

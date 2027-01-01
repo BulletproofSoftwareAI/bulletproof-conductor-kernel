@@ -470,18 +470,15 @@ _is_advisory() { case "$1" in MINOR|TRIVIAL) return 0 ;; esac; return 1; }
 _gate_status() {
     local state_file="$1" gate="$2" expr
     case "$gate" in
-        # ALIGNED counts only when the critic's last recorded review (review-budget.py round) says so.
-        # A round of an older kernel has no verdict: there, nothing blocking and no MEDIUM backlogged.
+        # ALIGNED counts only when the critic's last recorded review of Phase 2 (review-budget.py round) says so.
+        # A round without a verdict (an older kernel) does not: the reviewer may have said AMBIGUOUS.
         spec_alignment)      expr='.spec_alignment?.verdict? as $said
-            | ([.review_budget?.gates?[]? | objects | select(.gate? == "spec_alignment") | .history? | arrays | .[] | objects]
+            | ([.review_budget?.gates?[]? | objects | select(.gate? == "spec_alignment" and (.phase? | tostring) == "2") | .history? | arrays | .[] | objects]
                | sort_by(.at? | tostring) | last) as $last
-            | [.review_budget?.backlog?[]? | objects | select(.severity? == "MEDIUM") | .id?] as $medium
             | if $said != "ALIGNED" then $said
               elif $last == null then "ALIGNED without a recorded review"
               elif ($last.reviewer? | tostring | ascii_downcase | split(":") | last) != "critic" then "ALIGNED without a review by the critic"
-              elif ($last | if has("verdict") then .verdict
-                            elif .blocking? == 0 and all(.backlogged?[]?; . as $id | $medium | index([$id]) == null) then "ALIGNED"
-                            else "DRIFT" end) != "ALIGNED" then "ALIGNED against the last recorded review"
+              elif $last.verdict? != "ALIGNED" then "ALIGNED against the last recorded review"
               else $said end' ;;
         builder_readback)    expr='.builder_readback?.verdict?' ;;
         hardening)           expr='.hardening?.status?' ;;
@@ -1155,7 +1152,7 @@ _enforce_phase_gates() {
                     if ! _gate_satisfied "$STATUS" "$gate" "$MODE"; then
                         MISSING_GATES="${MISSING_GATES}${MISSING_GATES:+, }gate $gate is $STATUS"
                         case "$gate:$STATUS" in "spec_alignment:ALIGNED "*)
-                            REVIEW_HINT=" ALIGNED counts only when the critic's last recorded review says it, also in a run that an older version started. Dispatch conductor-kernel:critic in spec-alignment mode on the current architecture, then record its answer with the kernel's review-budget.py round --state <state file> --findings <findings file> --phase 2 --gate spec_alignment --reviewer conductor-kernel:critic --verdict <its verdict>. Never record a review that did not take place." ;;
+                            REVIEW_HINT=" ALIGNED counts only when the critic's last recorded review says it, also in a run that an older version started. Dispatch conductor-kernel:critic in spec-alignment mode on the current architecture, then record its answer with the kernel's review-budget.py round --state <state file> --findings <findings file> --phase 2 --gate spec_alignment --reviewer conductor-kernel:critic --verdict <its verdict>. If that script does not know --verdict, update conductor-kernel to 0.7.2 or later first. Never record a review that did not take place." ;;
                         esac
                         # A gate of an optional phase that only the marker shows as entered: say how to go on.
                         local _op
