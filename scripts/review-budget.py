@@ -26,6 +26,21 @@ Subcommands
           It is required at this gate, which belongs to --phase 2. ALIGNED is refused (exit 2, nothing
           recorded) while a finding of MEDIUM or higher, or at stop level, new, earlier or in the
           backlog, is not listed under "resolved". The decision does not matter for it.
+          Design review (process version 2 only): `--phase 2 --gate design_review --sections
+          requirements,security,architecture,alignment`, and --findings is the critic's report itself:
+          a heading for each of the four sections, one ```json block with the findings, each with its
+          `section`, and one line "ALIGNMENT: ALIGNED|MISALIGNED|AMBIGUOUS" (--verdict, if given, must
+          say the same). A missing, unknown or double section is refused. ALIGNED means no alignment
+          finding above LOW, MISALIGNED that there is one; a report that contradicts itself is refused.
+          An open finding that comes back with a lower severity needs a "downgrade_reason" and then
+          counts at the new one. AMBIGUOUS without an alignment finding is recorded as the MEDIUM
+          alignment finding DR-AMBIGUOUS. PASS, which needs ALIGNED, writes spec_alignment,
+          post_architect and post_extraction, and their round to the gate's source_round (never
+          post_ciso, which keeps its own review in Phase 1, as in version 1); a
+          later round that does not pass takes them back. There are two rounds at most: no repair round,
+          no authorized extra round and no review past the cap. An alignment or stop-level finding still
+          open after the second stops the run, any other is carried forward. The second round must name
+          all that `recheck` prints.
           Severity: the key is matched case-insensitively ("Severity", "SEVERITY"); the value is
           stripped of whitespace (newlines included) and case-folded, and the aliases CRIT, MED
           and INFORMATIONAL are accepted. A missing or unrecognised severity counts as CRITICAL
@@ -94,6 +109,11 @@ Subcommands
           Apart from those two, a gate that has reached its cap never returns REVISE again. A later review of a
           carried-forward gate still has its findings read: new ones become open items (another
           cap hit), and a new stop-level one stops the run.
+
+  recheck Print what the next round of the gate design_review must name: the ids still open, and the
+          rules of .conductor/design.json and the design files changed since its last round.
+            review-budget.py recheck --gate design_review [--state conductor-state.json]
+          Exit 0, also when nothing is left to name; 2 before the first round. Writes nothing to the state.
 
   run     Run one external validation under its wall-clock budget.
             review-budget.py run --state conductor-state.json --phase 2 --gate post_architect \\
@@ -296,6 +316,13 @@ MUST_FIX_ACTIONS = ("repair_round", "must_fix")  # cap hits that name a must-fix
 ANSWERS = ("accept_open_items", "authorize_extra_round", "stop_run")
 VERDICTS = ("ALIGNED", "DRIFT", "AMBIGUOUS")  # the spec-alignment reviewer's, the one verdict kept with its round
 DRIFTS = ("CRITICAL", "HIGH", "MEDIUM")  # a spec-alignment finding this severe is DRIFT, never ALIGNED with a backlog
+DESIGN_REVIEW = "design_review"  # process version 2: one review of the whole design, which writes DESIGN_GATES
+DESIGN_KEY = "2:design_review"
+DESIGN_SECTIONS = ("requirements", "security", "architecture", "alignment")
+DESIGN_GATES = ("post_extraction", "post_architect", "spec_alignment")  # not post_ciso: it has its own review
+DESIGN_WORDS = ("ALIGNED", "MISALIGNED", "AMBIGUOUS")
+DESIGN_MAX_ROUNDS = 2
+AMBIGUOUS_ID = "DR-AMBIGUOUS"
 RUN_ID_VAR = "REVIEW_BUDGET_RUN_ID"
 ID_MAX = 120
 # The state field holding a finding's identity (the SHA-256 of its full id). 0.2.14 wrote it as
@@ -521,6 +548,8 @@ def gate_cap(cfg, rb, phase, gate_name):
     this gate: then the ceiling the latest authorization recorded (the rounds used when it was
     given, plus one), so a configuration change never adds rounds to an authorized gate. A
     repair round works the same way, and is always the last one."""
+    if gate_name == DESIGN_REVIEW:  # no repair round and no extra round
+        return min(rounds_cap(cfg, phase), DESIGN_MAX_ROUNDS)
     repair = rb["gates"][f"{phase}:{gate_name}"].get("repair_round")
     if repair:
         return repair + 1
@@ -766,6 +795,8 @@ def _check_block(state, state_path):
                 if k in e and not _is_count(e[k]):
                     raise UsageError(f"{where}.gates[{name!r}].findings entry {n}: {k} is not a "
                                      f"whole number: {e[k]!r}")
+        if name.partition(":")[2] == DESIGN_REVIEW:
+            _check_design_gate(name, g, f"{where}.gates[{name!r}]")
         unresolved = [(e["id"], e["severity"]) for e in g.get("findings", []) if not e.get("resolved")]
         for i in [] if rb.get("stopped") else rb.get("open_items", []):
             if (f"{i.get('phase')}:{i.get('gate')}" == name and i.get("status") == "blocks_run"
@@ -780,6 +811,32 @@ def _check_block(state, state_path):
             if e.get("stop_level") and not e.get("resolved") and (_key_of(e), e["severity"]) not in held:
                 raise UsageError(f"{where}: the gate's findings hold {name}:{e['id']} as unresolved at stop level, but "
                                  f"open_items has no open must-fix for it")
+
+
+def _check_design_gate(name, g, where):
+    """Raise UsageError unless a design_review gate holds what its rounds write: the phase hook opens three gates on it."""
+    history, source = g.get("history", []), g.get("source_round")
+    if name != DESIGN_KEY:
+        raise UsageError(f"{where}: the design review belongs to phase 2")
+    if len(history) > DESIGN_MAX_ROUNDS or int(g.get("rounds_used") or 0) > DESIGN_MAX_ROUNDS or g.get("extra_rounds") \
+            or "repair_round" in g:
+        raise UsageError(f"{where} has more than {DESIGN_MAX_ROUNDS} rounds, or a repair or extra round: a design review has none")
+    for n, h in enumerate(history, 1):
+        if not (isinstance(h, dict) and h.get("verdict") in ("PASS", "FAIL") and h.get("alignment") in DESIGN_WORDS
+                and h.get("sections") == list(DESIGN_SECTIONS) and _is_count(h.get("round"))):
+            raise UsageError(f"{where}.history entry {n} lacks its round, verdict, alignment or four sections")
+        if h["verdict"] == "PASS" and h["alignment"] != "ALIGNED":
+            raise UsageError(f"{where}.history entry {n} is PASS without ALIGNED")
+    passed = bool(history) and history[-1]["verdict"] == "PASS"
+    if source != ({k: history[-1]["round"] for k in DESIGN_GATES} if passed else None):
+        raise UsageError(f"{where}.source_round does not match the last round of its history")
+    if any(e.get("section") not in DESIGN_SECTIONS for e in g.get("findings", [])):
+        raise UsageError(f"{where}.findings has an entry without one of the four sections")
+    reviewed = g.get("reviewed", None if history else [])
+    if not isinstance(reviewed, list) or not all(
+            isinstance(r, dict) and isinstance(r.get("sha256"), str) and isinstance(r.get("rule", r.get("file")), str)
+            for r in reviewed):
+        raise UsageError(f"{where}.reviewed is not the list of what the last round read")
 
 
 PUT_BACK = ("put review_budget back from an earlier copy of the state file (git history, for example) and never write "
@@ -1235,11 +1292,14 @@ def _id_digest(raw):
 _MISSING = object()
 
 
-def load_findings(path, gate, round_no, stop_severities, id_label=None):
-    """Return (findings, resolved_keys) from a findings file."""
+def load_findings(path, gate, round_no, stop_severities, id_label=None, text=None):
+    """Return (findings, resolved_keys) from a findings file, or from the findings `text` of a design review."""
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f, object_pairs_hook=_Pairs)
+        if text is None:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f, object_pairs_hook=_Pairs)
+        else:
+            data = json.loads(text, object_pairs_hook=_Pairs)
         data = _strict_json(data, "$")
     except (OSError, ValueError) as e:
         raise UsageError(f"findings file unreadable or not JSON: {path}: {e}")
@@ -1262,7 +1322,7 @@ def load_findings(path, gate, round_no, stop_severities, id_label=None):
         raw = None if raw is _MISSING else raw
         non_blocking = _get(f, "blocking") is False
         # A CRITICAL (any stop severity) is always blocking, whatever the reviewer marked.
-        if non_blocking and sev not in stop_severities:
+        if non_blocking and sev not in stop_severities and text is None:
             continue
         full_id = _get(f, "id") or f"{gate}-r{id_label or round_no}-{i}"
         item = {
@@ -1274,6 +1334,14 @@ def load_findings(path, gate, round_no, stop_severities, id_label=None):
             "source": str(_get(f, "source") or "")[:80],
             "security": _get(f, "security") is True,
         }
+        if text is not None:
+            item["section"] = _get(f, "section")
+            why = _get(f, "downgrade_reason")
+            if isinstance(why, str) and why.strip():
+                item["downgrade_reason"] = why.strip()[:300]
+            if item["section"] not in DESIGN_SECTIONS:
+                raise UsageError(f"finding {item['id']} names no section or an unknown one ({item['section']!r}): each "
+                                 f"finding carries exactly one of {', '.join(DESIGN_SECTIONS)}")
         if raw != sev:
             item["severity_raw"] = None if raw is None else str(raw)[:60]
         if non_blocking:
@@ -1300,13 +1368,15 @@ def stops_run(finding, cfg, reviewer):
     gate that was never marked resolved."""
     if finding.get("carried_from_round") is not None or finding.get("must_fix"):
         return True
+    if finding.get("section") == "alignment" and finding["severity"] in DRIFTS:
+        return True
     return finding["severity"] in cfg["stop_severities"] or is_security_critical(finding, cfg, reviewer)
 
 
 def is_security_critical(finding, cfg, reviewer):
     if finding["severity"] not in cfg["security_stop_severities"]:
         return False
-    if finding["security"] or finding["category"].lower() in cfg["security_categories"]:
+    if finding["security"] or finding.get("section") == "security" or finding["category"].lower() in cfg["security_categories"]:
         return True
     for who in (finding["source"], reviewer):
         short = who.lower().rsplit(":", 1)[-1]
@@ -1315,7 +1385,239 @@ def is_security_critical(finding, cfg, reviewer):
     return False
 
 
+# ---------------------------------------------------------------- design review (process version 2)
+
+HEADING_RE = re.compile(r"(?:#{1,6}\s+|\*\*)(?:section\s+(?P<number>\d+)\s*[:.)\u2013\u2014-]\s*)?(?P<name>[^*#:(\u2013\u2014]*?)"
+                        r"\s*(?:[*#:(\u2013\u2014].*)?", re.I)
+
+
+def read_design_report(path):
+    """(the prose, the findings JSON, the alignment word) of the critic's report, or UsageError.
+
+    Fenced blocks are left out of the prose: a quoted block answers nothing."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError) as e:
+        raise UsageError(f"report unreadable: {path}: {e}")
+    prose, blocks, fence = [], [], None
+    for line in lines:
+        mark = re.match(r"\s{0,3}(`{3,}|~{3,})\s*(.*)", line)
+        if fence is None and mark:
+            fence = (mark[1], mark[2].strip().lower(), [])
+        elif fence is None:
+            prose.append(line.strip())
+        elif mark and mark[1].startswith(fence[0]) and not mark[2].strip():
+            blocks.append(fence[1:])
+            fence = None
+        else:
+            fence[2].append(line)
+    if fence is not None:
+        raise UsageError("the report has a code block that does not end")
+    found = []
+    for line in prose:
+        m = HEADING_RE.fullmatch(line)
+        if m and line.startswith("**") and not m["number"]:
+            continue  # bold text, such as the alignment line: a bold heading has the word Section and its number
+        name = m["name"].strip().lower() if m else ""
+        if name in DESIGN_SECTIONS:
+            found.append(name)
+        elif m and m["number"]:
+            raise UsageError(f"the report has an unknown section: {line!r}. The four are {', '.join(DESIGN_SECTIONS)}")
+    for name in DESIGN_SECTIONS:
+        if found.count(name) != 1:
+            raise UsageError(f"the report has {'no' if name not in found else 'more than one'} section {name}: each of "
+                             f"{', '.join(DESIGN_SECTIONS)} has one heading, such as \"#### Section 2: security\", also "
+                             "without a finding")
+    data = ["\n".join(body) for kind, body in blocks if kind == "json"]
+    if len(data) != 1:
+        raise UsageError(f"the report has {len(data)} ```json blocks; its findings stand in exactly one")
+    said = [line.strip("*`_ ") for line in prose if line.strip("*`_ ").startswith("ALIGNMENT:")]
+    words = [x[len("ALIGNMENT:"):].strip("*`_ .") for x in said]
+    if len(words) != 1 or words[0] not in DESIGN_WORDS:
+        raise UsageError(f"the report needs exactly one line \"ALIGNMENT: {'|'.join(DESIGN_WORDS)}\" with one of the words, "
+                         f"and has {said}")
+    return "\n".join(prose), data[0], words[0]
+
+
+def _design_sections(value):
+    """Raise UsageError unless --sections names each of the four sections once."""
+    given = [x.strip() for x in (value or "").split(",")]
+    if sorted(given) != sorted(DESIGN_SECTIONS):
+        raise UsageError(f"--gate {DESIGN_REVIEW} needs --sections {','.join(DESIGN_SECTIONS)}, each once; got {value!r}")
+
+
+def _as_the_hook(state_path, state):
+    """Why the check before a Write of the state file would refuse `state`, or None.
+
+    A shell write passes no hook, so this asks the hook's own script (process version and its pin, one run per folder,
+    a readable phase) with the text that would be written."""
+    payload = {"tool_name": "Write", "tool_input": {"file_path": os.path.abspath(state_path), "content": json.dumps(state)}}
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "record-run.py"), "hook", "--pre"],
+                           input=json.dumps(payload).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        said = json.loads(r.stdout.decode() or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"the check of the state file did not run: {type(e).__name__}"
+    if r.returncode != 0:
+        return f"the check of the state file failed with exit {r.returncode}"
+    out = said.get("hookSpecificOutput") or {}
+    if out.get("permissionDecision") == "deny":
+        return str(out.get("permissionDecisionReason"))
+    note = str(said.get("systemMessage") or "")
+    return note if "NOT CHECKED" in note else None  # the hook lets such a write pass; here it is no check
+
+
+def _check_design_run(state, state_path):
+    """Raise UsageError unless the run may have a design review: process version 2, named, and a state the hook takes."""
+    version = state.get("process_version")
+    if type(version) is not int or version != 2:
+        raise UsageError(f"the gate {DESIGN_REVIEW} is only for a run with process_version 2 (this one has "
+                         f"{'none, which is 1' if version is None else repr(version)}); use the review gates of version 1")
+    if os.path.basename(state_path) not in ("conductor-state.json", "workflow-state.json"):
+        raise UsageError(f"the gate {DESIGN_REVIEW} needs conductor-state.json or workflow-state.json: the phase hook reads no other")
+    if not _run_names(state):
+        raise UsageError("the state names no run (workflow_id, initiated_at), so the phase hook could not match the round to it")
+    for key in ("verification_status", "spec_alignment"):
+        if not isinstance(state.get(key), (dict, type(None))):
+            raise UsageError(f"{key} in the state is not a JSON object, so the gates cannot be written there")
+    refused = _as_the_hook(state_path, state)
+    if refused:
+        raise UsageError(f"the state is refused: {refused}")
+
+
+def _design_now(state, state_path):
+    """What a design review reads, as it is now: a digest for each rule and each design file.
+
+    A list with the digest first: secret scanners take a hex value that follows a name such as auth.md for a secret."""
+    project = os.path.dirname(os.path.abspath(state_path))
+
+    def read(rel):
+        try:
+            with open(os.path.join(project, rel), "rb") as f:
+                return f.read()
+        except OSError as e:
+            raise UsageError(f"cannot read {rel}, which the design review reads: {e.strerror or type(e).__name__}")
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    design = ".conductor/design.json"
+    try:
+        data = json.loads(read(design).decode("utf-8"))
+        rules = data["rules"]
+        rules = {r["id"]: r for r in rules} if isinstance(rules, list) else dict(rules)
+        if not all(isinstance(k, str) and k for k in rules) or isinstance(data["rules"], list) and len(rules) != len(data["rules"]):
+            raise ValueError("a rule without an id of its own")
+    except (ValueError, KeyError, TypeError, RecursionError) as e:
+        raise UsageError(f"{design} cannot be read as a design with rules: {type(e).__name__}: {e}")
+    line = lambda value: json.dumps(value, sort_keys=True).encode()
+    out = [{"sha256": sha(line(r)), "rule": k} for k, r in sorted(rules.items())]
+    rest = {k: v for k, v in data.items() if k != "rules"}
+    files = [rel for rel in ("BRD-tracker.json", "docs/architecture.md", "docs/security-review.md")
+             if os.path.lexists(os.path.join(project, rel))]
+    try:
+        with open(os.path.join(project, ".conductor", "runs", "design-phase1.json"), encoding="utf-8") as f:
+            flows = json.load(f)["workflows"]
+        files += [e["source"]["path"] for e in flows.values() if e["workflow"] in _run_names(state)]  # the request
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass  # not checked yet, and the phase hook says so
+    for folder, _, names in os.walk(os.path.join(project, "TODO")):
+        files += [os.path.relpath(os.path.join(folder, n), project).replace(os.sep, "/") for n in names if n.endswith(".md")]
+    return out + [{"sha256": sha(line(rest)), "file": design}] + [
+        {"sha256": sha(read(rel)), "file": rel} for rel in sorted(set(files)) if rel != design]
+
+
+def _to_recheck(gate, project_now):
+    """(open findings, [(rule or file, its name, what happened)]) that the next round of the gate must name."""
+    left = {}
+    for e in gate.get("findings", []):
+        if not e.get("resolved"):
+            left.setdefault(_key_of(e), e)
+    was, is_ = ({("rule" if "rule" in r else "file", r.get("rule", r.get("file"))): r["sha256"] for r in rows}
+                for rows in (gate.get("reviewed") or [], project_now))
+    changed = [(kind, name, "removed" if (kind, name) not in is_ else "added" if (kind, name) not in was else "changed")
+               for kind, name in sorted({*was, *is_}) if was.get((kind, name)) != is_.get((kind, name))]
+    return list(left.values()), changed
+
+
+def _check_all_named(gate, project_now, prose, findings, resolved_keys):
+    """Raise UsageError when a later round leaves out something that `recheck` prints."""
+    left, changed = _to_recheck(gate, project_now)
+    answered = resolved_keys | {f[DIGEST_FIELD] for f in findings}
+    text = prose + "\n" + "\n".join(f"{f['title']}\n{f['source']}" for f in findings)
+    out = [e["id"] for e in left if _key_of(e) not in answered]
+    out += [name for _, name, _ in changed
+            if not re.search(rf"(?<![\w-])(?<!\w/){re.escape(name)}(?![\w/-]|\.\w)", text)]
+    if out:
+        raise UsageError(f"the round leaves out {', '.join(out)}: a later round reports each open id or lists it under "
+                         "\"resolved\", and names each changed rule and file in its text, outside code blocks. `recheck --gate "
+                         f"{DESIGN_REVIEW}` prints them all")
+    for f in findings:
+        for e in left:
+            if _key_of(e) == f[DIGEST_FIELD] and e["section"] != f["section"]:
+                raise UsageError(f"finding {f['id']} moved from section {e['section']} to {f['section']}: an open finding keeps "
+                                 "its id and its section")
+
+
+def _downgrades(gate, findings):
+    """The open findings that this round rates lower than before, each with its reason; UsageError for one without."""
+    rank, out = {s: n for n, s in enumerate(SEVERITIES)}, []
+    for f in _once(findings):
+        was = min((e["severity"] for e in gate.get("findings", []) if not e.get("resolved") and _key_of(e) == f[DIGEST_FIELD]),
+                  key=rank.get, default=f["severity"])
+        if rank[f["severity"]] <= rank[was]:
+            continue
+        if not f.get("downgrade_reason"):
+            raise UsageError(f"finding {f['id']} is open as {was} and now reported as {f['severity']}: a lower severity needs "
+                             "its reason in the finding, as \"downgrade_reason\"")
+        out.append({"id": f["id"], DIGEST_FIELD: f[DIGEST_FIELD], "from": was, "to": f["severity"],
+                    "reason": f["downgrade_reason"]})
+    return out
+
+
+def _write_design_gates(state, gate, entry, alignment):
+    """Write the gates of the contract on PASS; take back those that an earlier PASS wrote on anything else."""
+    if entry["verdict"] != "PASS" and "source_round" not in gate:
+        return
+    passed = entry["verdict"] == "PASS"
+    status = state["verification_status"] = state.get("verification_status") or {}
+    for k in DESIGN_GATES[:-1]:
+        status[k] = "pass" if passed else "fail"
+    state["spec_alignment"] = dict(state.get("spec_alignment") or {}, verdict=alignment, checked_at=entry["at"])
+    gate.pop("source_round", None)
+    if passed:
+        gate["source_round"] = {k: entry["round"] for k in DESIGN_GATES}
+
+
+def cmd_recheck(a):
+    """Print what the next round of the design review must name."""
+    if a.gate != DESIGN_REVIEW:
+        raise UsageError(f"recheck is only for --gate {DESIGN_REVIEW}")
+    fd, _ = try_lock(a.state)  # as `backlog check`
+    try:
+        state = load_state(a.state)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    _check_design_run(state, a.state)
+    check_budget_block(state, a.state)
+    _check_lost_rounds(state, a.state)
+    gate = ((state.get("review_budget") or {}).get("gates") or {}).get(DESIGN_KEY) or {}
+    if not gate.get("history"):
+        raise UsageError(f"gate {DESIGN_KEY} has no round yet: the first one is a full review")
+    left, changed = _to_recheck(gate, _design_now(state, a.state))
+    print(f"RECHECK: {len(left)} open finding(s), {len(changed)} changed rule(s) and file(s) since round {gate['rounds_used']}")
+    for e in left:
+        print(_one_line(f"OPEN: {e['id']} ({e['severity']}, section {e['section']}) {e.get('title') or ''}".rstrip()))
+    for kind, name, what in changed:
+        print(_one_line(f"{kind.upper()}: {name} ({what})"))
+    return 0
+
+
 # ---------------------------------------------------------------- round
+
+def _section(entry):
+    """A finding's section, which only those of a design review have."""
+    return {"section": entry["section"]} if "section" in entry else {}
+
 
 def _key_of(entry):
     """Identity of a recorded finding: its id_digest, its id_key (a 0.2.14 state not yet
@@ -1347,7 +1649,7 @@ def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
             carried.append({"id": e["id"], DIGEST_FIELD: _key_of(e), "severity": e["severity"],
                             "category": str(e.get("category") or ""), "title": str(e.get("title") or ""),
                             "source": str(e.get("source") or ""), "security": e.get("security") is True,
-                            "carried_from_round": first})
+                            **_section(e), "carried_from_round": first})
     open_entries = {(_key_of(e), e["severity"]): e for e in seen if not e.get("resolved")}
     for f in findings:
         stop_level = stops_run(f, cfg, reviewer)
@@ -1357,7 +1659,7 @@ def track_findings(gate, findings, resolved_keys, round_no, cfg, reviewer):
             continue
         e = {"id": f["id"], DIGEST_FIELD: f[DIGEST_FIELD], "severity": f["severity"], "category": f["category"],
              "title": f["title"], "source": f["source"], "security": f["security"],
-             "stop_level": stop_level, "round": round_no, "resolved": False}
+             "stop_level": stop_level, "round": round_no, "resolved": False, **_section(f)}
         seen.append(e)
         open_entries[(f[DIGEST_FIELD], f["severity"])] = e
     return carried
@@ -1517,7 +1819,7 @@ def _hold_must_fixes(gate, must_fixes, round_no):
             gate["findings"].append({"id": i["id"], DIGEST_FIELD: _key_of(i), "severity": i["severity"],
                                      "category": str(i.get("category") or ""), "title": str(i.get("title") or ""),
                                      "source": str(i.get("source") or ""), "security": i.get("security") is True,
-                                     "stop_level": True, "round": round_no, "resolved": False})
+                                     "stop_level": True, "round": round_no, "resolved": False, **_section(i)})
 
 
 def _repair_due(state, rb, a):
@@ -1526,7 +1828,7 @@ def _repair_due(state, rb, a):
     kernel's gates are off for soc, clue and clue-soc, so nothing would hold back a must-fix there. An
     unknown name gets none to be safe, although the gates treat it as dev."""
     phase, domain = _state_phase(state), state.get("domain")
-    return (_unattended(state)
+    return (_unattended(state) and a.gate != DESIGN_REVIEW
             and (domain is None or (isinstance(domain, str) and domain.strip().lower() in ("", "dev")))
             and not any("repair_round" in g for k, g in rb["gates"].items() if k.partition(":")[2] == a.gate)
             and float(a.phase) < 3 and phase is not None and phase < 3)
@@ -1615,8 +1917,17 @@ def cmd_round(a):
     cfg, _ = load_config()
     for value, what in ((a.phase, "--phase"), (a.gate, "--gate"), (a.reviewer, "--reviewer")):
         _check_name(value, what)
-    if a.verdict and a.gate != "spec_alignment":
-        raise UsageError("--verdict is only for the gate spec_alignment")
+    design = a.gate == DESIGN_REVIEW
+    if a.verdict and a.gate not in ("spec_alignment", DESIGN_REVIEW):
+        raise UsageError("--verdict is only for the gate spec_alignment (and design_review)")
+    if a.verdict and a.verdict not in (DESIGN_WORDS if design else VERDICTS):
+        raise UsageError(f"--verdict {a.verdict} is not a word of the gate {a.gate}")
+    if a.sections is not None and not design:
+        raise UsageError(f"--sections is only for the gate {DESIGN_REVIEW}")
+    if design:
+        _design_sections(a.sections)
+        if a.phase != "2" or _short_name(a.reviewer) != "critic":
+            raise UsageError(f"the gate {DESIGN_REVIEW} is reviewed in --phase 2 by the critic")
     if a.gate == "spec_alignment" and a.phase != "2":
         raise UsageError("the gate spec_alignment belongs to --phase 2; the phase hook looks nowhere else. Nothing is recorded")
     if a.gate == "spec_alignment" and not a.verdict:
@@ -1625,6 +1936,8 @@ def cmd_round(a):
     fd, lock_error = try_lock(a.state)
     try:
         state = load_state(a.state)
+        if design:
+            _check_design_run(state, a.state)
         check_budget_block(state, a.state)
         if not state.get("review_budget", {}).get("stopped"):
             _check_lost_rounds(state, a.state, a.phase)
@@ -1662,6 +1975,9 @@ def cmd_round(a):
             and "round" in i for i in rb["open_items"]))  # an item without a round is a timed-out validation
         over_cap = (gate.get("status") == "carried_forward"
                     or int(gate.get("rounds_used") or 0) >= cap)
+        if design and (over_cap or a.closing):
+            raise UsageError(f"the gate {DESIGN_REVIEW} has had its last round: there are {DESIGN_MAX_ROUNDS} at most, and no "
+                             "repair, extra or closing review follows them. Nothing is recorded")
         if a.closing:
             # Its own counter: like a review past the cap, it is not a round of the gate.
             _check_closing(state, cfg, rb, gate, a)
@@ -1681,7 +1997,24 @@ def cmd_round(a):
             # so it never reuses an id an earlier over-cap review (0.2.15 numbered those as the
             # next round) already recorded.
             id_label = f"{round_no}a" if int(gate.get("extra_rounds") or 0) else None
-        findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"], id_label)
+        prose, text, word = read_design_report(a.findings) if design else (None, None, None)
+        lowered = []
+        findings, resolved = load_findings(a.findings, a.gate, round_no, cfg["stop_severities"], id_label, text)
+        if design:
+            if a.verdict and a.verdict != word:
+                raise UsageError(f"--verdict {a.verdict} is not what the report says: {word}")
+            sections = {}
+            for f in findings:
+                if sections.setdefault(f[DIGEST_FIELD], f["section"]) != f["section"]:
+                    raise UsageError(f"finding {f['id']} stands in two sections: each finding carries exactly one")
+            reviewed = _design_now(state, a.state)
+            if gate["history"]:
+                _check_all_named(gate, reviewed, prose, findings, {k for k, _ in resolved})
+            lowered = _downgrades(gate, findings)
+            if word == "AMBIGUOUS" and not any(f["section"] == "alignment" and f["severity"] in DRIFTS for f in findings):
+                findings.append({"id": AMBIGUOUS_ID, DIGEST_FIELD: _id_digest(AMBIGUOUS_ID), "severity": "MEDIUM",
+                                 "category": "L-3", "title": "the request can be read in more than one way; the report lists "
+                                 "the questions", "source": "", "security": False, "section": "alignment"})
         # One finding per identity (id digest, severity): a file that lists the same finding
         # twice must not make two open items. A stop-level copy wins over a plain one.
         unique = {}
@@ -1690,7 +2023,8 @@ def cmd_round(a):
             if k not in unique or (stops_run(f, cfg, a.reviewer) and not stops_run(unique[k], cfg, a.reviewer)):
                 unique[k] = f
         findings = [f for f in findings if unique.get((f[DIGEST_FIELD], f["severity"])) is f]
-        drifts = [f for f in findings if f["severity"] in DRIFTS] if a.gate == "spec_alignment" else []
+        drifts = [f for f in findings if f["severity"] in DRIFTS and (a.gate == "spec_alignment"
+                                                                     or f.get("section") == "alignment")]
         # P2: only CRITICAL and HIGH findings (and any stop-level one) go back to the producing
         # agent. MEDIUM, LOW and INFO go to the review backlog, fixed in one batch before the
         # Phase-4 exit; they never cost a re-dispatch. A finding this gate still tracks (an item the
@@ -1700,10 +2034,13 @@ def cmd_round(a):
                    if i.get("phase") == a.phase and i.get("gate") == a.gate and i.get("status") in ("open", "reopened", "blocks_run")}
         tracked |= {_key_of(e) for e in gate.get("findings", []) if not e.get("resolved")}
         to_backlog = [f for f in findings if f["severity"] in cfg["backlog_severities"]
-                      and not stops_run(f, cfg, a.reviewer) and f[DIGEST_FIELD] not in tracked]
+                      and not stops_run(f, cfg, a.reviewer)
+                      and (f[DIGEST_FIELD] not in tracked or any(f[DIGEST_FIELD] == x[DIGEST_FIELD] for x in lowered))]
         findings = [f for f in findings if not any(f is b for b in to_backlog)]
         backlogged = add_to_backlog(rb, a, round_no, to_backlog)
         resolved_keys = {k for k, _ in resolved}
+        # In a design review, a finding rated lower with a reason is open at its new severity only
+        resolved_keys |= {x[DIGEST_FIELD] for x in lowered}
         if over_cap and not a.closing:
             unconfirmed = [i["id"] for i in _must_fixes(rb, a) if _key_of(i) in resolved_keys]
             if unconfirmed:
@@ -1738,10 +2075,16 @@ def cmd_round(a):
                         b["confirmed_round"] = round_no
                     elif "confirmed_round" not in b:
                         drifts.append(dict(b, id=b.get("finding_id")))
-        if drifts and a.verdict == "ALIGNED":
+        if design:
+            drifts += [e for e in gate["findings"] if e["section"] == "alignment" and not e.get("resolved")
+                       and (e["severity"] in DRIFTS or e.get("stop_level"))]
+        if drifts and (word if design else a.verdict) == "ALIGNED":
             raise UsageError(f"ALIGNED does not fit {', '.join(_describe(f) for f in _once(drifts))}: a finding of MEDIUM or higher, or at stop level, is "
-                             f"DRIFT. Record the reviewer's own verdict; an earlier finding it confirms fixed goes under "
+                             f"{'MISALIGNED' if design else 'DRIFT'}. Record the reviewer's own verdict; an earlier finding it confirms fixed goes under "
                              f"\"resolved\"")
+        if design and word == "MISALIGNED" and not drifts:
+            raise UsageError("MISALIGNED does not fit: no alignment finding of MEDIUM or higher is open. A missing or "
+                             "misread requirement is at least MEDIUM; otherwise the word is ALIGNED")
         # Stop level sticks to a finding until a round resolves it: the same id and severity
         # reported again without its security classification is still stop-level.
         sticky = {(_key_of(e), e.get("severity")) for e in gate.get("findings", [])
@@ -1771,7 +2114,7 @@ def cmd_round(a):
                 findings.append({"id": i["id"], DIGEST_FIELD: _key_of(i), "severity": i.get("severity"),
                                  "category": str(i.get("category") or ""), "title": str(i.get("title") or ""),
                                  "source": str(i.get("source") or ""), "security": i.get("security") is True,
-                                 "reopened": True})
+                                 **_section(i), "reopened": True})
         if over_cap:
             # The same unresolved finding reported again is already an open item. A re-report
             # matches on the finding identity (id digest and severity, as everywhere else in this
@@ -1830,9 +2173,10 @@ def cmd_round(a):
                 reason += (f" ({', '.join(_describe(f) for f in carried)}: list a fixed finding's "
                            f"id under \"resolved\" in the next findings file)")
         else:
-            critical = [f for f in findings if stop_level(f)]
+            misaligned = [f for f in findings if f.get("section") == "alignment"]  # never carried to a later phase
+            critical = [f for f in findings if stop_level(f) or any(f is m for m in misaligned)]
             action = "stop" if critical else "carry_forward"
-            if critical and not any(f["severity"] in cfg["stop_severities"] for f in critical):
+            if critical and not misaligned and not any(f["severity"] in cfg["stop_severities"] for f in critical):
                 if _repair_due(state, rb, a):
                     action = "repair_round"
                 elif "repair_round" in gate and a.gate != "spec_alignment":  # Phase 3 needs its ALIGNED verdict
@@ -1886,8 +2230,8 @@ def cmd_round(a):
                           f"{_until_closed(cfg, rb, gate)}")
                 decision = "REVISE" if rounds_left > 0 else "CARRY_FORWARD"
             elif critical:
-                reason = (f"review cap of {cap} rounds reached at gate {key} with stop-level (CRITICAL or security-critical) "
-                          f"blocking finding(s): {ids}")
+                reason = (f"review cap of {cap} rounds reached at gate {key} with stop-level (CRITICAL or security-critical"
+                          f"{', or alignment' if misaligned else ''}) blocking finding(s): {ids}")
                 rb["stopped"] = {"at": now(), "phase": a.phase, "gate": a.gate, "reason": reason,
                                  "finding_ids": [f["id"] for f in _once(critical)]}
                 decision = "STOP"
@@ -1915,7 +2259,16 @@ def cmd_round(a):
                         and i.get("status") in ("open", "blocks_run") and "round" in i]
             escalation = escalate(rb, a, gate, cap, "over_cap_review" if over_cap else "cap_reached",
                                   decision, residual, reason, cfg)
-        write_error = try_save(a.state, state, lock_error, stop=decision == "STOP")
+        refused = None
+        if design:
+            entry = gate["history"][-1]
+            entry.update(verdict="PASS" if decision == "PASS" else "FAIL", alignment=word, sections=list(DESIGN_SECTIONS),
+                         **({"downgraded": lowered} if lowered else {}))
+            gate["reviewed"] = reviewed
+            _write_design_gates(state, gate, entry, word)
+            _check_block(state, a.state)
+            refused = _as_the_hook(a.state, state)
+        write_error = refused or try_save(a.state, state, lock_error, stop=decision == "STOP")
         if not write_error and (decision in ("CARRY_FORWARD", "STOP") or len(rb["cap_hits"]) > hits_before):
             # Still under the lock: the emitter rewrites the state file, and a round or an
             # answer that ran between our write and its rewrite would otherwise be lost.
@@ -1932,6 +2285,10 @@ def cmd_round(a):
     print(f"REASON: {_one_line(reason)}")
     if a.gate == "spec_alignment":
         print(f"VERDICT: {a.verdict}" + ("" if a.verdict == "ALIGNED" else "; Phase 3 stays closed until a later review says ALIGNED"))
+    if design:
+        print(f"ALIGNMENT: {word}")
+        print(f"GATES: {', '.join(DESIGN_GATES)} " + (f"written from round {round_no}" if decision == "PASS" else
+                                                      "not written: only a PASS writes them"))
     if backlogged:
         print(_one_line(f"BACKLOG: {', '.join(backlogged)} (MEDIUM/LOW/INFO: fix in the batch before the "
                         f"Phase-4 exit; not a reason to re-dispatch)"))
@@ -1958,7 +2315,7 @@ def escalate(rb, a, gate, cap, trigger, decision, findings, reason, cfg):
                     f"({len(ids)} residual finding(s): {shown}). The run ends; the findings are in "
                     f"the open-items report.")
     else:
-        can_extend = "repair_round" not in gate and int(gate.get("extra_rounds") or 0) < cfg["max_authorized_extra_rounds"]
+        can_extend = a.gate != DESIGN_REVIEW and "repair_round" not in gate and int(gate.get("extra_rounds") or 0) < cfg["max_authorized_extra_rounds"]
         options = [o for o in ANSWERS if can_extend or o != "authorize_extra_round"]
         what = (f"{len(ids)} blocking finding(s) left ({shown})" if ids
                 else "no blocking finding left, but a review ran past the cap")
@@ -2057,6 +2414,8 @@ def cmd_answer(a):
         used = int(gate.get("rounds_used") or 0)
         hit = None
         if a.decision == "authorize_extra_round":
+            if gate_name == DESIGN_REVIEW:
+                raise UsageError(f"the gate {DESIGN_REVIEW} has {DESIGN_MAX_ROUNDS} rounds at most: no extra round can be authorized")
             if "repair_round" in gate:
                 raise UsageError(f"gate {key} had its repair round: no extra round follows it, only a closing "
                                  f"review (round --closing) closes a must-fix")
@@ -2576,7 +2935,11 @@ def main(argv=None):
     r.add_argument("--reviewer", required=True)
     r.add_argument("--findings", required=True)
     r.add_argument("--closing", action="store_true")
-    r.add_argument("--verdict", choices=VERDICTS)
+    r.add_argument("--verdict", choices=tuple(dict.fromkeys(VERDICTS + DESIGN_WORDS)))
+    r.add_argument("--sections")
+    k = sub.add_parser("recheck")
+    k.add_argument("--gate", required=True)
+    k.add_argument("--state", default="conductor-state.json")
     x = sub.add_parser("run")
     x.add_argument("--state", required=True)
     x.add_argument("--phase", required=True)
@@ -2612,6 +2975,8 @@ def main(argv=None):
     try:
         if a.cmd == "round":
             return cmd_round(a)
+        if a.cmd == "recheck":
+            return cmd_recheck(a)
         if a.cmd == "answer":
             return cmd_answer(a)
         if a.cmd == "backlog":

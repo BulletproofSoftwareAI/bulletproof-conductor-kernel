@@ -129,6 +129,9 @@ jobs:
       - name: Only CRITICAL and HIGH review findings re-dispatch; the rest wait in the review backlog
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-backlog.py
+      - name: Design review budget (process version 2)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-review-budget-design.py
       - name: Skill-promote numbered headings
         if: needs.changes.outputs.code != 'false'
         run: tests/test-skill-promote-headings.sh
