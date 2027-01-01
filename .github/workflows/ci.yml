@@ -220,6 +220,12 @@ jobs:
       - name: Design gate (failing tests before Phase 3 code, passing after it, accepted plans, closed findings)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-design-gate.py
+      - name: Process version 2, the recorder (design lint, phase 1 check, recorded plan, one-session build, pinned version)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-design-lint-and-plan.py
+      - name: Process version 2, the phase hook (its gate table, recorded design review, kept version, once MAJOR)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-process-version.py
       - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-orchestration-rules.py

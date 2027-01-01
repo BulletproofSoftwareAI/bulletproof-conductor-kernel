@@ -1,7 +1,7 @@
 {
   "$comment": "GATE CONTRACT MANIFEST. Single source of truth for which verification gates exist, which phase exit they gate, where they live in conductor-state.json, and what counts as satisfied. This file MUST be byte-identical in every repo named in byte_identical_across below — FOUR copies as of A3, not the two earlier revisions named. It is NOT read at hook runtime (the hook keeps a hard-coded table so it has no filesystem dependency inside target projects); scripts/check-gate-contract.sh asserts the hook table, the JSON schemas, and the canonical prose lists all agree with this file.",
-  "contract_version": "1.0.0",
-  "updated": "2026-08-12",
+  "contract_version": "2.0.0",
+  "updated": "2027-01-01",
   "$comment_byte_identical_across": "A3 Step 4. THE REAL LIST: four copies, not two. Entries are REPO-QUALIFIED RELATIVE paths, `<repo-dir-name>/<repo-relative-path>`. ABSOLUTE PATHS MUST NEVER ENTER THIS FILE (NC-10) — it is itself byte-identical across four repos on two different layouts, so an absolute path here would either be wrong in three of them or make the file non-identical in all four. scripts/check-gate-contract.sh assertion F maps each repo-dir-name to a filesystem path through scripts/copies-manifest.json .roots, and FAILS on a name no declared root resolves to, so this list cannot rot into decoration. No recorded-checksum sidecar file accompanies this list (NC-15): a number nobody re-computes is a fourth decorative field beside schema_typed_in_dev and satisfied_values, and the job it was invented for — the copy operation cannot silently update its own invariant — is done by scripts/check-copies.sh comparing copies-manifest.json to itself across roots, which is a live assertion rather than a recorded number.",
   "byte_identical_across": [
     "conductor-kernel/schemas/gate-contract.json",
@@ -58,6 +58,45 @@
       "followup": null
     }
   ],
+  "default_process_version": 1,
+  "process_versions": {
+    "$comment": "A run names its process version once, in `process_version` of its state, when it is created; absent is 1. Version 1 is the phase_exit column of `gates` below. Version 2 is the table here and exists in the dev domain only: every other domain is judged by version 1. The version a run began with is pinned in .conductor/runs/gate-status.json by scripts/record-run.py; the hook reads that pin and refuses a state that says something else.",
+    "2": {
+      "domain": "dev",
+      "phase_exits": {
+        "1": ["phase1_ready"],
+        "2": ["spec_alignment", "post_architect", "post_qa", "post_ciso", "post_extraction"],
+        "3": ["builder_readback", "post_implementation", "hardening", "adversarial_review"],
+        "4": ["pre_release", "post_pentest"],
+        "5": ["post_documentation", "post_supply_chain"],
+        "6": ["post_deployment"],
+        "7": ["completeness_validation"]
+      },
+      "own_gates": {
+        "phase1_ready": {
+          "record": ".conductor/runs/design-phase1.json",
+          "doc": "Satisfied by phase1_ready true in this run's entry, written by record-run.py phase1-check, while the source and BRD-tracker.json have the sha256 it names. Nothing in the state satisfies it."
+        }
+      },
+      "design_review": {
+        "gates": ["post_ciso", "post_extraction", "post_architect", "spec_alignment"],
+        "record": ".conductor/runs/review-rounds.json",
+        "sections": ["requirements", "security", "architecture", "alignment"],
+        "doc": "These gates count only when the last round recorded for this run at 2:design_review (no other phase) is the critic's, has verdict PASS and alignment ALIGNED, covers every section, and is the one source_round names for the gate."
+      },
+      "also_satisfied": {
+        "builder_readback": {
+          "values": ["PLAN_RECORDED"],
+          "tiers": ["STANDARD"],
+          "doc": "The builder recorded its plan and built in the same session. Never for a run that was once recorded as MAJOR or CRITICAL (_major_runs in gate-status.json), nor for an unknown tier."
+        }
+      },
+      "verdict_words": {
+        "$comment": "The design review says MISALIGNED where version 1 says DRIFT; neither satisfies a gate.",
+        "DRIFT": "MISALIGNED"
+      }
+    }
+  },
   "gates": [
     {
       "id": "post_extraction",
