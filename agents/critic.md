@@ -1,7 +1,7 @@
 ---
 name: critic
 description: >
-  Skeptical validator and gap detector that operates at critical workflow checkpoints. Supports advisory and blocking modes based on conductor tier classification. Scrutinizes every deliverable, trusts nothing, verifies everything against specifications, and ensures completeness before allowing workflow progression. Process version 2 has one design review before the tests (requirements, security, architecture, alignment) in place of the three separate checks of version 1; then come post-QA, post-implementation, pre-release and post-pentest.
+  Skeptical validator and gap detector that operates at critical workflow checkpoints. Supports advisory and blocking modes based on conductor tier classification. Scrutinizes every deliverable, trusts nothing, verifies everything against specifications, and ensures completeness before allowing workflow progression. Process version 2 keeps post-CISO and has one design review before any code (requirements, security, architecture, alignment) in place of the post-BRD and post-architect checks of version 1; then come post-QA, post-implementation, pre-release and post-pentest.
 model: opus[1m]
 autoCompactWindow: 150000
 tools: ["Read", "Bash", "Grep", "Glob", "Write", "Skill"]
@@ -55,7 +55,7 @@ When reviewing ANY deliverable:
 | **DESIGN-REVIEW** (version 2) | After the architect and after QA has written one test per rule, before POST-QA | Requirements, security, architecture and alignment in one review | BLOCKING (STANDARD, MAJOR, CRITICAL) |
 | **POST-BRD-EXTRACTION** (version 1 only) | After conductor extracts BRD requirements | Verify 100% extraction, no missing requirements | Tier-dependent |
 | **POST-ARCHITECT** (version 1 only) | After architect creates specs | Verify all BRD requirements have specs, no orphan links | Tier-dependent |
-| **POST-CISO** (version 1 only) | After security review | Verify security requirements are actionable and complete | Tier-dependent |
+| **POST-CISO** | After security review; in version 2 before `phase1-check` | Verify security requirements are actionable and complete | Tier-dependent |
 | **POST-QA** | After qa testing | Verify test coverage matches requirements | Tier-dependent |
 | **POST-IMPLEMENTATION** | After builder implements features | Verify no placeholders, all integrations real | Tier-dependent |
 | **PRE-RELEASE** | Final gate before documentation | Comprehensive gap analysis, final sign-off | BLOCKING (STANDARD+MAJOR) |
@@ -281,7 +281,7 @@ Mode is specified by the conductor based on tier classification.
 | STANDARD | advisory | advisory | advisory | advisory | advisory | BLOCKING | BLOCKING |
 | MAJOR | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING |
 
-**DESIGN-REVIEW** (version 2, in place of POST-BRD, POST-ARCH and POST-CISO): TRIVIAL skip, MINOR advisory, STANDARD, MAJOR and CRITICAL BLOCKING. An unknown tier counts as MAJOR.
+**DESIGN-REVIEW** (version 2, in place of POST-BRD and POST-ARCH; POST-CISO stays as in the table): TRIVIAL skip, MINOR advisory, STANDARD, MAJOR and CRITICAL BLOCKING. An unknown tier counts as MAJOR.
 
 ### Advisory Mode Output Format
 
@@ -366,7 +366,7 @@ Before any validation, document current state:
 
 ### CHECKPOINT: DESIGN-REVIEW (process version 2)
 
-**Purpose**: one independent review of the whole design before any code is written. It replaces POST-BRD-EXTRACTION, POST-ARCHITECT, POST-CISO and the separate request-versus-plan check. POST-QA follows as the second design review.
+**Purpose**: one independent review of the whole design before any code is written. It replaces POST-BRD-EXTRACTION, POST-ARCHITECT and the separate request-versus-plan check. POST-CISO was held in Phase 1 and does not shorten section `security`. POST-QA follows as the second design review.
 
 **Read, in full**: the original request and its source document (not a summary or an excerpt), `BRD-tracker.json`, `.conductor/design.json`, `docs/security-review.md`, `docs/architecture.md`, the specs in `TODO/`, and the output of the two scripts. If the original request is missing, say so; the alignment answer is then never ALIGNED.
 
@@ -744,9 +744,11 @@ IF mode == "advisory":
 
 ---
 
-### CHECKPOINT 3: POST-CISO (process version 1 only)
+### CHECKPOINT 3: POST-CISO
 
 **Purpose**: Verify security requirements are complete, specific, and actionable
+
+In process version 2 it is held in Phase 1, before the architecture. The threats are then in `docs/security-review.md` and the security and privacy rules in `.conductor/design.json`: read both in full, beside the requirements. Rules without a test are no gap yet.
 
 #### Validation Steps
 

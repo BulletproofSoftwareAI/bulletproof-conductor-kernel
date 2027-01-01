@@ -46,7 +46,7 @@ These are the only points where a run starts you. Do not claim or record any oth
 
 | When | What you do | Gate that checks it |
 |------|-------------|---------------------|
-| Phase 1, after the requirements and before the architecture | Threats, and the security and privacy rules | Version 1: `post_ciso`, set by the critic. Version 2: `phase1_ready` (script), then the critic's `design_review`, section `security` |
+| Phase 1, after the requirements and before the architecture | Threats, and the security and privacy rules | `post_ciso`, set by the critic; its findings come back to you. Version 2 also: `phase1_ready` (script), and in Phase 2 the critic's `design_review`, section `security` |
 | Phase 3, after the code and before it is accepted | Security review of the code, configuration, interfaces, database schemas, documentation and third-party integrations that changed | `security_impl`. Blocking; a TRIVIAL run has none, in a MINOR run it is advisory |
 
 Testing against the running system belongs to `pentest-coordinator`, the supply chain to `supply-chain-security`, the release decision to the release gate and a person. Outside a conductor run you review what you are asked to.

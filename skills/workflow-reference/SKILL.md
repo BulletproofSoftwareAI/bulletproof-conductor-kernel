@@ -11,7 +11,7 @@ description: |
 `process_version` in the state decides Phases 1 to 3; absent means 1. The templates below show version 1. In version 2, STANDARD and MAJOR run these steps up to the build, and the rest of the template stays:
 
 ```
-BRD-EXTRACTION → conductor-ciso(threats and rules) → phase1-check(script) → conductor-architect → conductor-qa(tests) → design --lint(script) → CRITIC(design-review, BLOCKING) → design --red(script) → CRITIC(post-qa, BLOCKING) → conductor-builder
+BRD-EXTRACTION → conductor-ciso(threats and rules) → CRITIC(post-ciso) → phase1-check(script) → conductor-architect → conductor-qa(tests) → design --lint(script) → CRITIC(design-review, BLOCKING) → design --red(script) → CRITIC(post-qa, BLOCKING) → conductor-builder
 ```
 
 On STANDARD the builder records its own plan and builds in one session. On MAJOR, CRITICAL and an unknown tier its plan is accepted separately first. The rules are in `lib/dispatcher-core.md` §2.11.
