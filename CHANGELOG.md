@@ -8,6 +8,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 - **A spec-alignment review with only LOW or INFO findings is ALIGNED; one with a MEDIUM or higher is DRIFT.** The LOW and INFO findings wait in the review backlog until the Phase-4 exit. The gate takes ALIGNED only when the critic's last recorded review says it, so an AMBIGUOUS answer needs a second review. `review-budget.py round` has `--verdict` for it. A run that is in Phase 2 during the upgrade may be asked for that review once; the message says how ([`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md)).
 - **An unattended headless run no longer continues an agent with `SendMessage`.** The hook refuses it from the main session and says to start a fresh agent in the foreground with the spec, the findings and the commit. Interactive sessions, helper agents and sessions without a workflow are not affected.
+- **An unattended run that ends unfinished without a reason no longer looks like a success.** The hook `run-end.py` asks once to go on or to record why it stops; otherwise `run_mode.abnormal_end` in the state file says so. It never keeps a session open.
 - **New overview picture, briefing and slide deck.** They describe 0.7.1 (before: 0.2.10). The video is still the one for 0.2.10.
 
 ### Fixed

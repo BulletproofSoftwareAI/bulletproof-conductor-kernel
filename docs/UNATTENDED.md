@@ -96,3 +96,7 @@ These checks catch mistakes. They do not stop someone who edits the state file a
 | `retry-user-intervention-policy` | `skills/retry-policy/references/retry-policy.yaml` | A decision in the user_intervention escalation path. | default | Same as retry-user-intervention: take the dead-letter path (failed_tasks) and continue; security issues and critical failures still halt. |
 | `retry-major-failed-tasks` | `skills/retry-policy/references/retry-policy.yaml` | Resolution of failed tasks before a MAJOR workflow can complete. | default | Failed tasks stay in failed_tasks and are listed in the final report; a MAJOR workflow with unresolved failed tasks does not report success. |
 | `self-healing-escalate` | `skills/self-healing/references/recovery-playbook.yaml` | A decision after self-healing is exhausted. | default | Move the task to failed_tasks with full context, continue independent work and report it. |
+
+## A run that ends without a reason
+
+An unattended headless run that ends unfinished without `run_mode.stopped` is no success: the kernel's `Stop` hook asks the conductor once to go on or to say why not, and then records `run_mode.abnormal_end` (time, session, phase). The record counts while the workflow is unfinished and its `session_id` is still that of `run_mode`.
