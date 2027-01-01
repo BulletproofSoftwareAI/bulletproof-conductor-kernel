@@ -426,6 +426,8 @@ higher finding is DRIFT. STANDARD, MAJOR and CRITICAL block; MINOR and TRIVIAL w
 - **After an upgrade:** a run that is already past Phase 2 goes on. A run still in Phase 2 without such a round is
   refused at the exit, and the message says to have the critic review the current architecture and record its answer.
   A round that an older version recorded does not count: it does not say what the reviewer answered.
+- **Update conductor-dev too:** 1.13.0 and earlier do not record the verdict. With them, every STANDARD, MAJOR or
+  CRITICAL run stops at this exit until the review is recorded as the message says. 1.13.1 and later record it.
 
 ## Upgrades & versioning
 
