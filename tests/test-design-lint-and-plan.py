@@ -716,9 +716,11 @@ def test_every_check_is_needed():
             try:
                 cases()
                 failed = FAILURES[len(kept):]
-            except Exception as exc:  # a crash of the copy is no proof
+            except subprocess.TimeoutExpired as exc:  # a slow machine is no proof
                 failed = []
                 print(f"      {name}: {type(exc).__name__}: {exc}")
+            except Exception as exc:  # a case that cannot go on has failed, and so have those before it
+                failed = [*FAILURES[len(kept):], f"{type(exc).__name__}: {exc}"]
             finally:
                 KERNEL[0], QUIET[0], COUNT[0] = here, False, count
                 FAILURES[:] = kept

@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -347,7 +348,7 @@ def test_once_major():
             L.landed(p, L.state(workflow_id="w2", initiated_at="2026-12-23T00:00:00Z"))
             check(f"once {tier}: nor under a name that changed in two steps", not one_session(p), get(p, PINS))
             L.landed(p, L.state(workflow_id="n1", initiated_at="2026-12-25T00:00:00Z"))
-            check(f"once {tier}: a new run in the same folder is not touched by it", get(p, PINS)["_major_runs"] == [
+            check(f"once {tier}: a new run in the same folder is not touched by it", get(p, PINS).get("_major_runs") == [
                 "2026-12-22T00:00:00Z", "2026-12-23T00:00:00Z", "w1", "w2"], get(p, PINS))
     with tempfile.TemporaryDirectory() as t:  # MAJOR only on disk: no hook saw that write
         p = start(t, tier="MAJOR")
@@ -480,9 +481,11 @@ def test_every_check_is_needed():
                 sound = L.sh("bash", "-n", copy / HOOK)[0] == 0 and L.sh(sys.executable, "-c", "import ast, sys; ast.parse(open(sys.argv[1]).read())", copy / RECORD)[0] == 0
                 if sound:  # a copy that does not start proves nothing
                     cases()
-                    failed = FAILURES[len(kept):]
-            except Exception as exc:
+                failed = FAILURES[len(kept):]
+            except subprocess.TimeoutExpired as exc:  # a slow machine is no proof
                 print(f"      {name}: {type(exc).__name__}: {exc}")
+            except Exception as exc:  # a case that cannot go on has failed, and so have those before it
+                failed = [*FAILURES[len(kept):], f"{type(exc).__name__}: {exc}"]
             finally:
                 KERNEL[0], QUIET[0], COUNT[0] = here, False, count
                 FAILURES[:] = kept
