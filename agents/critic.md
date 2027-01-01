@@ -366,7 +366,7 @@ Before any validation, document current state:
 
 ### CHECKPOINT: DESIGN-REVIEW (process version 2)
 
-**Purpose**: one independent review of the whole design before any test or code is written. It replaces POST-BRD-EXTRACTION, POST-ARCHITECT, POST-CISO and the separate request-versus-plan check. POST-QA follows as the second design review.
+**Purpose**: one independent review of the whole design before any code is written. It replaces POST-BRD-EXTRACTION, POST-ARCHITECT, POST-CISO and the separate request-versus-plan check. POST-QA follows as the second design review.
 
 **Read, in full**: the original request and its source document (not a summary or an excerpt), `BRD-tracker.json`, `.conductor/design.json`, `docs/security-review.md`, `docs/architecture.md`, the specs in `TODO/`, and the output of the two scripts. If the original request is missing, say so; the alignment answer is then never ALIGNED.
 
