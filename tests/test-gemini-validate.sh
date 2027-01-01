@@ -60,6 +60,16 @@ printf 'echo from-the-other-kernel\n' >"$T/other/scripts/agy-print.sh"
 prompt; CONDUCTOR_KERNEL_ROOT="$T/other" run "$T/good" "$T/plain" conductor-builder "$T/prompt.txt"
 if [ "$RC" -eq 0 ] && has '^from-the-other-kernel$'; then ok "CONDUCTOR_KERNEL_ROOT names the kernel whose helpers run"; else bad "CONDUCTOR_KERNEL_ROOT names the kernel" "rc=$RC out=$OUT"; fi
 
+run "$T/good" --check "$T/project"
+if [ "$RC" -eq 0 ] && has '^AGY_EXIT=0$'; then ok "--check: a reviewer that answers"; else bad "--check: a reviewer that answers" "rc=$RC out=$OUT"; fi
+BEFORE="$(cat "$T/project/conductor-state.json")"
+run "$T/no-such-agy" --check "$T/project"
+if [ "$RC" -eq 3 ] && has '^SUMMARY: ' && ! has 'VERDICT: PASS'; then ok "--check: a reviewer that cannot run is an ERROR with the reason"; else bad "--check: a reviewer that cannot run" "rc=$RC out=$OUT"; fi
+if [ "$BEFORE" = "$(cat "$T/project/conductor-state.json")" ]; then ok "--check: nothing is written to the state"; else bad "--check: nothing is written to the state" "$(cat "$T/project/conductor-state.json")"; fi
+mkdir "$T/broken"; printf 'no json\n' >"$T/broken/conductor-state.json"
+run "$T/good" --check "$T/broken"
+if [ "$RC" -eq 0 ]; then ok "--check: it goes past the validation budget and its state"; else bad "--check: it goes past the validation budget and its state" "rc=$RC out=$OUT"; fi
+
 form() { # form COMPLETION FAILED ENTRY: an answer of agy in the form that the prompt asks for
     printf 'cat <<"END"\n%s\nCOMPLETION: %s\nDELIVERABLES_CHECKED: 2\nDELIVERABLES_PASSED: 2\nDELIVERABLES_FAILED: %s\n\nEVIDENCE:\n- app.py: PASS — there\n%b\nEND' "${4:-VERDICT: PASS}" "$1" "$2" "$3"
 }

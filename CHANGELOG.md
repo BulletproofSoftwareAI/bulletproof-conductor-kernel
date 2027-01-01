@@ -2,10 +2,14 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
-## Unreleased
+## 0.7.2 — 2027-01-01
 
 ### Changed
 
+- **A spec-alignment review with only LOW or INFO findings is ALIGNED; one with a MEDIUM or higher is DRIFT.** The LOW and INFO findings wait in the review backlog until the Phase-4 exit. The gate takes ALIGNED only when the critic's last recorded review says it, so an AMBIGUOUS answer needs a second review. `review-budget.py round` needs `--verdict` there and refuses ALIGNED while a MEDIUM or higher is not confirmed fixed. A MEDIUM is fixed in one batch, and the next review confirms it. A run that is in Phase 2 during the upgrade may be asked for that review once; the message says how ([`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md)). **Update conductor-dev to 1.13.1 or later together with this version:** 1.13.0 and earlier do not record the verdict, so every STANDARD, MAJOR or CRITICAL run is stopped there until the review is recorded.
+- **An unattended headless run no longer continues an agent with `SendMessage`.** The hook refuses it from the main session and says to start a fresh agent in the foreground with the spec, the findings and the commit. Interactive sessions, helper agents and sessions without a workflow are not affected.
+- **An unattended run that ends unfinished without a reason no longer looks like a success.** The hook `run-end.py` asks once to go on or to record why it stops; otherwise `run_mode.abnormal_end` in the state file says so, until the run is finished or explained. A finished run sets `workflow_status` to `completed`. It never keeps a session open.
+- **`gemini-validate.sh --check <project>` shows whether the second-model reviewer answers.** After one failure because the reviewer cannot run, the conductor is told not to dispatch it again until one repeat before the release gate. Those steps are reported as "not verified", and the gates still block.
 - **New overview picture, briefing and slide deck.** They describe 0.7.1 (before: 0.2.10). The video is still the one for 0.2.10.
 
 ### Fixed

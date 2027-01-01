@@ -1,5 +1,5 @@
 {
-  "description": "Conductor state tracking and validation hooks, and the code-gate check: a code gate is satisfied only by a recorded run of the project's declared checks (W4-9, docs/RECORDED-RUNS.md); and the efficiency guard, which only saves tokens (docs/EFFICIENCY.md); and the token budget, which counts a run's tokens and pauses it at the user's cap (docs/TOKEN-BUDGET.md)",
+  "description": "Conductor state tracking and validation hooks, and the code-gate check: a code gate is satisfied only by a recorded run of the project's declared checks (W4-9, docs/RECORDED-RUNS.md); and the efficiency guard, which only saves tokens (docs/EFFICIENCY.md); and the token budget, which counts a run's tokens and pauses it at the user's cap (docs/TOKEN-BUDGET.md); and the record of a headless run that ended unfinished (docs/UNATTENDED.md)",
   "hooks": {
     "SessionStart": [
       {
@@ -76,6 +76,16 @@
         ]
       },
       {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/efficiency-guard.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\"; fi; exit 0",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Agent|Task",
         "hooks": [
           {
@@ -96,6 +106,28 @@
           {
             "type": "command",
             "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/token-budget.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\" guard; fi; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/run-end.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\"; fi; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/scripts/run-end.py\"; if [ -r \"$f\" ]; then exec python3 -I \"$f\"; fi; exit 0",
             "timeout": 10
           }
         ]

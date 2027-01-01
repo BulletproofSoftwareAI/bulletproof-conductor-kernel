@@ -21,7 +21,11 @@
       "advisory": ["pass", "advisory_pass_with_findings", "skipped"],
       "$comment": "CISO C1: 'skipped' is NOT satisfying on any blocking path. It remains satisfying on the advisory path only because verification-gates.md defines skip as the legitimate MINOR/TRIVIAL gate mode, and the advisory path never blocks anything. Gate waivers with provenance are REQ-E-07, not this contract."
     },
-    "verdict_ALIGNED": { "blocking": ["ALIGNED"], "advisory": ["ALIGNED"] },
+    "verdict_ALIGNED": {
+      "blocking": ["ALIGNED"],
+      "advisory": ["ALIGNED"],
+      "$comment": "ALIGNED counts only when the last round recorded for the gate spec_alignment in review_budget (the kernel's review-budget.py round) is the critic's and has the verdict ALIGNED. The conductor records that round, so it shows that a review was recorded, not who wrote it."
+    },
     "verdict_PROCEED": { "blocking": ["PROCEED"], "advisory": ["PROCEED"] },
     "status_completed": {
       "blocking": ["completed"],

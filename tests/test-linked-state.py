@@ -26,7 +26,9 @@ def write(path, phase, tier="STANDARD"):
     """(whether the hook lets this write of the state stand, what it says). Every gate up to phase 5 is satisfied."""
     path.write_text(json.dumps({
         "workflow_id": "w", "tier": tier, "domain": "dev", "current_phase": {"number": phase}, "verification_status": {gate: "pass" for gate in GATES},
-        "spec_alignment": {"verdict": "ALIGNED"}, "builder_readback": {"verdict": "PROCEED"}, "hardening": {"status": "completed"}, "adversarial_review": {"status": "completed"}}))
+        "spec_alignment": {"verdict": "ALIGNED"}, "review_budget": {"gates": {"2:spec_alignment": {"phase": "2", "gate": "spec_alignment", "rounds_used": 1, "status": "passed", "history": [
+            {"round": 1, "at": "2026-08-12T00:00:00Z", "reviewer": "conductor-kernel:critic", "blocking": 0, "ids": [], "verdict": "ALIGNED"}]}}},
+        "builder_readback": {"verdict": "PROCEED"}, "hardening": {"status": "completed"}, "adversarial_review": {"status": "completed"}}))
     done = subprocess.run(["bash", str(HOOK)], env={k: v for k, v in os.environ.items() if k != "SESSION_DIR"}, capture_output=True, text=True, cwd=path.parent,
                           input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(path)}}))
     return done.returncode == 0, done.stdout

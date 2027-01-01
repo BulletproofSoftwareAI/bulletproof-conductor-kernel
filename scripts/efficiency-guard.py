@@ -3,8 +3,8 @@
 
 In a headless session (claude -p, the Agent SDK without a person attending) it changes every agent dispatch to a foreground one,
 so the call returns when the agent is done and there is nothing to poll. It refuses in the
-main session of a workflow a shell command that only sleeps and looks. It changes nothing but `run_in_background`, and it is not
-a security control: a poll written in another way goes through. Always exits 0; on an internal error it leaves the call
+main session of a workflow a shell command that only sleeps and looks, and in a headless one also SendMessage, which re-sends the
+whole conversation of a finished agent. It changes nothing but `run_in_background`, and it is not a security control: a poll written in another way goes through. Always exits 0; on an internal error it leaves the call
 as it is and says so on stderr. scripts/run-report.py counts polls with the same rule.
 """
 
@@ -26,6 +26,8 @@ INSTEAD = (REFUSED + ": nothing ran. This command only sleeps and looks, and eve
            "foreground (run_in_background: false), independent ones in one message; the call returns when they are done. In an interactive session, end the turn: "
            "a finished background agent wakes it. For a command or a service: wait in ONE command that ends by itself, with a Bash timeout, for example "
            "`until <check>; do sleep 5; done` or `curl --retry`.")
+FRESH = ("MESSAGE REFUSED: nothing was sent. In a headless workflow a message wakes a finished agent in the background with its whole old conversation. Start a "
+         "fresh agent instead, in the foreground (run_in_background: false), and give it the files: the spec, the findings and the commit.")
 
 
 def in_workflow(event):
@@ -101,10 +103,13 @@ def decide(event, env):
         if event.get("agent_id") or given.get("run_in_background") is True or not polls(given.get("command") or "") or not in_workflow(event):
             return None
         return {"permissionDecision": "deny", "permissionDecisionReason": INSTEAD}
+    headless = env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-") and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "1"
+    if event.get("tool_name") == "SendMessage":  # an agent may answer or ask another one
+        return {"permissionDecision": "deny", "permissionDecisionReason": FRESH} if headless and not event.get("agent_id") and in_workflow(event) else None
     # In auto mode a call whose input a hook changed can be refused, so it is left alone there. A fork
     # always runs in the background.
-    if (event.get("tool_name") not in ("Agent", "Task") or not env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
-            or env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" or event.get("permission_mode") == "auto" or given.get("run_in_background") is False
+    if (event.get("tool_name") not in ("Agent", "Task") or not headless
+            or event.get("permission_mode") == "auto" or given.get("run_in_background") is False
             or given.get("subagent_type") == "fork" or not in_workflow(event)):
         return None
     return {"updatedInput": {**given, "run_in_background": False}}

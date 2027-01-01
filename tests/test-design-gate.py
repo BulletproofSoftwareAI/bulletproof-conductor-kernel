@@ -2129,7 +2129,12 @@ def test_end_to_end():
                       {**base, "id": "SEC-1", "kind": "security", "rule": "text is refused",
                        "test": "tests.test_app.T.test_refuses_text"}]})
         run("design", "--red")
-        move(3, post_architect="pass", post_qa="pass", spec_alignment={"verdict": "ALIGNED"})
+        tool_write(".conductor-cache/round-findings.json", [])
+        sh(sys.executable, ROOT / "scripts" / "review-budget.py", "round", "--state", p / "conductor-state.json", "--phase", "2", "--gate",
+           "spec_alignment", "--reviewer", "conductor-kernel:critic", "--verdict", "ALIGNED", "--findings", p / ".conductor-cache/round-findings.json")
+        (p / ".conductor-cache/round-findings.json").unlink()
+        move(3, post_architect="pass", post_qa="pass", spec_alignment={"verdict": "ALIGNED"},
+             review_budget=json.loads((p / "conductor-state.json").read_text())["review_budget"])
         agent("MODE: plan-only\nPlan the adder.")
         tool_write("docs/plans/add.md", PLAN)
         run("accept-plan", "--plan", "docs/plans/add.md")

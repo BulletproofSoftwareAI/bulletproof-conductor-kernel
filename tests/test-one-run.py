@@ -58,6 +58,8 @@ def run(name, phase, passed=(), **more):
           "verification_status": {g: "pass" for n in passed for g in GATES[n]}, **more}
     if 2 in passed:
         st["spec_alignment"] = {"verdict": "ALIGNED"}
+        st["review_budget"] = {"gates": {"2:spec_alignment": {"phase": "2", "gate": "spec_alignment", "rounds_used": 1, "status": "passed", "history": [
+            {"round": 1, "at": "2026-08-12T00:00:00Z", "reviewer": "conductor-kernel:critic", "blocking": 0, "ids": [], "verdict": "ALIGNED"}]}}}
     if 3 in passed:
         st |= {"builder_readback": {"verdict": "PROCEED"}, "hardening": {"status": "completed"},
                "adversarial_review": {"status": "completed"}}

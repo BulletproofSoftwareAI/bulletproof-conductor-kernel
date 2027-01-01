@@ -306,7 +306,16 @@ def base_state(phase, tier, domain=None):
         state["domain"] = domain
     for g in GATES:
         _set_path(state, g["state_path"], SATISFYING_BOTH[g["satisfied"]])
+    state["review_budget"] = spec_review()
     return state
+
+
+def spec_review(*rounds):
+    """The block review-budget.py writes for these spec_alignment rounds; without one, for the critic's ALIGNED."""
+    history = [{"round": n, "at": f"2026-08-12T00:00:0{n}Z", "reviewer": "conductor-kernel:critic", "blocking": 0, "ids": [], **r}
+               for n, r in enumerate(rounds or ({"verdict": "ALIGNED"},), 1)]
+    return {"gates": {"2:spec_alignment": {"phase": "2", "gate": "spec_alignment", "rounds_used": len(history), "status": "passed",
+                                           "history": history}}}
 
 
 def _apply_probe(state, dotted, value):
@@ -707,6 +716,41 @@ def specials():
         st["verification_status"][g["id"]] = "skipped"
         rc, out, _ = run_hook(st, p)
         check(f"S1c/C1-skipped-blocks/{g['id']}", rc, out, "block")
+
+    # --- S1d ALIGNED needs the critic's recorded review ----------------------
+    phase_1 = {"1:spec_alignment": {**spec_review({"verdict": "ALIGNED", "at": "2026-08-13T00:00:00Z"})["gates"]["2:spec_alignment"], "phase": "1"}}
+    for label, review, says in (
+            ("no-budget", None, "without a recorded review"), ("no-gate", {"gates": {}}, "without a recorded review"),
+            ("no-history", {"gates": {"2:spec_alignment": {"gate": "spec_alignment"}}}, "without a recorded review"),
+            ("other-gate", {"gates": {"2:post_architect": {**spec_review()["gates"]["2:spec_alignment"], "gate": "post_architect"}}},
+             "without a recorded review"),
+            ("malformed", {"gates": [3, {"gate": "spec_alignment", "history": "x"}]}, "without a recorded review"),
+            ("architect", spec_review({"verdict": "ALIGNED", "reviewer": "conductor-dev:architect"}), "without a review by the critic"),
+            ("no-reviewer", spec_review({"verdict": "ALIGNED", "reviewer": None}), "without a review by the critic"),
+            ("last-DRIFT", spec_review({"verdict": "ALIGNED"}, {"verdict": "DRIFT"}), "against the last recorded review"),
+            ("AMBIGUOUS-not-reviewed-again", spec_review({"verdict": "AMBIGUOUS"}), "against the last recorded review"),
+            ("null-verdict", spec_review({"verdict": None}), "against the last recorded review"),
+            ("older-kernel-no-verdict", spec_review({}), "against the last recorded review"),
+            ("only-a-phase-1-round", {"gates": phase_1}, "without a recorded review"),
+            ("DRIFT-then-a-phase-1-ALIGNED", {"gates": {**spec_review({"verdict": "DRIFT"})["gates"], **phase_1}}, "against the last recorded review"),
+            ("DRIFT-then-ALIGNED", spec_review({"verdict": "DRIFT"}, {"verdict": "ALIGNED"}), None),
+            ("AMBIGUOUS-then-ALIGNED", spec_review({"verdict": "AMBIGUOUS"}, {"verdict": "ALIGNED"}), None),
+            ("bare-reviewer-name", spec_review({"verdict": "ALIGNED", "reviewer": "critic"}), None)):
+        st = base_state(3, "MAJOR")
+        st["review_budget"] = review
+        rc, out, _ = run_hook(st, 2)
+        check(f"S1d/recorded-review/{label}", rc, out, "block" if says else "allow")
+        if says:
+            _record(f"S1d/recorded-review/{label}-says-what-to-do", f"ALIGNED {says}" in out and "review-budget.py round" in out and "0.7.2 or later" in out
+                    and "conductor-kernel:critic" in out, out[:300], "reason")
+    st = base_state(3, "MINOR")
+    del st["review_budget"]
+    rc, out, _ = run_hook(st, 2)
+    check("S1d/recorded-review/MINOR-only-warns", rc, out, "advise")
+    st = base_state(4, "MAJOR")  # a run that an older version took past Phase 2 is not asked again
+    del st["review_budget"]
+    rc, out, _ = run_hook(st, 3)
+    check("S1d/recorded-review/past-phase-2-goes-on", rc, out, "allow")
 
     # --- S2 tier handling ----------------------------------------------------
     for label, tier in [("garbage", "BANANA"), ("lowercase", "major"),

@@ -64,7 +64,7 @@ and into a local JSONL fallback file otherwise.
 | **State schemas** | 2 | [`schemas/`](../schemas/) | `workflow-state.schema.json`, `stream-state.schema.json` (both v3.0). |
 | **Event schemas** | 3 | [`schemas/events/`](../schemas/events/) | `webhook`, `cron`, `audit` baseline envelopes. |
 | **Verification scripts** | 3 | [`scripts/`](../scripts/) | `verify-cross-plugin-dispatch.sh`, `verify-audit-emission.sh`, `verify-agent-tools.sh`. |
-| **Hooks** | 4 | [`hooks/`](../hooks/), [`scripts/`](../scripts/) | `session-start.sh` (`SessionStart`: writes a workflow status summary to `conductor-last-status.txt`), `post-state-write.sh` (`PostToolUse`: warn-only schema check; blocks gated phase transitions), `code-gate-runs.sh` (`PreToolUse` + `PostToolUse`: checks code gates against recorded runs, [`RECORDED-RUNS.md`](RECORDED-RUNS.md)), `efficiency-guard.py` (`PreToolUse`: foreground agents when headless, [`EFFICIENCY.md`](EFFICIENCY.md)). |
+| **Hooks** | 5 | [`hooks/`](../hooks/), [`scripts/`](../scripts/) | `session-start.sh` (`SessionStart`: writes a workflow status summary to `conductor-last-status.txt`), `post-state-write.sh` (`PostToolUse`: warn-only schema check; blocks gated phase transitions), `code-gate-runs.sh` (`PreToolUse` + `PostToolUse`: checks code gates against recorded runs, [`RECORDED-RUNS.md`](RECORDED-RUNS.md)), `efficiency-guard.py` (`PreToolUse`: foreground agents when headless, [`EFFICIENCY.md`](EFFICIENCY.md)), `run-end.py` (`Stop` + `SessionEnd`: records an unattended run that ends unfinished, [`UNATTENDED.md`](UNATTENDED.md)). |
 
 The full per-export API contract is [`../API.md`](../API.md); its opening status
 table says which exports are code and which are prose contracts. Read that before
@@ -115,7 +115,7 @@ tier-appropriate patterns rather than executable code.
 
 ## Status
 
-**v0.7.1.** The agents/skills surface, the schemas and `lib/dispatcher-core.md` are
+**v0.7.2.** The agents/skills surface, the schemas and `lib/dispatcher-core.md` are
 the stable surface. The workflow and shared primitives are specified prose
 contracts with no executable implementation; the stream-mode scripts are
 experimental; the reserved names (`memory_recall_cross_domain`, `audit_verify`,

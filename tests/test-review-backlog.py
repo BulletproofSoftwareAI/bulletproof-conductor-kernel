@@ -26,6 +26,9 @@ no re-dispatch, and are fixed in one batch before the Phase-4 exit, which waits 
      an item reads no configuration.
   I. backlog check refuses (exit 2, never CLEAR) a state with a CRITICAL backlog item, a closure
      without text evidence or closed_at, or a backlog the round history names but the state lost.
+  J. Spec alignment: the findings are weighed as in A, but ALIGNED is refused while a MEDIUM or higher,
+     new or of an earlier round, is not confirmed fixed, whatever the decision is; the verdict is
+     required and kept in the round's history entry; the gate is recorded in phase 2 only.
 
 REVIEW_BUDGET_SCRIPT=<path> runs the cases against another copy of the script. Negative control:
 the released 0.2.15 script fails most of them (it re-dispatches for every severity and has no
@@ -94,9 +97,9 @@ def rb(*args, **envx):
     return r.returncode, r.stdout.decode(), r.stderr.decode()
 
 
-def review(state, ff, reviewer="conductor-kernel:critic", **envx):
-    return rb("round", "--state", state, "--phase", "2", "--gate", "post_architect",
-              "--reviewer", reviewer, "--findings", ff, **envx)
+def review(state, ff, reviewer="conductor-kernel:critic", gate="post_architect", verdict=None, **envx):
+    return rb("round", "--state", state, "--phase", "2", "--gate", gate,
+              "--reviewer", reviewer, "--findings", ff, *(["--verdict", verdict] if verdict else []), **envx)
 
 
 def backlog(state, *args, **envx):
@@ -302,6 +305,125 @@ for what, fn, needle in (
     rc, out, err = backlog(state, "check")
     check(rc == 2 and needle in err and sha(state) == before,
           f"I: backlog check refuses {what} (exit 2, never CLEAR)", f"rc={rc} {out}{err}")
+
+# J. --------------------------------------------------------------------------------------------
+def aligned(state, found, verdict=None, name="spec.json"):
+    """(exit, output, history entries of the gate) after one spec-alignment round."""
+    rc, out, err = review(state, write(os.path.dirname(state), found, name), gate="spec_alignment", verdict=verdict)
+    with open(state) as f:
+        gates = (json.load(f).get("review_budget") or {}).get("gates") or {}
+    return rc, out + err, gates.get("2:spec_alignment", {}).get("history", [])
+
+
+for severity in ("CRITICAL", "HIGH", "MEDIUM"):
+    found = [{"id": "SA-1", "severity": severity, "category": "design", "title": "requirement read wrongly"}]
+    d, state = project()
+    before = sha(state)
+    rc, out, rounds = aligned(state, found, "ALIGNED")
+    check(rc == 2 and "is DRIFT" in out and sha(state) == before, f"J: ALIGNED with a {severity} finding is refused (exit 2, state unchanged)",
+          f"rc={rc} {out}")
+    rc, out, rounds = aligned(state, found, "DRIFT")
+    check(rc == (0 if severity == "MEDIUM" else 10) and [h.get("verdict") for h in rounds] == ["DRIFT"]
+          and len(items(state)) == (severity == "MEDIUM") and "Phase 3 stays closed" in out,
+          f"J: a {severity} finding costs what it costs at every gate, and Phase 3 stays closed", f"rc={rc} {out} {rounds}")
+    before = sha(state)
+    for rated in ("LOW", "MEDIUM" if severity == "HIGH" else "INFO"):
+        rc, out, rounds = aligned(state, [dict(found[0], severity=rated)], "ALIGNED")
+        check(rc == 2 and sha(state) == before, f"J: ALIGNED is refused when the earlier {severity} comes back as {rated}", f"rc={rc} {out}")
+    rc, out, rounds = aligned(state, {"findings": [], "resolved": []}, "ALIGNED")
+    check(rc == 2 and sha(state) == before, f"J: ALIGNED while an earlier {severity} is not confirmed fixed is refused", f"rc={rc} {out}")
+    rc, out, rounds = aligned(state, {"findings": [], "resolved": ["SA-1"]}, "ALIGNED")
+    check(rc == 0 and [h.get("verdict") for h in rounds] == ["DRIFT", "ALIGNED"], f"J: ALIGNED once the review confirms the {severity} fixed",
+          f"rc={rc} {out} {rounds}")
+for severity in ("HIGH", "MEDIUM", "LOW"):  # the category is optional
+    d, state = project()
+    aligned(state, [{"id": "SA-1", "severity": severity, "title": "no category given"}], "DRIFT")
+    before = sha(state)
+    rc, out, _ = aligned(state, [], "ALIGNED")
+    if severity == "LOW":
+        check(rc == 0, "J: an earlier LOW without a category does not stand against ALIGNED", f"rc={rc} {out}")
+    else:
+        check(rc == 2 and f"SA-1 ({severity}" in out and '"resolved"' in out and sha(state) == before,
+              f"J: an earlier {severity} without a category is refused with the reason and the way on", f"rc={rc} {out[-300:]}")
+d, state = project()
+sa = lambda n, severity: {"id": f"SA-{n}", "severity": severity, "category": "design", "title": f"finding {n}"}
+rc1, _, _ = aligned(state, [sa(1, "HIGH"), sa(2, "LOW")], "DRIFT")
+rc2, out2, _ = aligned(state, {"findings": [sa(7, "MEDIUM"), sa(8, "LOW"), sa(9, "LOW")], "resolved": ["SA-1", "SA-2"]}, "DRIFT")
+check((rc1, rc2) == (10, 0) and "REVIEW-BUDGET: PASS" in out2 and "Phase 3 stays closed" in out2,
+      "J: run A3, reviews 1 and 2: the HIGH is revised, then the MEDIUM goes to the backlog batch and no cap ends the run", f"{rc1} {rc2} {out2}")
+before = sha(state)
+rc, out, _ = aligned(state, [sa(10, "LOW")], "ALIGNED")
+check(rc == 2 and "SA-7" in out and sha(state) == before, "J: run A3, review 3: ALIGNED is refused while it does not confirm the MEDIUM fixed", f"rc={rc} {out}")
+rc, out, rounds = aligned(state, {"findings": [sa(10, "LOW"), sa(11, "LOW"), sa(12, "LOW")], "resolved": ["SA-7"]}, "ALIGNED")
+with open(state) as f:
+    after = json.load(f)["review_budget"]
+check(rc == 0 and [h.get("verdict") for h in rounds] == ["DRIFT", "DRIFT", "ALIGNED"] and after["gates"]["2:spec_alignment"]["rounds_used"] == 2
+      and not after["cap_hits"] and not after["open_items"], "J: run A3, review 3: three LOW findings are ALIGNED, without a round more than the cap",
+      f"rc={rc} {out} {rounds}")
+rc, out, _ = aligned(state, [], "ALIGNED")
+check(rc == 0, "J: a MEDIUM that a review confirmed fixed stays confirmed", f"rc={rc} {out}")
+aligned(state, [sa(7, "MEDIUM")], "DRIFT")
+rc, out, _ = aligned(state, [], "ALIGNED")
+check(rc == 2 and "SA-7" in out, "J: reported again, it counts again", f"rc={rc} {out}")
+# the decision, not only the severity: a security finding comes back LOW; an earlier gate was carried forward
+for first, again in (({"category": "security", "severity": "HIGH"}, "LOW"), ({"category": "design", "severity": "CRITICAL"}, "LOW")):
+    d, state = project(run_mode={"mode": "unattended", "source": "x"})
+    aligned(state, [{"id": "SA-1", "title": "t", **first}], "DRIFT")
+    before = sha(state)
+    rc, out, _ = aligned(state, [{"id": "SA-1", "title": "t", **first, "severity": again}], "ALIGNED")
+    check(rc == 2 and sha(state) == before, f"J: a {first['severity']} {first['category']} finding that comes back {again} is not ALIGNED, and nothing is recorded",
+          f"rc={rc} {out}")
+# After a CARRY_FORWARD: what counts is what is still open, not the decision
+for mode, answers in (("unattended", ()), ("interactive", ("accept_open_items",)), ("interactive", ("authorize_extra_round",)),
+                      ("interactive", ("authorize_extra_round", "authorize_extra_round"))):
+    name = f"J: {mode}, after a CARRY_FORWARD" + "".join(f", {x}" for x in answers)
+    d, state = project(run_mode={"mode": mode, "source": "x"})
+    rcs = [aligned(state, [sa(1, "HIGH"), sa(2, "HIGH")], "DRIFT")[0] for _ in range(2)]
+    for n, answer in enumerate(answers):
+        if n:
+            rcs.append(aligned(state, [sa(1, "HIGH"), sa(2, "HIGH")], "DRIFT")[0])
+        with open(state) as f:
+            esc = json.load(f)["review_budget"]["escalations"][-1]["id"]
+        rcs.append(rb("answer", "--state", state, "--escalation", esc, "--decision", answer, "--operator-verbatim", "yes", "--question", "q?")[0])
+    before = sha(state)
+    for found in ({"findings": [], "resolved": ["SA-1"]}, {"findings": [sa(2, "LOW")], "resolved": ["SA-1"]}):
+        rc, out, _ = aligned(state, found, "ALIGNED")
+        check(rc == 2 and "SA-2" in out and sha(state) == before, f"{name}: ALIGNED is refused while a HIGH is open ({len(found['findings'])} reported)", f"{rcs} rc={rc} {out}")
+    rc, out, rounds = aligned(state, {"findings": [], "resolved": ["SA-1", "SA-2"]}, "ALIGNED")
+    check(rcs[:2] == [10, 11] and rc in (0, 11) and rounds[-1].get("verdict") == "ALIGNED" and "VERDICT: ALIGNED" in out,
+          f"{name}: ALIGNED with every finding confirmed fixed is recorded", f"{rcs} rc={rc} {out}")
+d, state = project()
+rc, out, rounds = aligned(state, LOW3[1:], "ALIGNED")
+check(rc == 0 and [h.get("verdict") for h in rounds] == ["ALIGNED"] and [b.get("finding_id") for b in items(state)] == ["L-1", "I-1"]
+      and backlog(state, "check")[0] == 10, "J: ALIGNED with LOW and INFO findings passes; they wait in the backlog, which the Phase-4 exit checks",
+      f"rc={rc} {out} {rounds}")
+d, state = project()
+rc, out, rounds = aligned(state, [], "AMBIGUOUS")
+check(rc == 0 and [h.get("verdict") for h in rounds] == ["AMBIGUOUS"] and "Phase 3 stays closed" in out, "J: AMBIGUOUS is kept and says that Phase 3 stays closed",
+      f"rc={rc} {out} {rounds}")
+before = sha(state)
+rc, out, rounds = aligned(state, [])
+check(rc == 2 and "add --verdict ALIGNED, DRIFT or AMBIGUOUS" in out and sha(state) == before,
+      "J: a round without --verdict is refused and says what to add: it could hide an AMBIGUOUS", f"rc={rc} {out} {rounds}")
+with open(os.path.join(cfgdir, "lib", "budget-defaults.yaml"), "w") as f:  # an operator makes a security LOW stop-level
+    f.write(text.replace("security_stop_severities: [CRITICAL, HIGH]", "security_stop_severities: [CRITICAL, HIGH, LOW]"))
+saved, SCRIPT = SCRIPT, os.path.join(cfgdir, "scripts", "review-budget.py")
+d, state = project()
+low = [{"id": "SA-1", "severity": "LOW", "category": "security", "title": "x"}]
+first = aligned(state, low, "ALIGNED")[0], aligned(state, low, "DRIFT")[0]
+before = sha(state)
+rc, out, _ = aligned(state, [], "ALIGNED")
+check(first == (2, 10) and rc == 2 and sha(state) == before and aligned(state, {"findings": [], "resolved": ["SA-1"]}, "ALIGNED")[0] == 0,
+      "J: a finding at the configured stop level stands against ALIGNED, new and earlier, until it is confirmed fixed", f"{first} rc={rc} {out}")
+SCRIPT = saved
+d, state = project()
+before = sha(state)
+for phase in ("1", "2.0", "3"):
+    rc, out, err = rb("round", "--state", state, "--phase", phase, "--gate", "spec_alignment", "--reviewer", "conductor-kernel:critic",
+                      "--findings", write(d, []), "--verdict", "DRIFT")
+    check(rc == 2 and "--phase 2" in err and sha(state) == before, f"J: spec_alignment recorded in phase {phase} is refused", f"rc={rc} {out}{err}")
+rc, out, err = review(state, write(d, []), verdict="ALIGNED")
+check(rc == 2 and "only for the gate spec_alignment" in err and sha(state) == before, "J: --verdict at another gate is refused", f"rc={rc} {out}{err}")
 
 # G. --------------------------------------------------------------------------------------------
 try:
