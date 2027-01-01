@@ -6,6 +6,9 @@
     record-run.py gate   [--project DIR] --gate GATE
     record-run.py design [--project DIR] --red | --green      (docs/DESIGN-GATE.md)
     record-run.py accept-plan [--project DIR] --plan FILE     (docs/DESIGN-GATE.md)
+    record-run.py design [--project DIR] --lint               (process version 2, as the next two)
+    record-run.py phase1-check [--project DIR] --source FILE
+    record-run.py record-plan [--project DIR] --plan FILE
     record-run.py hook                       (PostToolUse on Write|Edit; reads the hook JSON on stdin)
 
 A project declares its lint, type and test commands in `.conductor/checks.json`:
@@ -72,6 +75,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -103,7 +107,7 @@ MAX_OUTPUT = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 1800
 GIT_TIMEOUT = [120]  # seconds per git call; the hook lowers it to stay inside its own 30 s budget
 RESERVED_NAMES = {"gate-status", "design-red", "design-green", "design-plans", "design-status",
-                  "design-answers", "design-summary", "review-rounds", "token-cap-status"}
+                  "design-answers", "design-summary", "design-phase1", "review-rounds", "token-cap-status"}
 BLOCKING_TIERS = {"STANDARD", "MAJOR", "CRITICAL"}
 ADVISORY_TIERS = {"MINOR", "TRIVIAL"}
 DESIGN_FILE = ".conductor/design.json"
@@ -113,6 +117,21 @@ DESIGN_KINDS = ("security", "privacy", "acceptance")
 DROPPABLE = {"MEDIUM", "LOW", "INFO"}  # a finding above these closes with a test, never with a reason
 RULE_KEYS = ("kind", "rule", "file", "test")  # a recorded run is of the rule with these words
 PLAN_SECTIONS = ("Understanding", "Files", "Approach", "Assumptions", "Questions")
+SECURITY_OFFICER = ["conductor-kernel:ciso"]
+DESIGN_GATES = ("post_architect", "post_qa", "post_ciso", "post_extraction")  # beside spec_alignment, process version 2
+DESIGN_DOCS = ("docs/architecture.md", "docs/security-review.md")
+DESIGN_MAPS = ("TODO/00-brd-mapping.md", "TODO/00-page-inventory.md", "TODO/00-link-matrix.md")
+LINT_CHECKS = (  # what `design --lint` names as checked: the design review looks at the rest by hand
+    f"the maps exist: {', '.join(DESIGN_MAPS)}", "every requirement and integration has a todo_file",
+    "every todo_file exists", "every todo_file names its requirement", "placeholder text", "every link has a destination",
+    "every destination has a specification, and no link is dead", "orphan files",
+    "circular links (of Type Redirect; pages that link to each other are ordinary navigation)", "dead-end pages",
+    "every requirement has a rule, and every rule id exists", "no rule text stands in a second document")
+SPEC_IDS = {"FR-", "TR-", "AR-", "AC-"}  # numbered anew in every specification, so no rule ids there
+PLACEHOLDER = re.compile(r"\bTBD\b|\bFIXME\b|\bTODO:|lorem ipsum|coming soon|to be (?:determined|defined|decided)|"
+                         r"\[(?:insert|placeholder)\b", re.I)
+REQUIREMENT_ID = re.compile(r"(?<![\w-])(?:REQ|INT|FR|NFR|BR|US)-(?:[A-Z]+-)*\d+(?![\w-])")
+ANY_ID = re.compile(r"^[\s>#*|_`+-]*(?:\[[ xX]\]\s*)?[*_`]*([A-Z][A-Z0-9]*(?:-[A-Z]+)*-\d+)[*_`]*\s*(?:[:|.)\u2013\u2014-]|$)")
 FINISHED = {"completed", "complete", "released", "failed", "cancelled", "stopped"}  # as efficiency-guard.py
 OLDER_RUN = "design tests: not applied, run started before this version"
 CHANGED = {"test_changed_after_red": "test changed after the failing run",
@@ -710,8 +729,8 @@ def _check_rule(project: Path, rule: dict[str, Any]) -> None:
         raise RunError(f"{rule['file']} has no test named {test!r}")
 
 
-def load_design(project: Path) -> dict[str, Any] | None:
-    """The design's rules and how to run their tests, or None when there is no design file."""
+def _design_data(project: Path) -> dict[str, Any] | None:
+    """The design file as it is written, or None when there is none."""
     path = project / DESIGN_FILE
     if not os.path.lexists(path):
         return None
@@ -721,6 +740,14 @@ def load_design(project: Path) -> dict[str, Any] | None:
         raise RunError(f"cannot read {DESIGN_FILE}: {type(exc).__name__}: {str(exc)[:120]}") from None
     if not isinstance(data, dict) or data.get("format") != DESIGN_FORMAT or not isinstance(data.get("rules"), list):
         raise RunError(f"{DESIGN_FILE}: expected {{\"format\": \"{DESIGN_FORMAT}\", \"run\": {{...}}, \"rules\": [...]}}")
+    return data
+
+
+def load_design(project: Path) -> dict[str, Any] | None:
+    """The design's rules and how to run their tests, or None when there is no design file."""
+    data = _design_data(project)
+    if data is None:
+        return None
     run, none, dropped = data.get("run"), data.get("none", {}), data.get("dropped", [])
     argv = run.get("argv") if isinstance(run, dict) else None
     if not (_strings(argv) and argv) or not any("{test}" in a or "{junit}" in a for a in argv):
@@ -904,6 +931,272 @@ def run_design(project: Path, design: dict[str, Any], rules: dict[str, dict[str,
     return entries, code_fingerprint(project)["fingerprint"] != code["fingerprint"]
 
 
+def _tracker(project: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(requirements, integrations) of BRD-tracker.json, each with an id of its own."""
+    try:
+        data = json.loads(_project_file(project, "BRD-tracker.json", "the requirements file").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RunError(f"cannot read BRD-tracker.json: {type(exc).__name__}") from None
+    lists = [data.get("requirements"), data.get("integrations", [])] if isinstance(data, dict) else [None]
+    if not all(isinstance(x, list) for x in lists) or not lists[0]:
+        raise RunError("BRD-tracker.json needs a list of requirements (and integrations, if any)")
+    ids = [x.get("id") if isinstance(x, dict) else None for x in lists[0] + lists[1]]
+    if not _strings(ids) or len(set(ids)) != len(ids):
+        raise RunError("every entry of BRD-tracker.json needs an id of its own")
+    return lists[0], lists[1]
+
+
+def _names(text: str, rid: str) -> bool:
+    """Whether the text names this id, and not a longer one."""
+    return re.search(rf"(?<![\w-]){re.escape(rid)}(?![\w-])", text) is not None
+
+
+def _plain(text: str) -> str:
+    return " " + re.sub(r"[\W_]+", " ", text).strip().casefold() + " "
+
+
+def _placeholders(text: str) -> list[int]:
+    """The lines with text still to be written. A checklist line that rules such text out has none."""
+    return [n for n, line in enumerate(text.splitlines(), 1) if PLACEHOLDER.search(line)
+            and not re.match(r"(?i)\s*[-*] \[[ x]\].*\bno\b", line)]
+
+
+def _prose(text: str) -> str:
+    """The text without its fenced blocks."""
+    return re.sub(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", "", text)
+
+
+def _dead_links(project: Path, rel: str, text: str, maps: bool) -> list[str]:
+    """Links to files that are not there. A document that maps (`maps`) also names its files without a link."""
+    prose, here = _prose(text), (project / rel).parent
+    linked = re.sub(r"`[^`\n]*`", "", prose)
+    targets = re.findall(r"\]\(\s*<?([^)\s>]+)", linked) + re.findall(r"(?m)^ {0,3}\[[^\]^][^\]]*\]:\s*<?([^\s>]+)", linked)
+    targets = [urllib.parse.unquote(re.split(r"[#?]", t)[0]) for t in targets
+               if not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:|/", t)]  # another site, or a route of the product
+    places = {t: [here] for t in targets if t}
+    if maps:
+        bare = re.sub(r"\]\([^)]*\)|https?://\S+", "", prose)
+        places.update({t: [here, project / "TODO", project] for t in re.findall(r"[\w./-]*\w\.md\b", bare)
+                       if t not in places})
+    root = project.resolve()
+    faults = [f"{rel}: dead link to {t}" for t, folders in places.items() if not any(
+        (f / t).exists() and root in ((f / t).resolve(), *(f / t).resolve().parents) for f in folders)]
+    matrix = False
+    for line in prose.splitlines() if maps else []:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.strip().startswith("|") else []
+        if not cells or cells[-1].casefold() == "spec status":
+            matrix = bool(cells)
+        elif matrix and ".md" not in cells[-1] and re.search(r"\w", line) and "external" not in map(str.casefold, cells):
+            faults.append(f"{rel}: the link {cells[0]} names no specification")
+    return faults
+
+
+def _rows(text: str) -> list[dict[str, str]]:
+    """The rows of the tables in a document, each by its column names in small letters."""
+    rows, head = [], None
+    for line in _prose(text).splitlines():
+        if not line.strip().startswith("|"):
+            head = None
+            continue
+        cells = [c.strip(" `*") for c in line.strip().strip("|").split("|")]
+        if head is None:
+            head = [c.casefold() for c in cells]
+        elif re.search(r"\w", line):
+            rows.append(dict(zip(head, cells)))
+    return rows
+
+
+def _ways(texts: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(faults, what no script can tell) of the three maps: that they exist, pages without a way out, and links that
+    lead in a circle without a click. Pages that link to each other are ordinary navigation."""
+    faults = [f"{rel} is missing" for rel in DESIGN_MAPS if rel not in texts]
+    if any(rel not in texts for rel in DESIGN_MAPS[1:]):
+        return faults, [f"{what}: a map is missing" for what in ("dead-end pages", "circular links")]
+    inventory, matrix = (_rows(texts[rel]) for rel in DESIGN_MAPS[1:])
+    pages = {r["page"].casefold(): r["page"] for r in inventory if "spec file" in r and r.get("page")}
+    unverified = [] if pages else [f"dead-end pages: {DESIGN_MAPS[1]} lists no page in a table with Page and Spec File"]
+    links, known = [], {name: name for name in pages}  # a page by its name, and by the route that leads to its file
+
+    def file_of(row: dict[str, str]) -> str | None:
+        found = re.search(r"[\w.-]*\w\.md\b", row.get("spec status") or row.get("spec file") or "")
+        return found[0] if found else None
+    for row in inventory + matrix:
+        source = row.get("source") or row.get("source page")
+        to = next((row[k] for k in ("destination", "destination page", "url") if k in row), None)
+        if source is None or to is None:
+            continue
+        if not to:
+            faults.append(f"the link {row.get('link id') or source} has no destination")
+            continue
+        links.append((source.casefold(), to.casefold(), "redirect" in row.get("type", "").casefold()))
+        of_file = [r["page"].casefold() for r in inventory if file_of(row) and r.get("page") and file_of(r) == file_of(row)]
+        if len(of_file) == 1:
+            known.setdefault(to.casefold(), of_file[0])
+    out: dict[str, set[str]] = {name: set() for name in pages}
+    onward: dict[str, set[str]] = {}
+    for source, to, redirect in links:
+        to = known.get(to, to)
+        for page in pages if source == "all pages" else [known.get(source, source)]:
+            if to != page:
+                out.setdefault(page, set()).add(to)
+            if redirect:
+                onward.setdefault(page, set()).add(to)
+    faults += [f"{DESIGN_MAPS[1]}: the page {pages[name]} is a dead end, no link leads out of it (a link names its "
+               "source as the inventory does)" for name in pages if not out[name]]
+    reach = {}
+    for start in onward:
+        seen, todo = set(), [start]
+        while todo:
+            fresh = onward.get(todo.pop(), set()) - seen
+            seen |= fresh
+            todo += fresh
+        reach[start] = seen
+    circles = {tuple(sorted(x for x in reach[a] if a in reach.get(x, ()))) for a in reach if a in reach[a]}
+    return faults + [f"{DESIGN_MAPS[2]}: circular links, these redirect to each other for ever: {', '.join(c)}"
+                     for c in sorted(circles)], unverified
+
+
+def lint_design(project: Path, design: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(what is wrong with the design on paper, what no script can tell). Raises when a part of it cannot be read."""
+    rules, (requirements, integrations) = design["rules"], _tracker(project)
+    items = {x["id"]: x for x in requirements + integrations}
+    used, texts = set(), {}
+
+    def read(rel: str) -> str:
+        if rel not in texts:
+            try:
+                texts[rel] = _project_file(project, rel, "design document").read_text(encoding="utf-8")
+            except (OSError, ValueError) as exc:
+                raise RunError(f"cannot read {rel}: {type(exc).__name__}") from None
+        return texts[rel]
+
+    ruled = {q for r in rules.values() for q in r.get("requirements", [])}
+    faults = [f"{x['id']}: no rule in {DESIGN_FILE} names this requirement" for x in requirements if x["id"] not in ruled]
+    faults += [f"{rid}: names the requirement {q}, which BRD-tracker.json does not have"
+               for rid, r in rules.items() for q in r.get("requirements", []) if q not in items]
+    for rid, item in items.items():
+        rel = item.get("todo_file")
+        try:
+            used.add(_project_file(project, rel, "todo_file"))
+        except RunError as exc:
+            faults.append(f"{rid}: {exc}")
+            continue
+        if not _names(read(rel), rid):
+            faults.append(f"{rid}: its file {rel} does not name it")
+    todo = project / "TODO"
+    if todo.is_symlink():
+        raise RunError("TODO is a symbolic link; the specifications must be in a real folder")
+    specs = sorted(p.relative_to(project).as_posix() for p in todo.rglob("*.md"))
+    for rel in [*specs, *(d for d in DESIGN_DOCS if os.path.lexists(project / d))]:
+        read(rel)
+    maps = [rel for rel in texts if Path(rel).name.startswith("00-") or rel == DESIGN_DOCS[0]]
+    mapped = "\n".join(texts[rel] for rel in maps)
+    faults += [f"{rel}: orphan, no requirement and no map names it" for rel in specs if rel not in maps
+               and (project / rel).resolve() not in used and not _names(mapped, Path(rel).name)]
+    heads = {m[1] for m in (re.match(r"([A-Za-z]+-?)(?:.*[-._])?\d+$", rid) for rid in rules) if m}
+    for rel, text in texts.items():
+        faults += _dead_links(project, rel, text, rel in maps)
+        faults += [f"{rel}:{n}: placeholder" for n in _placeholders(text)]
+        plain = _plain(text)
+        faults += [f"{rel}: repeats the text of rule {rid}; name the id instead" for rid, r in rules.items()
+                   if len(r["rule"].split()) > 2 and _plain(r["rule"]) in plain]
+        for head in sorted(heads if rel in DESIGN_DOCS else heads - SPEC_IDS):
+            tail = r"(?:[A-Za-z0-9]+[-._])*\d+" if head.endswith("-") else r"\d+"
+            found = re.findall(rf"(?<![\w-]){re.escape(head)}{tail}(?![\w-])", text)
+            faults += [f"{rel}: unknown rule id {x}" for x in dict.fromkeys(found) if x not in rules and x not in items]
+    wrong, unverified = _ways(texts)
+    faults += wrong
+    worded = [(k, r["rule"]) for k, r in rules.items()] + [(k, str(x.get("description", ""))) for k, x in items.items()]
+    return faults + [f"{rid}: placeholder in its text" for rid, text in worded if _placeholders(text)], unverified
+
+
+def _intent_gaps(intent: Any) -> list[str]:
+    """The parts of the state's intent block that say nothing."""
+    intent = intent if isinstance(intent, dict) else {}
+
+    def said(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip()) and not PLACEHOLDER.search(value)
+
+    def each(key: str, field: str) -> bool:
+        rows = intent.get(key)
+        return isinstance(rows, list) and bool(rows) and all(isinstance(r, dict) and said(r.get(field)) for r in rows)
+    limits, bounds = intent.get("hard_limits"), intent.get("delegation_boundaries")
+    bounds = [bounds.get(k) for k in ("autonomous", "human_in_loop", "human_only")] if isinstance(bounds, dict) else [None]
+    filled = {"objectives": each("objectives", "goal"), "trade_offs": each("trade_offs", "resolution"),
+              "delegation_boundaries": all(isinstance(b, list) and all(map(said, b)) for b in bounds) and any(bounds),
+              "hard_limits": isinstance(limits, list) and bool(limits) and all(map(said, limits))}
+    return [f"intent.{key} in the state is missing or not filled in" for key, ok in filled.items() if not ok]
+
+
+def _security_session(state: dict[str, Any]) -> bool:
+    """Whether the state records a finished session of the security officer."""
+    def finished(rows: Any, key: str, done: str) -> bool:
+        return isinstance(rows, list) and any(
+            isinstance(r, dict) and _is_agent(r.get("agent"), SECURITY_OFFICER) and r.get(key) == done for r in rows)
+    return finished(state.get("completed_tasks"), "outcome", "success") or \
+        finished(state.get("agent_instances"), "status", "completed")
+
+
+def _numbered(source: str, text: str) -> tuple[list[str], list[str]]:
+    """(the requirement ids of the source, what this script cannot compare)."""
+    found = [(n, line, [*REQUIREMENT_ID.findall(line), *ANY_ID.findall(line)])
+             for n, line in enumerate(text.splitlines(), 1)]
+    ids = list(dict.fromkeys(x for _, _, here in found for x in here))
+    if not ids:
+        return [], [f"the requirements of {source}: they have no numbers"]
+    loose = [str(n) for n, line, here in found if not here and re.search(r"(?i)\b(?:must|shall)\b", line)]
+    return ids, [f"{source}, line(s) {', '.join(loose)}: must or shall without a number"] if loose else []
+
+
+def cmd_phase1_check(args: argparse.Namespace) -> int:
+    project = Path(args.project)
+    try:
+        state = _version_two(project, "phase1-check")
+        who = _identity(state)
+
+        def save(entry: dict[str, Any] | None) -> None:
+            with _locked(project):
+                flows = _load_record(project, "design-phase1.json", "workflows")
+                flows = {k: v for k, v in flows.items() if not _same_run(v, state)}
+                _save_record(project, "design-phase1.json", {"format": "bulletproof.design-phase1.v1", "workflows": {
+                    **flows, **({who: entry} if entry else {})}})
+        save(None)  # an earlier answer does not outlive a check that fails or cannot be made
+        full = _project_file(project, args.source, "source")
+        text = full.read_text(encoding="utf-8")
+        if not text.strip():
+            raise RunError(f"{args.source} is empty")
+        requirements, integrations = _tracker(project)
+        held = "\n".join(v for x in requirements + integrations for v in x.values() if isinstance(v, str))
+        ids, unverified = _numbered(args.source, text)
+        faults = [f"{x} of {args.source} is not in BRD-tracker.json" for x in ids if not _names(held, x)]
+        faults += [f"{x['id']} has no description in BRD-tracker.json" for x in requirements
+                   if not (isinstance(x.get("description"), str) and x["description"].strip())]
+        faults += _intent_gaps(state.get("intent"))
+        # its tests come in phase 2, so the rules are not loaded as `--red` loads them
+        security = [str(r["id"]) for r in (_design_data(project) or {"rules": []})["rules"]
+                    if isinstance(r, dict) and r.get("kind") == "security" and r.get("id")
+                    and isinstance(r.get("rule"), str) and r["rule"].strip() and not PLACEHOLDER.search(r["rule"])]
+        if not security:
+            faults.append(f"no security rule in {DESIGN_FILE}")
+        if not _security_session(state):
+            faults.append(f"the state records no finished session of {SECURITY_OFFICER[0]} (completed_tasks with outcome "
+                          "success, or agent_instances with status completed)")
+        if not faults:
+            save({"workflow": who, "phase1_ready": True, "checked_at": _now(),
+                  "source": {"path": args.source, "sha256": _sha(full)},
+                  "tracker_sha256": _sha(project / "BRD-tracker.json"), "requirements": len(requirements),
+                  "security_rules": security, "not_verified_by_script": unverified})
+    except (RunError, OSError, ValueError) as exc:
+        print(f"record-run: phase 1 not checked: {exc}", file=sys.stderr)
+        return 2
+    for fault in faults:
+        print(f"REFUSED {fault}")
+    for what in unverified:
+        print(f"NOT VERIFIED not verified by script: {what}. The design review must confirm each of them by name")
+    print(f"PHASE 1 {'NOT READY' if faults else 'READY'}: {len(requirements)} requirements, {len(security)} security rule(s)")
+    return 1 if faults else 0
+
+
 def _red_holds(rule: dict[str, Any], entry: dict[str, Any] | None, state: dict[str, Any]) -> bool:
     """The recorded run before the code is of this workflow, this rule and its test, and is what the rule claims."""
     return entry is not None and _same_run(entry, state) and \
@@ -1024,6 +1317,62 @@ def _unattended(state: dict[str, Any]) -> bool:
         isinstance(mode, dict) and mode.get("mode") == "unattended")
 
 
+def _is_code(rel: str, tests: set[str]) -> bool:
+    """Whether a committed file is the product's: no document, no test, none of the build's own files."""
+    path = Path(rel)
+    return not (rel in tests or _excluded(rel) or path.suffix.lower() == ".md"
+                or path.parts[0] in (".conductor", "TODO", "docs")
+                or any(p.lower() in ("test", "tests", "__tests__", "spec", "e2e") for p in path.parts[:-1])
+                or re.match(r"(?i)test_|conftest\.py$|.*[_.-](test|spec)\.\w+$", path.name))
+
+
+def _first_code_commit(project: Path, state: dict[str, Any], tests: set[str]) -> int | None:
+    """When the first commit with code after the design's failing runs was made, None without one."""
+    red = [e for e in _load_record(project, "design-red.json", "rules").values() if _same_run(e, state)]
+    code = min(red, key=lambda e: str(e.get("started_at")), default={}).get("code")
+    if not isinstance(code, dict) or "commit" not in code:
+        raise RunError("no recorded run before the code says where the code began")
+    base = code["commit"]
+    if base is not None and not re.fullmatch(r"[0-9a-f]{40,64}", str(base)):
+        raise RunError("design-red.json is not a record this script wrote")
+    if not _git(project, "rev-list", "-n1", "--all").strip():
+        return None
+    log = _git(project, "log", "--relative", "--name-only", "--no-renames", "-z", "--format=%x01%at %ct",
+               f"{base}..HEAD" if base else "HEAD", "--", ".").decode("utf-8", "surrogateescape")
+    times: list[int] = []
+    for part in log.split("\1")[1:]:
+        when, *names = [x for x in re.split(r"[\0\n]", part) if x]
+        if any(_is_code(n, tests) for n in names):
+            times += map(int, when.split())  # the earlier of the two: an amended commit keeps its first
+    return min(times, default=None)
+
+
+def _plan_evidence(project: Path, state: dict[str, Any], tests: set[str]) -> tuple[list[str], list[str]]:
+    """Process version 2: (why no plan from before the code backs the gate, what backs it)."""
+    def when(entry: dict[str, Any], key: str) -> float:
+        try:
+            return _dt.datetime.strptime(str(entry.get(key)), "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                tzinfo=_dt.timezone.utc).timestamp()
+        except ValueError:
+            raise RunError("design-plans.json is not a record this script wrote") from None
+    plans, own = _plans(project)
+    found = [(when(e, "accepted_at"), name, e, "accepted") for name, e in plans.items() if _same_run(e, state)]
+    if _tier_of(state) == "STANDARD":
+        found += [(when(e, "recorded_at"), name, e, "recorded by its builder, not approved")
+                  for name, e in own.items() if _same_run(e, state)]
+    if not found:
+        return ["no plan is on record: the builder writes one and runs "
+                f"{_run_me(project, 'record-plan --plan <file>')} before its first edit"], []
+    at, name, entry, how = min(found, key=lambda f: f[0])
+    began = _first_code_commit(project, state, tests)
+    if began is not None and int(at) > began:
+        return [f"the first plan on record ({name}) is later than the first commit with code, and a plan comes before "
+                "the code"], []
+    if _sha(_project_file(project, name, "plan")) != entry.get("sha256"):
+        return [f"the plan {name} is not as it was recorded: put it back; what changed goes into a plan of its own"], []
+    return [], [f"plan {name} {how}"]
+
+
 def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], list[str]]:
     """(why the design does not back a gate that ends Phase 3, what backs it)."""
     reasons = judge_start(project, state, fresh=False) + _lost_rounds(project, state)
@@ -1032,6 +1381,10 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
         _drop_summary(project)
         return reasons, []
     rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
+    planned: list[str] = []
+    if _version(state) == 2:
+        why, planned = _plan_evidence(project, state, {r["file"] for r in rules.values()})
+        reasons += why
     gone = [rid for rid, entry in red.items() if rid not in rules and _same_run(entry, state)]
     if gone:
         reasons.append(f"{', '.join(gone)} had a recorded run before the code but left {DESIGN_FILE}: put it back")
@@ -1077,7 +1430,7 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
                                 "to_review": review, "dropped_by_operator": dropped})
     else:
         _drop_summary(project)
-    return reasons, [f"{len(rules)} design rules passed", *review,
+    return reasons, [f"{len(rules)} design rules passed", *planned, *review,
                      *(f"dropped by the operator: {d['finding']} \"{d['words']}\" {d['at']}" for d in dropped)]
 
 
@@ -1355,6 +1708,9 @@ def _judge_dispatch(path: Path, prompt: str) -> tuple[list[str], str, str]:
     if (_phase(state) or 0) < 3:
         reasons.append("the state does not say Phase 3 yet: write current_phase.number 3 first (a dispatch that only "
                        "plans says `MODE: plan-only` on a line of its own)")
+    if modes == {"plan-and-implement"} and _pinned_version(project, path.name, state) == 2 and \
+            _tier_of(state) == "STANDARD" and _pinned_tier(project, path.name) in (None, "STANDARD"):
+        return reasons + _direct_build(project, state, prompt), "", how
     plans = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN[\"'*`]*:(.*)$", prompt)]
     if not plans:
         reasons.append("the prompt names no accepted plan: have the builder write one (`MODE: plan-only`), read it, "
@@ -1374,6 +1730,20 @@ def _judge_dispatch(path: Path, prompt: str) -> tuple[list[str], str, str]:
         reasons.append("the state says the workflow is finished, but its design was never recorded passing, so it is "
                        "judged like a running one: finish it, or start a new workflow")
     return reasons, "", how
+
+
+def _direct_build(project: Path, state: dict[str, Any], prompt: str) -> list[str]:
+    """Why this builder may not plan and build in one session, beside what every builder needs."""
+    vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
+    aligned = state.get("spec_alignment") if isinstance(state.get("spec_alignment"), dict) else {}
+    left = [g for g in DESIGN_GATES if not _satisfying(vs.get(g), False)]
+    left += [] if aligned.get("verdict") == "ALIGNED" else ["spec_alignment"]
+    reasons = [f"the design is not approved: {', '.join(left)} not passed"] if left else []
+    files = [p.strip(" \t\r\"'*`,") for p in re.findall(r"(?m)^[\s\"'*`-]*PLAN-TO[\"'*`]*:(.*)$", prompt)]
+    ok = len(files) == 1 and files[0] and not files[0].startswith("-") and not os.path.isabs(files[0]) and \
+        ".." not in Path(files[0]).parts and project.resolve() in (project / files[0]).resolve().parents
+    return reasons if ok else [*reasons, "`MODE: plan-and-implement` needs one line `PLAN-TO: <file>`, a file inside the "
+                               "project for the builder's plan"]
 
 
 def _design_passed(project: Path, state: dict[str, Any]) -> bool:
@@ -1462,28 +1832,71 @@ def _plan_sections(text: str) -> dict[str, str]:
     return {k: v.strip() for k, v in out.items()}
 
 
+def _plans(project: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(the accepted plans, those a builder recorded itself), each by file name."""
+    plans = _load_record(project, "design-plans.json", "plans")
+    path = project / ".conductor" / "runs" / "design-plans.json"
+    own = json.loads(path.read_text(encoding="utf-8")).get("self_recorded", {}) if path.exists() else {}
+    if not isinstance(own, dict) or not all(isinstance(v, dict) for v in own.values()):
+        raise RunError("design-plans.json is not a record this script wrote")
+    return plans, own
+
+
+def _save_plans(project: Path, plans: dict[str, Any], own: dict[str, Any]) -> None:
+    _save_record(project, "design-plans.json", {"format": "bulletproof.design-plans.v1", "plans": plans,
+                                                **({"self_recorded": own} if own else {})})
+
+
+def _whole_plan(project: Path, plan: str) -> tuple[Path, dict[str, str]]:
+    """A plan with text under every heading and no open question."""
+    full = _project_file(project, plan, "plan")
+    sections = _plan_sections(full.read_text(encoding="utf-8"))
+    empty = [s for s in PLAN_SECTIONS if not re.sub(r"(?m)^#.*$", "", sections.get(s.casefold(), "")).strip()]
+    if empty:
+        raise RunError(f"{plan} has no text under the heading(s) {', '.join(empty)}")
+    if sections["questions"].strip(" .-*").casefold() != "none":
+        raise RunError(f"{plan} has open questions: answer them, have the builder write the answers into the "
+                       f"plan and `none` under Questions, then accept or record it")
+    return full, sections
+
+
 def cmd_accept_plan(args: argparse.Namespace) -> int:
     project = Path(args.project)
     try:
-        full = _project_file(project, args.plan, "plan")
-        sections = _plan_sections(full.read_text(encoding="utf-8"))
-        empty = [s for s in PLAN_SECTIONS if not re.sub(r"(?m)^#.*$", "", sections.get(s.casefold(), "")).strip()]
-        if empty:
-            raise RunError(f"{args.plan} has no text under the heading(s) {', '.join(empty)}")
-        if sections["questions"].strip(" .-*").casefold() != "none":
-            raise RunError(f"{args.plan} has open questions: answer them, have the builder write the answers into the "
-                           f"plan and `none` under Questions, then accept it")
+        full, sections = _whole_plan(project, args.plan)
         state = _run_state(project)[1]
         entry = {"sha256": _sha(full), "accepted_at": _now(), "workflow": _identity(state)}
         with _locked(project):
-            plans = _load_record(project, "design-plans.json", "plans")
+            plans, own = _plans(project)
             plans[args.plan] = entry
-            _save_record(project, "design-plans.json", {"format": "bulletproof.design-plans.v1", "plans": plans})
+            _save_plans(project, plans, own)
     except (RunError, OSError, ValueError) as exc:
         print(f"record-run: plan not accepted: {exc}", file=sys.stderr)
         return 2
     print(f"ACCEPTED {args.plan} (sha256 {plans[args.plan]['sha256'][:16]}...). Assumptions: "
           f"{' '.join(sections['assumptions'].split())[:400]}")
+    return 0
+
+
+def cmd_record_plan(args: argparse.Namespace) -> int:
+    """The builder's own record of its plan. Nobody has approved it, and it never counts as accepted."""
+    project = Path(args.project)
+    try:
+        state = _version_two(project, "record-plan")
+        full, _ = _whole_plan(project, args.plan)
+        with _locked(project):
+            plans, own = _plans(project)
+            old = own.get(args.plan)
+            if old is None or not _same_run(old, state):
+                own[args.plan] = {"sha256": _sha(full), "recorded_at": _now(), "workflow": _identity(state)}
+                _save_plans(project, plans, own)
+            elif old.get("sha256") != _sha(full):
+                raise RunError(f"{args.plan} was recorded with other text, which stays on record: put it back and write "
+                               "what changed into a plan of its own")
+    except (RunError, OSError, ValueError) as exc:
+        print(f"record-run: plan not recorded: {exc}", file=sys.stderr)
+        return 2
+    print(f"PLAN_RECORDED {args.plan} (sha256 {own[args.plan]['sha256'][:16]}...), by its builder, not approved")
     return 0
 
 
@@ -1578,7 +1991,21 @@ def cmd_design(args: argparse.Namespace) -> int:
         if design is None:
             raise RunError(f"there is no {DESIGN_FILE} (docs/DESIGN-GATE.md)")
         rules, red = design["rules"], _load_record(project, "design-red.json", "rules")
-        state = _run_state(project)[1]
+        path, state = _run_state(project)
+        if args.run == "lint":
+            _version_two(project, "design --lint")
+        if args.run != "green" and path and _pinned_version(project, path.name, state) == 2:
+            faults, unverified = lint_design(project, design)
+            for fault in faults:
+                print(f"REFUSED {fault}")
+            for what in unverified:
+                print(f"NOT VERIFIED not verified by script: {what}. The design review must confirm it by name")
+            for what in LINT_CHECKS if args.run == "lint" else ():
+                if not any(x.startswith(what.split(" (")[0]) for x in unverified):
+                    print(f"CHECKED {what}")
+            if faults or args.run == "lint":
+                print(f"DESIGN LINT: {len(faults)} fault(s) in {len(rules)} rules and their documents")
+                return 1 if faults else 0
         building = (_phase(state) or 0) >= 3
         want = "green" == args.run
         todo = rules if want else {
@@ -1668,6 +2095,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         now = _code_now(project)
         _, reasons, backing = judge_gate(project, args.gate, gates, now)
         path, state = _run_state(project)
+        if path:
+            _pinned_version(project, path.name, state)
         scope = design_scope(project, path.name, state)[0] if path else "off"
         if scope == "judge":
             why, backs = judge_design(project, state, now)
@@ -1810,6 +2239,69 @@ def _tier_of(state: dict[str, Any]) -> str:
         tier = state["governance"].get("conductor_tier")
     tier = _as_shell_reads(tier)
     return tier if isinstance(tier, str) and tier in BLOCKING_TIERS | ADVISORY_TIERS else "MAJOR"
+
+
+def _version(state: dict[str, Any]) -> int:
+    """The process version of a run, set when it is created; absent is 1."""
+    version = state.get("process_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise RunError(f"process_version {version!r} in the state must be the number 1 or 2, or absent, which is 1")
+    return version
+
+
+def _known_version(state: dict[str, Any]) -> int | None:
+    """The version on disk, None when it is none: a write may then put it right."""
+    try:
+        return _version(state)
+    except RunError:
+        return None
+
+
+def _one_run(ids: list[str], state: dict[str, Any]) -> bool:
+    """Whether the ids share one with the state: a run that is renamed but keeps its start time is the same run."""
+    return bool(set(ids or [""]) & set(_identities(state) or [""]))
+
+
+def _read_pins(path: Path) -> dict[str, Any] | None:
+    """gate-status.json: {} without one, None when it cannot be read."""
+    if path.parent.is_symlink() or path.parent.parent.is_symlink():
+        return None
+    try:
+        pins = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return pins if isinstance(pins, dict) else None
+
+
+def _against_pin(pins: dict[str, Any] | None, state_name: str, state: dict[str, Any]) -> int:
+    """The state's process version; refuses one that differs from the version this run began with."""
+    version, pin = _version(state), (pins or {}).get(f"_process_version:{state_name}")
+    sound = isinstance(pin, dict) and _strings(pin.get("workflows")) and pin.get("version") in (1, 2)
+    if version == 2 and (pins is None or not (pin is None or sound)):
+        raise RunError("gate-status.json in .conductor/runs cannot be read, so nothing shows which process version the run "
+                       "began with: a person looks at it, then deletes it")
+    if sound and _one_run(pin["workflows"], state) and pin["version"] != version:
+        raise RunError(f"this run began with process version {pin['version']} and keeps it (the state says {version}): "
+                       "put process_version back; only a new workflow can have another")
+    return version
+
+
+def _pinned_version(project: Path, state_name: str, state: dict[str, Any]) -> int:
+    return _against_pin(_read_pins(project / ".conductor" / "runs" / "gate-status.json"), state_name, state)
+
+
+def _pinned_tier(project: Path, state_name: str) -> Any:
+    return (_read_pins(project / ".conductor" / "runs" / "gate-status.json") or {}).get(f"_tier:{state_name}")
+
+
+def _version_two(project: Path, what: str) -> dict[str, Any]:
+    """The state of a run of process version 2, which alone has this command."""
+    path, state = _run_state(project)
+    if not path or _pinned_version(project, path.name, state) != 2:
+        raise RunError(f"{what} is for a run with process_version 2 in its state")
+    return state
 
 
 def _hook(args: argparse.Namespace) -> int:
@@ -1975,6 +2467,16 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
         seen = seen if isinstance(seen, dict) else {}
     except (OSError, ValueError, RecursionError):
         seen = {}
+    try:
+        pins = None if linked else _read_pins(seen_path)
+        version, pin = _against_pin(pins, state_name, state), (pins or {}).get(f"_process_version:{state_name}")
+        pinned = isinstance(pin, dict) and _strings(pin.get("workflows")) and _one_run(pin["workflows"], state)
+        if not pinned and isinstance(before, dict) and before and _one_run(_identities(before), state) and \
+                _known_version(before) not in (None, version):
+            raise RunError(f"this run has process version {_known_version(before)} and keeps it: put process_version back; "
+                           "only a new workflow can have another")
+    except RunError as exc:
+        return refuse(f"PROCESS VERSION REFUSED (docs/DESIGN-GATE.md): {exc}")
     # one workflow's bookkeeping never vouches for another's: keyed by the state file and the workflow's identity
     ident = _identity(state)
     key = state_name + (f"#{ident}" if ident else "")
@@ -1991,6 +2493,10 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     pin_changed = not pre and seen.get(pin_key) != tier  # only a write that landed pins the tier
     if not pre:
         seen[pin_key] = tier
+    began = {"version": version, "workflows": _identities(state)}
+    if not pre and seen.get(f"_process_version:{state_name}") != began:
+        seen[f"_process_version:{state_name}"] = began
+        pin_changed = True
     vs = state.get("verification_status") if isinstance(state.get("verification_status"), dict) else {}
     refusals, notes = [], []
     if not advisory and (pre and (_phase(state) or 0) >= 3 and ((_phase(before) or 0) < 3 or not _judged(before)) or any(
@@ -2069,7 +2575,7 @@ def _judge_state(pre: bool, tool: Any, ti: dict[str, Any], gates: dict[str, Any]
     changed = checks is not None and new_seen != seen_here  # a design alone: its gates are judged at every write
     if changed:
         seen[key] = new_seen
-    if (changed or pin_changed or stale) and not linked and _keeps_tier(project, gates["checks_file"]):
+    if (changed or pin_changed or stale) and not linked and (version == 2 or _keeps_tier(project, gates["checks_file"])):
         _store_seen(seen_path, seen)
     if refusals:
         reason = ("CODE GATE REFUSED (W4-9): a code gate is satisfied only by a recorded run of the project's "
@@ -2112,11 +2618,20 @@ def main(argv: list[str] | None = None) -> int:
     which = d.add_mutually_exclusive_group(required=True)
     which.add_argument("--red", dest="run", action="store_const", const="red", help="before the code: they must fail")
     which.add_argument("--green", dest="run", action="store_const", const="green", help="on the code: they must pass")
+    which.add_argument("--lint", dest="run", action="store_const", const="lint", help="check the design on paper")
     d.set_defaults(func=cmd_design)
     a = sub.add_parser("accept-plan", help="record that a builder's plan was read and accepted")
     a.add_argument("--project", default=".")
     a.add_argument("--plan", required=True, help="the plan file, relative to the project")
     a.set_defaults(func=cmd_accept_plan)
+    b = sub.add_parser("record-plan", help="a builder records its own plan before its first edit (process version 2)")
+    b.add_argument("--project", default=".")
+    b.add_argument("--plan", required=True, help="the plan file, relative to the project")
+    b.set_defaults(func=cmd_record_plan)
+    o = sub.add_parser("phase1-check", help="check the requirements, intent and security rules (process version 2)")
+    o.add_argument("--project", default=".")
+    o.add_argument("--source", required=True, help="the requirements document, relative to the project")
+    o.set_defaults(func=cmd_phase1_check)
     args = ap.parse_args(argv)
     return args.func(args)
 
