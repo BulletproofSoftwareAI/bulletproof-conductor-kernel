@@ -1299,7 +1299,10 @@ def specials():
 
     # Copy B's table knows a gate copy A has never heard of.
     _subs = [
-        ("3:builder_readback,post_implementation,hardening,adversarial_review",
+        # With the row before it: the table of process version 2 has the same phase 3 row.
+        ("2:spec_alignment,post_architect,post_qa\n"
+         "3:builder_readback,post_implementation,hardening,adversarial_review",
+         "2:spec_alignment,post_architect,post_qa\n"
          "3:builder_readback,post_implementation,hardening,adversarial_review,"
          "divergent_probe"),
         ('_gate_applicable() {\n    local gate="$1" state_file="$2"\n'

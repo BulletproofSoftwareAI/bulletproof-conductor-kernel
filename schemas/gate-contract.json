@@ -64,8 +64,8 @@
     "2": {
       "domain": "dev",
       "phase_exits": {
-        "1": ["phase1_ready"],
-        "2": ["spec_alignment", "post_architect", "post_qa", "post_ciso", "post_extraction"],
+        "1": ["phase1_ready", "post_ciso"],
+        "2": ["spec_alignment", "post_architect", "post_qa", "post_extraction"],
         "3": ["builder_readback", "post_implementation", "hardening", "adversarial_review"],
         "4": ["pre_release", "post_pentest"],
         "5": ["post_documentation", "post_supply_chain"],
@@ -79,10 +79,10 @@
         }
       },
       "design_review": {
-        "gates": ["post_ciso", "post_extraction", "post_architect", "spec_alignment"],
+        "gates": ["post_extraction", "post_architect", "spec_alignment"],
         "record": ".conductor/runs/review-rounds.json",
         "sections": ["requirements", "security", "architecture", "alignment"],
-        "doc": "These gates count only when the last round recorded for this run at 2:design_review (no other phase) is the critic's, has verdict PASS and alignment ALIGNED, covers every section, and is the one source_round names for the gate."
+        "doc": "These gates count only when the last round recorded for this run at 2:design_review (no other phase) is the critic's, has verdict PASS and alignment ALIGNED, covers every section, and is the one source_round names for the gate. post_ciso is not among them: its own check passes it, by the rule of version 1."
       },
       "also_satisfied": {
         "builder_readback": {

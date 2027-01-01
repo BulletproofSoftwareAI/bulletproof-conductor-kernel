@@ -272,8 +272,8 @@ PHASE_GATES="
 "
 # The same for a run of process version 2, which exists in the dev domain only.
 PHASE_GATES_V2="
-1:phase1_ready
-2:spec_alignment,post_architect,post_qa,post_ciso,post_extraction
+1:phase1_ready,post_ciso
+2:spec_alignment,post_architect,post_qa,post_extraction
 3:builder_readback,post_implementation,hardening,adversarial_review
 4:pre_release,post_pentest
 5:post_documentation,post_supply_chain
@@ -281,7 +281,7 @@ PHASE_GATES_V2="
 7:completeness_validation
 "
 # Of those, the gates that one design review passes, and the sections it has to cover.
-DESIGN_REVIEW_GATES=" post_ciso post_extraction post_architect spec_alignment "
+DESIGN_REVIEW_GATES=" post_extraction post_architect spec_alignment "
 DESIGN_REVIEW_SECTIONS='["requirements","security","architecture","alignment"]'
 ACTIVE_GATES="$PHASE_GATES" PROCESS=1 PLAN_COUNTS=""
 
@@ -1273,7 +1273,7 @@ _enforce_phase_gates() {
         elif [ "$MODE" = "blocking" ]; then
             if [ -n "$REQUIRED_GATES" ]; then
 
-                local MISSING_GATES="" HINT="" REVIEW_HINT="" PHASE1_HINT=""
+                local MISSING_GATES="" HINT="" REVIEW_HINT="" PHASE1_HINT="" CISO_HINT=""
                 for gate in ${REQUIRED_GATES//,/ }; do
                     _gate_applicable "$gate" "$STATE_FILE" || continue
 
@@ -1286,8 +1286,10 @@ _enforce_phase_gates() {
                         2:phase1_ready:*)
                             PHASE1_HINT=" phase1_ready is a record, not a value in the state: run the kernel's record-run.py phase1-check --source <requirements file>, and again after every change to that file or to BRD-tracker.json." ;;
                         2:post_qa:*|2:builder_readback:*) ;;
-                        2:spec_alignment:*|2:post_ciso:*|2:post_extraction:*|2:post_architect:*)
-                            REVIEW_HINT=" post_ciso, post_extraction, post_architect and spec_alignment are passed together by one design review: dispatch conductor-kernel:critic for it on the current design, then record its report with the kernel's review-budget.py round --phase 2 --gate design_review. Never record a review that did not take place." ;;
+                        2:post_ciso:*)
+                            CISO_HINT=" post_ciso is its own check, no design review passes it: dispatch conductor-kernel:critic at checkpoint POST-CISO on the security review, have the security officer fix what it finds, then run phase1-check again." ;;
+                        2:spec_alignment:*|2:post_extraction:*|2:post_architect:*)
+                            REVIEW_HINT=" post_extraction, post_architect and spec_alignment are passed together by one design review: dispatch conductor-kernel:critic for it on the current design, then record its report with the kernel's review-budget.py round --phase 2 --gate design_review. Never record a review that did not take place." ;;
                         1:spec_alignment:"ALIGNED "*)
                             REVIEW_HINT=" ALIGNED counts only when the critic's last recorded review says it, also in a run that an older version started. Dispatch conductor-kernel:critic in spec-alignment mode on the current architecture, then record its answer with the kernel's review-budget.py round --state <state file> --findings <findings file> --phase 2 --gate spec_alignment --reviewer conductor-kernel:critic --verdict <its verdict>. If that script does not know --verdict, update conductor-kernel to 0.7.2 or later first. Never record a review that did not take place." ;;
                         esac
@@ -1307,7 +1309,7 @@ _enforce_phase_gates() {
                     fi
                 done
                 # Every missing gate at once. Do NOT update the phase cache: at PREV_PHASE the block persists
-                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT$PHASE1_HINT$REVIEW_HINT" \
+                [ -z "$MISSING_GATES" ] || _block "$(jq -cn --arg g "$MISSING_GATES" --arg p "$PREV_PHASE" --arg c "$CURR_PHASE" --arg t "$TIER" --arg h "$HINT$PHASE1_HINT$CISO_HINT$REVIEW_HINT" \
                     '{decision:"block", reason:"Phase transition blocked: \($g). The gate contract needs each of them satisfied on the way from phase \($p) to \($c) (tier \($t)).\($h)"}')"
             fi
 
