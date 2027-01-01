@@ -1423,7 +1423,8 @@ def call(args, **env):
 def review(path, findings=(), resolved=(), phase="2", gate="post_architect", closing=False, who="critic", **env):
     ff = findings_file(os.path.dirname(path), {"findings": list(findings), "resolved": list(resolved)})
     return call(["round", "--state", path, "--phase", phase, "--gate", gate, "--reviewer", f"conductor-kernel:{who}",
-                 "--findings", ff] + (["--closing"] if closing else []), **env)
+                 "--findings", ff] + (["--closing"] if closing else [])
+                + (["--verdict", "DRIFT"] if gate == "spec_alignment" else []), **env)
 
 
 def word(result):

@@ -61,7 +61,26 @@ write()
 rc, said, _ = hook("SessionEnd")
 check(rc == 0 and read()["run_mode"].get("abnormal_end", {}).get("phase") == "3", "a session that ends without a stop (an error, a kill) is recorded at SessionEnd", said)
 write({"abnormal_end": {"session_id": "earlier"}})
-check(hook()[1].get("decision") == "block", "the record of an earlier session does not count for this one")
+check(hook()[1].get("decision") == "block" and "abnormal_end" not in read()["run_mode"], "the record of an earlier session does not count for this one and goes")
+MINE = {"abnormal_end": {"session_id": "s", "phase": "2"}}
+for name, fields, call in (("its stop was explained afterwards", dict(run_mode={**MINE, "stopped": {"ask_point": "x", "reason": "y"}}), {}),
+                           ("it was finished", dict(run_mode=MINE, workflow_status="completed"), {}),
+                           ("it goes on with a person", dict(run_mode=MINE), dict(entry="cli"))):
+    for event in ("Stop", "SessionEnd"):
+        want = write(**fields)
+        del want["run_mode"]["abnormal_end"]
+        answer = hook(event, **call)
+        check(answer == (0, {}, "") and read() == want, f"the record goes when {name} ({event})", (answer, read()))
+before = write(run_mode={**MINE, "session_id": "other"})
+check(hook() == (0, {}, "") and read() == before, "the record of a workflow of another session is left alone")
+write(run_mode=MINE)
+hook()
+check(read()["run_mode"]["abnormal_end"].get("phase") == "3", "still unfinished and unexplained after it went on: the record is of the latest end")
+minor = dict(tier="MINOR", current_phase={"number": 4}, current_step={"status": "completed"})
+write(**minor)
+check("set workflow_status to completed" in hook()[1].get("reason", ""), "a run that did not mark its end is told how")
+before = write(**minor, workflow_status="completed")
+check(hook() == (0, {}, "") and read() == before, "a finished MINOR run in phase 4 is left alone")
 write({"session_id": None})
 check(hook()[1].get("decision") == "block", "a workflow without a session id counts too")
 
@@ -69,6 +88,7 @@ for name, fields, call in (
         ("a recorded stop", dict(run_mode={"stopped": {"ask_point": "x", "reason": "y"}}), {}),
         ("workflow_complete", dict(workflow_complete=True), {}), ("status completed", dict(workflow_status="completed"), {}),
         ("the last step of phase 7 completed", dict(current_phase={"number": 7}, current_step={"status": "completed"}), {}),
+        ("the last step, the phase written as a number", dict(current_phase=7, current_step={"status": "completed"}), {}),
         ("an interactive run", dict(run_mode={"mode": "interactive"}), {}), ("an interactive session", {}, dict(entry="cli")),
         ("a person attends an SDK session", {}, dict(entry="sdk-ts", attended="1")), ("the workflow of another session", {}, dict(session_id="other")),
         ("a helper agent", {}, dict(agent_id="a")), ("no workflow", {}, dict(cwd="/"))):
