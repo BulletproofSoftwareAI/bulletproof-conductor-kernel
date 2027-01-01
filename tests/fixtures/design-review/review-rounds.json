@@ -1,0 +1,73 @@
+{
+  "format": "bulletproof.review-rounds.v1",
+  "written_at": "2027-01-01T11:00:00Z",
+  "run": {
+    "workflow_id": "WF-EXAMPLE-1",
+    "initiated_at": "2027-01-01T09:00:00Z"
+  },
+  "review_budget": {
+    "gates": {
+      "2:design_review": {
+        "phase": "2",
+        "gate": "design_review",
+        "rounds_used": 2,
+        "status": "passed",
+        "history": [
+          {
+            "round": 1,
+            "at": "2027-01-01T10:00:00Z",
+            "reviewer": "conductor-kernel:critic",
+            "blocking": 1,
+            "ids": ["DR-1"],
+            "verdict": "FAIL",
+            "alignment": "MISALIGNED",
+            "sections": ["requirements", "security", "architecture", "alignment"]
+          },
+          {
+            "round": 2,
+            "at": "2027-01-01T11:00:00Z",
+            "reviewer": "conductor-kernel:critic",
+            "blocking": 0,
+            "ids": [],
+            "verdict": "PASS",
+            "alignment": "ALIGNED",
+            "sections": ["requirements", "security", "architecture", "alignment"],
+            "resolved": ["DR-1"]
+          }
+        ],
+        "max_rounds": 2,
+        "findings": [
+          {
+            "id": "DR-1",
+            "severity": "MEDIUM",
+            "category": "L-1",
+            "title": "the export the request asks for has no rule",
+            "source": "docs/architecture.md:12",
+            "security": false,
+            "stop_level": true,
+            "round": 1,
+            "resolved": true,
+            "section": "alignment",
+            "resolved_round": 2
+          }
+        ],
+        "reviewed": [
+          {"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "rule": "SEC-1"},
+          {"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "file": "docs/architecture.md"}
+        ],
+        "source_round": {
+          "post_ciso": 2,
+          "post_extraction": 2,
+          "post_architect": 2,
+          "spec_alignment": 2
+        }
+      }
+    },
+    "open_items": [],
+    "cap_hits": [],
+    "escalations": [],
+    "authorizations": [],
+    "backlog": [],
+    "stopped": null
+  }
+}
