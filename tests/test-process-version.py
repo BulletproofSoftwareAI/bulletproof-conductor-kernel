@@ -109,7 +109,12 @@ def test_tables():
     for version, table in ((None, one), (1, one), (2, TWO["phase_exits"])):
         for n in range(1, 8):
             passes(f"version {version}: leaving phase {n} with every gate satisfied", state(version, n + 1), n)
-    for gate in ("post_ciso", "post_extraction"):
+    for version in (None, 1, 2):
+        for value in (None, "fail", "skipped"):
+            blocks(f"version {version}: post_ciso {value} is refused on the way out of phase 1", f"gate post_ciso is {'null' if value is None else value}",
+                   state(version, 2, vs={"post_ciso": value}), 1)
+        passes(f"version {version}: post_ciso is not asked on the way out of phase 2", state(version, 3, vs={"post_ciso": None}), 2)
+    for gate in ("post_extraction",):
         for version in (None, 1):
             blocks(f"version {version}: {gate} is asked on the way out of phase 1", f"gate {gate} is null", state(version, 2, vs={gate: None}), 1)
         passes(f"version 2: {gate} is not asked there", state(2, 2, vs={gate: None}), 1)
@@ -212,6 +217,11 @@ def test_design_review():
         blocks(f"design review: a later PASS under phase {phase} opens nothing after a FAIL", last, state(2, 3), 2, both(entry(verdict="FAIL"), entry(**later)))
         blocks(f"design review: nor does one under phase {phase} alone", none, state(2, 3), 2, {ROUNDS: rounds(entry(), phase=phase)})
         passes(f"design review: the control, a PASS of phase 2 beside a round under phase {phase}", state(2, 3), 2, both(entry(), entry(**later, verdict="FAIL")))
+    named = {g: 1 for g in [*REVIEWED, "post_ciso"]}
+    code, said = hook(state(2, 2, vs={"post_ciso": None}), 1, {ROUNDS: rounds(entry(), source=named)})
+    check("design review: a PASS does not open post_ciso, even when its round names it", code == 2 and "gate post_ciso is null" in said, said)
+    check("design review: and the message names the POST-CISO checkpoint, not the design review", "checkpoint POST-CISO" in said and "--gate design_review" not in said, said)
+    passes("design review: the control, post_ciso passed by its own check needs no design review", state(2, 2), 1, {ROUNDS: None})
     by_hand = state(2, 3, review_budget=budget(entry()))
     code, said = hook(by_hand, 2, {ROUNDS: None})
     check("design review: a round written by hand into the state only opens no gate",
@@ -221,7 +231,7 @@ def test_design_review():
     for gate in REVIEWED:
         named = {g: 1 for g in REVIEWED if g != gate}
         blocks(f"design review: {gate} needs to be named itself", f"gate {gate} is", state(2, 3), 2, {ROUNDS: rounds(entry(), source=named)})
-    for gate, how in (("post_ciso", {"vs": {"post_ciso": "fail"}}), ("spec_alignment", {"spec_alignment": {"verdict": "MISALIGNED"}}),
+    for gate, how in (("post_extraction", {"vs": {"post_extraction": "fail"}}), ("spec_alignment", {"spec_alignment": {"verdict": "MISALIGNED"}}),
                       ("spec_alignment", {"spec_alignment": {"verdict": "DRIFT"}})):
         blocks(f"design review: a PASS does not stand in for the value of {gate} {list(how.values())}", f"gate {gate} is", state(2, 3, **how), 2)
     passes("version 1: no design review is asked", state(1, 3), 2, {ROUNDS: None})
@@ -346,6 +356,9 @@ def test_once_major_gate():
 HOOK, RECORD = "hooks/scripts/post-state-write.sh", "scripts/record-run.py"
 MUTANTS = [  # (what goes, the file, its text, what takes its place, the cases that must fail then)
     ("the version 2 table", HOOK, 'PROCESS=2 ACTIVE_GATES="$PHASE_GATES_V2"', "PROCESS=2", test_tables),
+    ("version 2 asks post_ciso", HOOK, "1:phase1_ready,post_ciso", "1:phase1_ready", test_tables),
+    ("post_ciso by its own check", HOOK, 'DESIGN_REVIEW_GATES=" post_extraction', 'DESIGN_REVIEW_GATES=" post_ciso post_extraction', test_design_review),
+    ("the hint for post_ciso", HOOK, "$PHASE1_HINT$CISO_HINT", "$PHASE1_HINT", test_design_review),
     ("dev only", HOOK, '[ "$said" = 2 ] && [ "$DOMAIN" = "dev" ]', '[ "$said" = 2 ]', test_other_domains),
     ("phase 1: on record", HOOK, 'if $mine == [] then "not on record"', 'if $mine == [] then "true"', test_phase1),
     ("phase 1: no record", HOOK, "_runs_file design-phase1.json || { printf 'not on record'; return 0; }", "_runs_file design-phase1.json || { printf true; return 0; }", test_phase1),
@@ -391,7 +404,7 @@ def test_contract_check():
         sound = (k / HOOK).read_text()
         for name, old, new, want in (
                 ("as shipped", "", "", None),
-                ("a gate left out", "post_qa,post_ciso,", "post_qa,", "FAIL: B3: hook PHASE_GATES_V2"),
+                ("a gate left out", "phase1_ready,post_ciso", "phase1_ready", "FAIL: B3: hook PHASE_GATES_V2"),
                 ("no table", 'PHASE_GATES_V2="\n', 'PHASE_GATES_TWO="\n', "FAIL: B3: the process version 2 table"),
                 ("a gate without review", "post_architect spec_alignment \"", "post_architect \"", "FAIL: B3: design review"),
                 ("a section less", '"security",', "", "FAIL: B3: design review")):
