@@ -10,7 +10,10 @@ their state records in schemas/workflow-state.schema.json. This suite pins both:
      P5, the Gemini reviewer allowlist P6, interface-level architecture and tests-as-plan P7,
      the phase timeline P8), and the superseded wording is gone ("After EVERY agent dispatch",
      "MAX 2 RETRIES", an unbounded "If DRIFT -> re-dispatch").
-  2. Schema: a state carrying spike, scope_freeze, review_waves and phase_history validates; a
+  2. Process version 2 (§2.11): each rule is pinned, and a control removes each pinned text in turn
+     and expects its rule to fail. The section stands on its own, the version 1 sections are
+     marked, and every record-run.py command it names exists.
+  3. Schema: a state carrying spike, scope_freeze, review_waves and phase_history validates; a
      completed spike without its evidence, a freeze without its time, a wave with a bad
      revision and a timeline entry with a bad time do not.
 
@@ -47,8 +50,8 @@ with open(CORE, encoding="utf-8") as f:
 flat = re.sub(r"\s+", " ", core)
 
 
-def section(title):
-    m = re.search(r"^### " + re.escape(title) + r".*?$(.*?)(?=^### |^## |\Z)", core, re.M | re.S)
+def section(title, text=None):
+    m = re.search(r"^### " + re.escape(title) + r".*?$(.*?)(?=^### |^## |\Z)", core if text is None else text, re.M | re.S)
     return re.sub(r"\s+", " ", m.group(1)) if m else ""
 
 
@@ -103,7 +106,103 @@ for gone, what in (("After EVERY agent dispatch returns", "Gemini after every ag
                    ("If `DRIFT` → re-dispatch architect with specific corrections.", "the unbounded DRIFT re-dispatch")):
     check(gone not in core, f"prose: superseded wording is gone ({what})")
 
-# 2. Schema ----------------------------------------------------------------------------------
+# 2. Process version 2 ----------------------------------------------------------------------
+V2 = "2.11 Process Version 2"
+v2_rules = [
+    ("Phase 1 has the security officer's session before any architecture, and ends by script",
+     ["The security officer's session then writes the threats and the security and privacy rules, before any architecture",
+      "`record-run.py phase1-check --source <requirements file>`", "only its record `phase1_ready` ends the phase, never a value you write"]),
+    ("what the script cannot check goes to the design review by name",
+     ['Give each item it reports as "not verified by script" to the design review by name']),
+    ("architect and test planner, then the lint", ["The architect writes the design. The test planner (QA) writes one test per rule.",
+                                                    "`record-run.py design --lint` until it exits 0"]),
+    ("one design review with four sections", ["ONE design review", "CHECKPOINT: DESIGN-REVIEW", "the full original request",
+     "`review-budget.py round --gate design_review --sections requirements,security,architecture,alignment`"]),
+    ("the review's pass sets the four gates, nobody else",
+     ["A pass with the answer ALIGNED sets `post_extraction`, `post_ciso`, `post_architect` and `spec_alignment`; never set them yourself"]),
+    ("two rounds at most, the second through recheck", ["Two rounds at most", "`review-budget.py recheck --gate design_review`",
+                                                         "the open findings and every changed part"]),
+    ("the test-plan review stays, on failing tests", ["`record-run.py design --red`, then hold the second review, POST-QA, on the failing tests",
+                                                       "Phase 3 needs all five gates"]),
+    ("a STANDARD builder plans and builds in one session", ["**Phase 3, tier STANDARD.**", "MODE: plan-and-implement", "PLAN-TO: docs/plans/<name>.md"]),
+    ("the plan is recorded before the first edit, never as approved",
+     ["Its first step, before any edit, is `record-run.py record-plan --plan <file>`", "`PLAN_RECORDED`: recorded, never approved"]),
+    ("the builder stops before editing", ["It stops before editing when its confidence is below 0.70 or the design lacks a security decision"]),
+    ("a fix session does not record the plan again", ["does not record the plan again"]),
+    ("every other tier keeps the accepted plan", ["**Phase 3, tier MAJOR, CRITICAL, MINOR or unknown.** The plan is accepted separately",
+                                                   "`record-run.py accept-plan --plan <file>`"]),
+    ("a run becomes stricter, never looser", ["When the tier rises, the accepted plan is needed from the next dispatch on",
+     "A run that was ever MAJOR or CRITICAL never gets the one-session build"]),
+    ("the law list is named", ["When a rule has `legal_refs`, the dispatches of the design review and the builder name the path of the law list"]),
+    ("unattended questions are answered from the specifications or stop the run",
+     ["answer it from the specifications and list answer and source as an assumption", "if they do not answer it, the run stops"]),
+    ("what version 2 must not reduce", ["**Not reduced by version 2:**", "security and threat review before code", "no builder approves its own work",
+     "an independent security review of the code on the strongest model", "tests first", "scans and SBOM",
+     "the release gate with a person's approval", "the audit record"]),
+]
+
+
+def v2_missing(text, needles):
+    body = section(V2, text)
+    return [n for n in needles if n not in body]
+
+
+for what, needles in v2_rules:
+    missing = v2_missing(core, needles)
+    check(not missing, f"version 2: {what}", f"missing: {missing}")
+    kept = [n for n in needles if not v2_missing(f"### {V2}\n" + section(V2).replace(n, "", 1), [n])]
+    check(not kept, f"control: without its text the rule fails ({what})", f"still found: {kept}")
+
+def between(text, start, end):
+    return text.split(start, 1)[-1].split(end, 1)[0] if start in text else ""
+
+
+around = [
+    ("version 1 is the default, and each version names what it skips",
+     lambda t: all(n in between(t, "## 2. Agent Dispatch", "### 2.1") for n in (
+         "absent means 1", "never changed", "Version 1 follows §2.2 and §2.3 and skips §2.11",
+         "Version 2 follows §2.11 and skips §2.2 and §2.3")), "absent means 1"),
+    ("the spec alignment check is marked version 1 only",
+     lambda t: re.search(r"^### 2\.2 .*Process Version 1 Only", t, re.M), "### 2.2 Spec Alignment Check (Process Version 1 Only"),
+    ("the builder readback is marked version 1 only",
+     lambda t: re.search(r"^### 2\.3 .*Process Version 1 Only", t, re.M), "### 2.3 Builder Readback (Process Version 1 Only"),
+    ("the alignment section inherits the spec_alignment rules of the review budget",
+     lambda t: "holds for the findings of section `alignment` at the gate `design_review`" in section("2.5 Review Budget", t), "section `alignment` at the gate"),
+    ("gate enforcement points to what ends Phases 1 to 3",
+     lambda t: "§2.11 says what sets them and what ends Phases 1 to 3" in between(t, "## 3. Gate Enforcement", "## 4."), "what ends Phases 1 to 3"),
+]
+for what, holds, text in around:
+    check(holds(core), f"version 2: {what}")
+    check(text in core and not holds(core.replace(text, "")), f"control: without its text the rule fails ({what})")
+
+
+def sends_to_v1(text):
+    return re.findall(r"§2\.[23](?!\d)", section(V2, text))
+
+
+check(section(V2) and not sends_to_v1(core), "version 2: the section does not send its reader to a version 1 section")
+check(sends_to_v1(core.replace("**Phase 2.**", "**Phase 2.** See §2.3.")), "control: a reference to a version 1 section is found")
+
+
+def unknown_commands(text):
+    with open(os.path.join(ROOT, "scripts", "record-run.py"), encoding="utf-8") as fh:
+        source = fh.read()
+    named = re.findall(r"record-run\.py ([a-z0-9-]+)(?: (--[a-z]+))?", section(V2, text))
+    return [" ".join(n) for n in named if f'"{n[0]}"' not in source or (n[1] and f'"{n[1]}"' not in source)]
+
+
+check(not unknown_commands(core), "version 2: every record-run.py command it names exists", str(unknown_commands(core)))
+check(unknown_commands(core.replace("record-plan --plan", "save-plan --plan")), "control: an unknown command is found")
+for name, needles in (("SKILL.md", ["absent means 1", "phase1-check(script)", "CRITIC(design-review, BLOCKING)", "design --red(script) → CRITIC(post-qa, BLOCKING)", "accepted separately first"]),
+                      ("references/phase-workflows.md", ["does not bring the one-session build back", "§2.11 has the steps"]),
+                      ("references/verification-gates.md", ["### PHASE1-READY", "### DESIGN-REVIEW", "At most two rounds"])):
+    with open(os.path.join(ROOT, "skills", "workflow-reference", name), encoding="utf-8") as fh:
+        text = fh.read()
+    missing = [n for n in needles if n not in text]
+    check(not missing, f"version 2: the workflow-reference skill describes it ({name})", f"missing: {missing}")
+    check(all(n not in text.replace(n, "", 1) for n in needles), f"control: each pinned text stands once ({name})")
+
+# 3. Schema ----------------------------------------------------------------------------------
 try:
     import jsonschema
 except ImportError:

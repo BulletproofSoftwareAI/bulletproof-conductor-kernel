@@ -22,6 +22,9 @@ Adds:
 ### Promotion: MINOR → MAJOR
 Adds: All STANDARD additions plus all critic gates upgraded to BLOCKING
 
+### Promotion in process version 2
+The gates before the code are `phase1_ready`, the design review and POST-QA; they already block on STANDARD. From STANDARD to MAJOR the builder's plan must be accepted separately from the next dispatch on, and a later lower tier does not bring the one-session build back.
+
 ### Promotion: STANDARD → MAJOR
 Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-ARCH, POST-CISO, POST-QA, POST-IMPL)
 
@@ -53,18 +56,22 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 3. If modifying existing features → `conductor-builder` plan-only mode
 4. Skip to Phase 1
 
+## Phases 1 to 3 in process version 2
+
+`lib/dispatcher-core.md` §2.11 has the steps. They replace steps 2, 3, 5, 7, 8 and 10a below, which are for version 1; the other steps hold for both.
+
 ## Phase 1: Requirements Gathering & BRD Extraction
 
 ### Step 1: Requirements Research
 - Launch `conductor-research` agent
 - Output: Comprehensive BRD document
 
-### Step 2: CISO Review
+### Step 2: CISO Review (version 1)
 - Launch `conductor-ciso` to review BRD for security implications
 - Update BRD with security requirements
 - Add security acceptance criteria
 
-### Step 3: CRITIC CHECKPOINT: POST-CISO
+### Step 3: CRITIC CHECKPOINT: POST-CISO (version 1)
 - Launch `conductor-critic` to validate:
   - All STRIDE threat categories addressed
   - OWASP Top 10 coverage
@@ -82,7 +89,7 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 - Verify: every numbered item, tool/service, "must/shall/will/should" captured
 - Set `verification_gates.extraction_complete = true`
 
-### Step 5: CRITIC CHECKPOINT: POST-BRD-EXTRACTION
+### Step 5: CRITIC CHECKPOINT: POST-BRD-EXTRACTION (version 1)
 - Cross-reference every BRD requirement against BRD-tracker.json
 - Verify no requirements missed or incorrectly captured
 
@@ -99,14 +106,14 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 - API Design (`conductor-api-design`): OpenAPI 3.1 spec, mock server, contract tests
 - Database Design (`conductor-database`): Schema, migrations, indexes
 
-### Step 7: Spec Completeness Verification (BLOCKING)
+### Step 7: Spec Completeness Verification (BLOCKING, version 1)
 - Page inventory lists all pages
 - Link matrix lists all links
 - Every page has spec file
 - 100% BRD requirements have todo_file
 - Set `verification_gates.specs_complete = true`
 
-### Step 8: CRITIC CHECKPOINT: POST-ARCHITECT
+### Step 8: CRITIC CHECKPOINT: POST-ARCHITECT (version 1)
 - Verify 100% BRD-to-spec mapping
 - No orphan links, no placeholder content
 
@@ -127,7 +134,7 @@ Adds: All critic gates upgraded from advisory/mixed to BLOCKING (POST-BRD, POST-
 
 ## Phase 3: Implementation Loop
 
-### Step 10a: Implementation Planning (STANDARD/MAJOR)
+### Step 10a: Implementation Planning (STANDARD/MAJOR, version 1)
 - `conductor-builder` plan-only mode for complex specs
 - Confidence scores for each step
 

@@ -49,6 +49,8 @@ The dispatch contract is written as `kernel.dispatch_agent(qualified_name, promp
 
 The contract also specifies a runtime collision check: the resolved agent's source plugin must match the prefix in `qualified_name`, else `KER-DA-006 namespace_collision` (RC for F-01). It is not implemented.
 
+**Process version.** `process_version` in the state is set when the workflow is created and never changed; absent means 1. Version 1 follows §2.2 and §2.3 and skips §2.11. Version 2 follows §2.11 and skips §2.2 and §2.3. Everything else holds for both.
+
 ### 2.1 Token Estimate, Count and Cap
 
 The kernel's `scripts/token-budget.py` counts the tokens of the run from Claude Code's transcripts, subagents included (`docs/TOKEN-BUDGET.md`). Never estimate, add up or convert tokens to money yourself, and write no token figures into the state file. When the script gives no number, the number is "unknown" and the run goes on.
@@ -60,7 +62,7 @@ The kernel's `scripts/token-budget.py` counts the tokens of the run from Claude 
 
 **Denial-of-wallet protection (RC-7 / F-09) — specified, not enforced.** Per `lib/budget-defaults.yaml`, every dispatch is to be bounded by a per-trace budget (`max_input_tokens`, `max_output_tokens`, `max_cost_usd`, `max_dispatches_per_minute_per_trace`), and exceeding it is to emit `dispatch.budget_exceeded` and return `KER-DA-005`. No shipped code reads those defaults or enforces them; the cap above is what bounds a run. Stream mode MUST supply a stream-level budget at `kernel.stream.init` time; `lib/stream/stream-init.sh` refuses a stream without one (`KER-SI-006`).
 
-### 2.2 Spec Alignment Check (MANDATORY — After Architect, Before Builder)
+### 2.2 Spec Alignment Check (Process Version 1 Only: MANDATORY — After Architect, Before Builder)
 
 After an architecture/plan agent produces output, validate it against the original user description BEFORE any implementation begins. This catches comprehension errors early.
 
@@ -104,7 +106,7 @@ Record the result in `state.spec_alignment`:
 }
 ```
 
-### 2.3 Builder Readback (MANDATORY — Before Implementation Starts)
+### 2.3 Builder Readback (Process Version 1 Only: MANDATORY — Before Implementation Starts)
 
 The implementer plans in a dispatch of its own, and you accept the plan before any code is written. One plan may cover several specs.
 
@@ -218,6 +220,8 @@ The Gemini half of a domain's dual-model adversarial review is not this protocol
 
 ### 2.5 Review Budget and Escalation (MANDATORY — Every Review Loop)
 
+**Process version 2:** what this section says of the gate `spec_alignment` holds for the findings of section `alignment` at the gate `design_review` (§2.11).
+
 Every review loop (a critic checkpoint, a CISO review, spec alignment, QA or code review) is bounded by the kernel's `scripts/review-budget.py`. After each review round, write the round's findings to `.conductor-cache/round-findings.json` next to the state file (which the git ratchet ignores), one object per finding (`id`, `severity` as the reviewer gave it, `category`, `title`, and `security`, `source` and `blocking` whenever the reviewer gives them; pass every finding with its fields and let the script filter: it drops a `blocking: false` finding below the stop severities (by default anything but CRITICAL, HIGH included), so list those in the review's report as well; a reviewer that returns a plain list of mismatches gets one object per mismatch, and a finding without a severity counts as CRITICAL), list the ids a re-review confirms fixed under `resolved` (the file is then `{"findings": [...], "resolved": [...]}`; a re-review prompt names every earlier open id of the gate and asks the reviewer to confirm each fixed or not, and only the ids it confirms go under `resolved`), and record the round with `review-budget.py round --state <state file> --findings <findings file> --phase <current phase> --gate <gate id> --reviewer <the dispatched reviewer agent's name>`, with the same `--phase` and `--gate` on every round of one loop (the reviewer name decides whether a HIGH finding is security-critical); its first output line decides, and overrides every "re-dispatch until" wording for that loop. Write the findings file anew for each round and delete it once `round` ended with exit 0, 10 or 11; after 20 or any other exit it stays, because the round may not be recorded. conductor-dev's release gate refuses while the file is there. The Gemini remediation loop (§2.4) is not a review round: it keeps its own bound (at most 2 loops, then escalate). `review-budget.py` writes the state's `review_budget` block itself: never write that block, re-read the state file after every `review-budget.py` call, and change other keys with `Edit`, never with a whole-file `Write` from an older copy (which would drop the block and give capped gates fresh rounds).
 
 | Decision | Exit | Orchestrator action |
@@ -267,6 +271,37 @@ A turn that only sleeps and looks re-sends the whole conversation and does no wo
 - **Workers** run a long command in the foreground with a `timeout` (up to 600000 ms). An agent that ends its turn loses its background commands. Split a command that needs more than 10 minutes into parts. If that is impossible, start it in the background, stay until it has finished, and take the result from its exit code, never from its output.
 - Wait for a starting service in ONE command, with a Bash `timeout` of 600000: `curl -sf --max-time 5 --retry 60 --retry-delay 1 --retry-all-errors <url>` (it fails when the service never answers).
 
+### 2.11 Process Version 2: Phases 1 to 3
+
+**Phase 1.** Requirements go into `BRD-tracker.json` and the intent into the state. The security officer's session then writes the threats and the security and privacy rules, before any architecture; record it as completed. Last, run `record-run.py phase1-check --source <requirements file>`: only its record `phase1_ready` ends the phase, never a value you write. Give each item it reports as "not verified by script" to the design review by name.
+
+**Phase 2.**
+1. The architect writes the design. The test planner (QA) writes one test per rule. Run `record-run.py design --lint` until it exits 0.
+2. ONE design review: dispatch `conductor-kernel:critic` with `CHECKPOINT: DESIGN-REVIEW`, the full original request, the source document, both script outputs and the Phase 1 items. Record it (§2.5) with `review-budget.py round --gate design_review --sections requirements,security,architecture,alignment`. A pass with the answer ALIGNED sets `post_extraction`, `post_ciso`, `post_architect` and `spec_alignment`; never set them yourself.
+3. Two rounds at most. Before the second, run `design --lint` again and give the critic the output of `review-budget.py recheck --gate design_review`: it reviews the open findings and every changed part.
+4. Run `record-run.py design --red`, then hold the second review, POST-QA, on the failing tests, under its own gate `post_qa`. Phase 3 needs all five gates.
+
+**Phase 3, tier STANDARD.** The builder plans and builds in one session, without a separate look at its plan. The dispatch has these lines:
+
+```
+MODE: plan-and-implement
+PLAN-TO: docs/plans/<name>.md
+```
+
+- Its first step, before any edit, is `record-run.py record-plan --plan <file>`. Then set `builder_readback.verdict` to `PLAN_RECORDED`: recorded, never approved.
+- It stops before editing when its confidence is below 0.70 or the design lacks a security decision. Settle that in the design, never in the builder's prompt.
+- A fix session gets the same two lines and the same file, and does not record the plan again.
+
+**Phase 3, tier MAJOR, CRITICAL, MINOR or unknown.** The plan is accepted separately: dispatch `MODE: plan-only`, read the plan, run `record-run.py accept-plan --plan <file>`, then dispatch `MODE: implement-only` with `PLAN: <file>`, for fixes too. TRIVIAL follows §7.
+
+**Stricter, never looser.** When the tier rises, the accepted plan is needed from the next dispatch on. A run that was ever MAJOR or CRITICAL never gets the one-session build, whatever its tier says later.
+
+**Law list.** When a rule has `legal_refs`, the dispatches of the design review and the builder name the path of the law list.
+
+**Questions.** On `AMBIGUOUS`, or when the builder stops with a question, ask the operator. In an unattended run, answer it from the specifications and list answer and source as an assumption; if they do not answer it, the run stops.
+
+**Not reduced by version 2:** security and threat review before code; no builder approves its own work; an independent security review of the code on the strongest model; tests first; scans and SBOM; the release gate with a person's approval; the audit record.
+
 ---
 
 ## 3. Gate Enforcement
@@ -282,6 +317,8 @@ Verification gates the kernel recognizes (the canonical list maps to `state.veri
 post_architect, post_ciso, post_qa, post_implementation,
 post_pentest, post_supply_chain, pre_release, completeness_validation
 ```
+
+Process version 2 keeps these ids; §2.11 says what sets them and what ends Phases 1 to 3.
 
 Domain plugins may add additional gate ids under `state.verification_status` freely.
 
@@ -365,6 +402,9 @@ STANDARD: Full multi-phase ladder.
           → COMPLETENESS-VALIDATION (blocking)
 
 MAJOR:    Same as STANDARD but ALL critic gates blocking.
+
+Process version 2: §2.11 replaces SPEC-ALIGNMENT-CHECK and BUILDER-READBACK on every tier but TRIVIAL.
+          The design review is advisory on MINOR, blocking from STANDARD on.
 ```
 
 `conductor-kernel:analyze-codebase`, `:critic`, `:ciso`, `:completeness-validator`, `:gemini-validator`, `:bug-find`, and the security/compliance/retrospective agents are the kernel-side participants. Domain plugins supply the architect, implementer, QA, and domain-specific hardening / adversarial-review phases.

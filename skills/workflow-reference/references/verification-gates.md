@@ -20,9 +20,17 @@ Gate not executed at all. Used for TRIVIAL tier.
 | STANDARD | advisory | advisory | advisory | advisory | advisory | BLOCKING | BLOCKING | BLOCKING |
 | MAJOR | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING | BLOCKING |
 
+In process version 2 the design review takes the place of POST-BRD, POST-ARCH and POST-CISO: TRIVIAL skip, MINOR advisory, STANDARD and MAJOR BLOCKING.
+
 ## Gate Definitions
 
-### POST-CISO (Phase 1, Step 3)
+### PHASE1-READY (Phase 1 exit, process version 2)
+**Validates:** by script (`record-run.py phase1-check`): numbered requirements in the tracker, a filled intent, a security rule, the security officer's finished session
+
+### DESIGN-REVIEW (Phase 2, process version 2)
+**Validates:** requirements, security, architecture and alignment in one review, after `design --lint`. Its pass with the answer ALIGNED sets `post_extraction`, `post_ciso`, `post_architect` and `spec_alignment`. At most two rounds
+
+### POST-CISO (Phase 1, Step 3, version 1)
 **Validates:** Security review completeness
 - All STRIDE threat categories addressed
 - OWASP Top 10 coverage for web applications
@@ -30,13 +38,13 @@ Gate not executed at all. Used for TRIVIAL tier.
 - Compliance requirements mapped to controls
 - No critical security gaps remain
 
-### POST-BRD-EXTRACTION (Phase 1, Step 5)
+### POST-BRD-EXTRACTION (Phase 1, Step 5, version 1)
 **Validates:** BRD extraction completeness
 - Every BRD requirement has corresponding BRD-tracker.json entry
 - All integrations identified
 - No requirements missed or incorrectly captured
 
-### POST-ARCHITECT (Phase 2, Step 8)
+### POST-ARCHITECT (Phase 2, Step 8, version 1)
 **Validates:** Architecture decomposition
 - 100% BRD-to-spec mapping
 - Every spec has correct BRD-REQ reference
