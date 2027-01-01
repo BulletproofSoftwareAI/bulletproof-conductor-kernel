@@ -274,7 +274,8 @@ for unattended in (False, True):
     review(p, word="MISALIGNED", findings=one)
     decides("STOP", review(p, word="MISALIGNED", findings=one), f"an alignment finding open after round 2 (unattended: {unattended})")
     rb = of(p)["review_budget"]
-    check(rb["stopped"]["finding_ids"] == ["DR-1"] and "repair_round" not in gate_of(p)
+    check(rb["stopped"]["finding_ids"] == ["DR-1"] and "or alignment" in rb["stopped"]["reason"]
+          and "repair_round" not in gate_of(p)
           and not any(i.get("was_must_fix") for i in rb["open_items"]), "with no repair round and no must-fix", rb)
 LAST = "has had its last round"
 q = project()
@@ -381,7 +382,7 @@ for version in (None, 1):
     r = recheck(p)
     check(r[0] == 2 and "process_version 2" in r[2], "and so is recheck", r)
 for version in ("2", True, 2.0, 3):
-    refused(project(process_version=version), "process_version 2", f"process_version {version!r}")
+    refused(project(process_version=version), "only for a run with process_version 2", f"process_version {version!r}")
 p = project()
 write(os.path.dirname(p), ".conductor/runs/gate-status.json",
       {"_process_version:conductor-state.json": {"version": 1, "workflows": ["WF-1"]}})
@@ -392,6 +393,8 @@ decides("PASS", review(p), "the same with another run's version")
 p = project()
 write(os.path.dirname(p), "workflow-state.json", dict(of(p), workflow_id="WF-2", initiated_at="2027-01-01T08:00:00Z"))
 refused(p, "TWO RUNS IN ONE FOLDER", "a folder with two runs")
+r = recheck(p)
+check(r[0] == 2 and "TWO RUNS IN ONE FOLDER" in r[2], "and so is recheck: the state is checked before the review, too", r)
 refused(project(workflow_id=None, initiated_at=None), "names no run", "a state without a name of its run")
 refused(project(verification_status="pass"), "verification_status", "a state whose gates are no object")
 kernel = tempfile.mkdtemp(prefix="review-design-kernel.")
@@ -426,6 +429,20 @@ for at, first in ((1, None), (2, "MISALIGNED")):
           f"ALIGNED with a LOW alignment finding at the configured stop level is refused in round {at}", r)
 args[-1] = write(os.path.dirname(p), "report.md", report(resolved=["DR-1"]))
 decides("PASS", call(args, script=os.path.join(kernel, "scripts", "review-budget.py")), "and ALIGNED once it is confirmed fixed")
+with open(os.path.join(kernel, "scripts", "record-run.py"), "w") as f:  # a hook that takes the old state, not the new one
+    f.write("""import json, sys
+new = json.loads(json.load(sys.stdin)["tool_input"]["content"])
+if "source_round" in new.get("review_budget", {}).get("gates", {}).get("2:design_review", {}):
+    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "NOT THIS ONE"}}))
+""")
+p = project()
+args[2], args[-1] = p, write(os.path.dirname(p), "report.md", report(findings=[finding()]))
+decides("REVISE", call(args, script=os.path.join(kernel, "scripts", "review-budget.py")), "a round whose new state the hook takes")
+write(os.path.dirname(p), "report.md", report(resolved=["DR-1"]))
+before = raw(p)
+r = call(args, script=os.path.join(kernel, "scripts", "review-budget.py"))
+check("NOT THIS ONE" in r[1] + r[2] and word(r) != "PASS" and raw(p) == before, "a round whose new state the hook refuses "
+      "is not written", r)
 p = project()
 other = os.path.join(os.path.dirname(p), "state.json")
 shutil.copy(p, other)
