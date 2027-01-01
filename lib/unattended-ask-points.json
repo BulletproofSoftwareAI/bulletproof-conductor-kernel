@@ -161,7 +161,7 @@
       "anchor": "AMBIGUOUS",
       "asks": "Answers to the spec-alignment reviewer's AMBIGUOUS items.",
       "unattended": "default",
-      "behaviour": "Re-dispatch the architect once with the ambiguous items, resolving each from the BRD or else by the most conservative reading inside the PRD's scope; record the resolutions in spec_alignment.issues and run_mode.decisions. Then the reviewer reviews again: only its recorded ALIGNED opens Phase 3."
+      "behaviour": "Re-dispatch the architect once with the ambiguous items, resolving each from the BRD or else by the most conservative reading inside the PRD's scope; record the resolutions in spec_alignment.issues and run_mode.decisions. Then the reviewer reviews again: only its recorded ALIGNED opens Phase 3. In process version 2 the coordinator answers from the specifications and lists answer and source as an assumption; if they do not answer it, the run stops."
     },
     {
       "id": "readback-questions",
@@ -169,7 +169,7 @@
       "anchor": "If the implementer lists questions → escalate to operator.",
       "asks": "Answers to the implementer's readback questions.",
       "unattended": "default",
-      "behaviour": "Answer each from the BRD, architecture and specs; where they are silent, give the most conservative answer inside the PRD's scope and record it."
+      "behaviour": "Answer each from the BRD, architecture and specs; where they are silent, give the most conservative answer inside the PRD's scope and record it. In process version 2 a STANDARD builder answers from the specifications and lists answer and source as an assumption; if they do not answer it, the run stops."
     },
     {
       "id": "gemini-verdict-escalate",

@@ -52,7 +52,7 @@ When reviewing ANY deliverable:
 
 | Checkpoint | Trigger | Purpose | Default Mode |
 |------------|---------|---------|--------------|
-| **DESIGN-REVIEW** (version 2) | After the architect, before QA writes the tests | Requirements, security, architecture and alignment in one review | BLOCKING (STANDARD, MAJOR, CRITICAL) |
+| **DESIGN-REVIEW** (version 2) | After the architect and after QA has written one test per rule, before POST-QA | Requirements, security, architecture and alignment in one review | BLOCKING (STANDARD, MAJOR, CRITICAL) |
 | **POST-BRD-EXTRACTION** (version 1 only) | After conductor extracts BRD requirements | Verify 100% extraction, no missing requirements | Tier-dependent |
 | **POST-ARCHITECT** (version 1 only) | After architect creates specs | Verify all BRD requirements have specs, no orphan links | Tier-dependent |
 | **POST-CISO** (version 1 only) | After security review | Verify security requirements are actionable and complete | Tier-dependent |
@@ -485,6 +485,8 @@ Each finding carries exactly one `section`, that of the item it fails, and a sta
 **PASS**: every item checked, both scripts confirmed, no blocking finding, and ALIGNED. Anything else does not pass. In advisory mode report the same and do not block.
 
 #### Recheck
+
+An open finding keeps its severity. If evidence shows it is less serious than you said, lower it and give the reason in the finding as `"downgrade_reason": "..."`; the script refuses a lower severity without one.
 
 A second round is not a new full review. Its scope is the output of `review-budget.py recheck --gate design_review`: the open finding ids, and the rules and files changed since the last round.
 
