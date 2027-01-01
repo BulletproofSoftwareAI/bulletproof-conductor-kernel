@@ -2,6 +2,8 @@
 # gemini-validate.sh: one independent validation of an agent's work, under the validation budget.
 #
 # Usage:  gemini-validate.sh <project_root> <agent_name> <prompt-file>
+#         gemini-validate.sh --check <project_root>   does the reviewer answer at all? One small question
+#                                                     of at most 90 s, not recorded as a validation.
 #
 # Who validates: Google's Gemini through agy (scripts/agy-print.sh). Where agy is not installed,
 # a separate Claude process (scripts/claude-validate.py). An agy that is installed but fails is
@@ -32,6 +34,7 @@
 set -u
 
 PROMPT_FILE=""
+CHECK=""
 REVIEWER=""
 CHILD=""
 ANSWER=""
@@ -112,6 +115,15 @@ finish() { # finish STATUS
     exit "$1"
 }
 
+if [ "$#" -eq 2 ] && [ "$1" = --check ]; then
+    CHECK=1
+    if ! PROMPT_FILE="$(mktemp)" || ! printf 'TASK: say that you can be reached.\nEXPECTED DELIVERABLES:\n1. The evidence holds the word ready.\n\nEVIDENCE:\nready\n\nAnswer with the line VERDICT: PASS.\n' >"$PROMPT_FILE"; then
+        printf 'VERDICT: ERROR\nSUMMARY: no temporary file for the question\n'
+        finish 3
+    fi
+    export CONDUCTOR_VALIDATION_BUDGET_SECONDS=90
+    set -- "$2" service-check "$PROMPT_FILE"
+fi
 if [ "$#" -ne 3 ]; then
     printf 'VERDICT: ERROR\nSUMMARY: usage: gemini-validate.sh <project_root> <agent_name> <prompt-file>\n'
     finish 2
@@ -172,7 +184,7 @@ if [ "$REVIEWER" = agy ] && ! ANSWER="$(mktemp)"; then
 fi
 
 STATE="$PROJECT_ROOT/conductor-state.json"
-if [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
+if [ -z "$CHECK" ] && [ -f "$KERNEL/scripts/review-budget.py" ] && [ -f "$STATE" ]; then
     PHASE="$(jq -r '.current_phase.number // .current_phase // 0' "$STATE" 2>/dev/null)"
     case "$PHASE" in '' | *[!0-9.]*) PHASE=0 ;; esac
     COMMAND=(python3 "$KERNEL/scripts/review-budget.py" run --state "$STATE" --phase "$PHASE"
