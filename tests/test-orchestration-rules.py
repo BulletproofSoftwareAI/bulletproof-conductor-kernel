@@ -174,8 +174,9 @@ around = [
      lambda t: re.search(r"^### 2\.3 .*Process Version 1 Only", t, re.M), "### 2.3 Builder Readback (Process Version 1 Only"),
     ("the alignment section inherits the spec_alignment rules of the review budget",
      lambda t: "holds for the findings of section `alignment` at the gate `design_review`" in section("2.5 Review Budget", t), "section `alignment` at the gate"),
-    ("an open alignment finding gets no repair round",
-     lambda t: "except that such a finding gets no repair round" in section("2.5 Review Budget", t), "gets no repair round"),
+    ("no design review finding gets a repair round",
+     lambda t: "none of its findings gets a repair round, an authorized extra round or becomes a must-fix" in section("2.5 Review Budget", t),
+     "none of its findings gets a repair round"),
     ("gate enforcement points to what ends Phases 1 to 3",
      lambda t: "§2.11 says what sets them and what ends Phases 1 to 3" in between(t, "## 3. Gate Enforcement", "## 4."), "what ends Phases 1 to 3"),
 ]
