@@ -167,6 +167,12 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.7.2** — less repeated review work, and clearer endings of unattended runs:
+
+- A spec-alignment review with only LOW or INFO findings counts as aligned; they wait in the backlog.
+- An unattended run that ends unfinished without a reason says so in its state file.
+- One check shows whether the second-model reviewer answers. `CHANGELOG.md` has the details.
+
 **v0.7.1** — a fix:
 
 - A status page that runs as another user can see that a run is paused at its token cap.
