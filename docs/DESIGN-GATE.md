@@ -109,6 +109,9 @@ When nothing is missing it writes `.conductor/runs/design-phase1.json` (`bulletp
 ## What this does not close
 
 - **What a script could not verify**, in `not_verified_by_script`. The design review confirms each item by name, but its report has no fixed place for them, so `round` does not check that it did.
+- **Whether the critic read a changed security plan again.** After a change, `phase1-check` must run again; it compares files and does not prove a second reading, so ask for the `post_ciso` check again.
+- **A report that contradicts itself in free text.** `round` refuses a second `ALIGNMENT:` line in the usual forms, not in a table or a sentence. An open MEDIUM or higher alignment finding is refused in any case.
+- **A `workflow_id` used again under the other process version** is refused, also for a new run. Give each run its own `workflow_id`.
 - **Whether a test tests its rule**, and fails for the right reason. The QA review reads the test code.
 - **A test changed after its failing run** is named for review, not refused.
 - **Whether the plan was read.** `accept-plan` records an acceptance, not a reading.
