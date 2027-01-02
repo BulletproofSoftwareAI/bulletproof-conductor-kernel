@@ -10,7 +10,10 @@ their state records in schemas/workflow-state.schema.json. This suite pins both:
      P5, the Gemini reviewer allowlist P6, interface-level architecture and tests-as-plan P7,
      the phase timeline P8), and the superseded wording is gone ("After EVERY agent dispatch",
      "MAX 2 RETRIES", an unbounded "If DRIFT -> re-dispatch").
-  2. Schema: a state carrying spike, scope_freeze, review_waves and phase_history validates; a
+  2. Process version 2 (§2.11): each rule is pinned, and a control removes each pinned text in turn
+     and expects its rule to fail. The section stands on its own, the version 1 sections are
+     marked, and every record-run.py command it names exists.
+  3. Schema: a state carrying spike, scope_freeze, review_waves and phase_history validates; a
      completed spike without its evidence, a freeze without its time, a wave with a bad
      revision and a timeline entry with a bad time do not.
 
@@ -47,8 +50,8 @@ with open(CORE, encoding="utf-8") as f:
 flat = re.sub(r"\s+", " ", core)
 
 
-def section(title):
-    m = re.search(r"^### " + re.escape(title) + r".*?$(.*?)(?=^### |^## |\Z)", core, re.M | re.S)
+def section(title, text=None):
+    m = re.search(r"^### " + re.escape(title) + r".*?$(.*?)(?=^### |^## |\Z)", core if text is None else text, re.M | re.S)
     return re.sub(r"\s+", " ", m.group(1)) if m else ""
 
 
@@ -103,7 +106,147 @@ for gone, what in (("After EVERY agent dispatch returns", "Gemini after every ag
                    ("If `DRIFT` → re-dispatch architect with specific corrections.", "the unbounded DRIFT re-dispatch")):
     check(gone not in core, f"prose: superseded wording is gone ({what})")
 
-# 2. Schema ----------------------------------------------------------------------------------
+# 2. Process version 2 ----------------------------------------------------------------------
+V2 = "2.11 Process Version 2"
+v2_rules = [
+    ("Phase 1 has the security officer's session before any architecture, and its script writes the record",
+     ["The security officer's session then writes the threats and the security and privacy rules, before any architecture",
+      "`record-run.py phase1-check --source <requirements file>`", "only it writes `phase1_ready`, never you"]),
+    ("the security plan has its own check by the critic, as in version 1",
+     ["Then hold POST-CISO: `conductor-kernel:critic` reviews these threats and rules under its own gate `post_ciso` (§2.5, `--phase 1`)",
+      "recorded and accepted as in version 1", "fixes go back to the security officer", "so that its hashes cover the corrected files"]),
+    ("Phase 1 ends on both gates", ["Phase 1 ends on `phase1_ready` and `post_ciso`."]),
+    ("what the script cannot check goes to the design review by name",
+     ['Give each item it reports as "not verified by script" to the design review by name']),
+    ("architect and test planner, then the lint", ["The architect writes the design. The test planner (QA) writes one test per rule.",
+                                                    "`record-run.py design --lint` until it exits 0"]),
+    ("one design review with four sections", ["ONE design review", "CHECKPOINT: DESIGN-REVIEW", "the full original request",
+     "`review-budget.py round --gate design_review --sections requirements,security,architecture,alignment`",
+     "`--findings` is the critic's report itself, saved unchanged"]),
+    ("the review's pass sets its three gates, nobody else",
+     ["A pass with the answer ALIGNED sets `post_extraction`, `post_architect` and `spec_alignment`; never set them yourself"]),
+    ("two rounds at most, the second through recheck", ["Two rounds at most", "`review-budget.py recheck --gate design_review`",
+                                                         "the open findings and every changed part",
+                                                         "An alignment finding still open after it stops the run"]),
+    ("the test-plan review stays, on failing tests", ["`record-run.py design --red`, then hold the second review, POST-QA, on the failing tests",
+                                                       "Phase 2 ends on `spec_alignment`, `post_architect`, `post_extraction` and `post_qa`."]),
+    ("a STANDARD builder plans and builds in one session", ["**Phase 3, tier STANDARD.**", "MODE: plan-and-implement", "PLAN-TO: docs/plans/<name>.md"]),
+    ("the plan is recorded before the first edit, never as approved",
+     ["Its first step, before any edit, is `record-run.py record-plan --plan <file>`", "`PLAN_RECORDED`: recorded, never approved"]),
+    ("the builder stops before editing", ["It stops before editing when its confidence is below 0.70 or the design lacks a security decision"]),
+    ("a fix session does not record the plan again", ["does not record the plan again"]),
+    ("every other tier keeps the accepted plan", ["**Phase 3, tier MAJOR, CRITICAL, MINOR or unknown.** The plan is accepted separately",
+                                                   "`record-run.py accept-plan --plan <file>`"]),
+    ("a run becomes stricter, never looser", ["When the tier rises, the accepted plan is needed from the next dispatch on",
+     "A run that was ever MAJOR or CRITICAL never gets the one-session build"]),
+    ("the law list is named", ["When a rule has `legal_refs`, the dispatches of the design review and the builder name the path of the law list"]),
+    ("unattended questions are answered from the specifications or stop the run",
+     ["answer it from the specifications and list answer and source as an assumption", "if they do not answer it, the run stops"]),
+    ("what version 2 must not reduce", ["**Not reduced by version 2:**", "security and threat review before code", "no builder approves its own work",
+     "an independent security review of the code on the strongest model", "tests first", "scans and SBOM",
+     "the release gate and its question to a person", "the audit record"]),
+]
+
+
+def v2_missing(text, needles):
+    body = section(V2, text)
+    return [n for n in needles if n not in body]
+
+
+for what, needles in v2_rules:
+    missing = v2_missing(core, needles)
+    check(not missing, f"version 2: {what}", f"missing: {missing}")
+    kept = [n for n in needles if not v2_missing(f"### {V2}\n" + section(V2).replace(n, "", 1), [n])]
+    check(not kept, f"control: without its text the rule fails ({what})", f"still found: {kept}")
+
+def between(text, start, end):
+    return text.split(start, 1)[-1].split(end, 1)[0] if start in text else ""
+
+
+around = [
+    ("version 1 is the default, and each version names what it skips",
+     lambda t: all(n in between(t, "## 2. Agent Dispatch", "### 2.1") for n in (
+         "absent means 1", "never changed", "Version 1 follows §2.2 and §2.3 and skips §2.11",
+         "Version 2 follows §2.11 and skips §2.2 and §2.3")), "absent means 1"),
+    ("the spec alignment check is marked version 1 only",
+     lambda t: re.search(r"^### 2\.2 .*Process Version 1 Only", t, re.M), "### 2.2 Spec Alignment Check (Process Version 1 Only"),
+    ("the builder readback is marked version 1 only",
+     lambda t: re.search(r"^### 2\.3 .*Process Version 1 Only", t, re.M), "### 2.3 Builder Readback (Process Version 1 Only"),
+    ("the alignment section inherits the spec_alignment rules of the review budget",
+     lambda t: "holds for the findings of section `alignment` at the gate `design_review`" in section("2.5 Review Budget", t), "section `alignment` at the gate"),
+    ("no design review finding gets a repair round",
+     lambda t: "none of its findings gets a repair round, an authorized extra round or becomes a must-fix" in section("2.5 Review Budget", t),
+     "none of its findings gets a repair round"),
+    ("gate enforcement points to what ends Phases 1 to 3",
+     lambda t: "§2.11 says what sets them and what ends Phases 1 to 3" in between(t, "## 3. Gate Enforcement", "## 4."), "what ends Phases 1 to 3"),
+]
+for what, holds, text in around:
+    check(holds(core), f"version 2: {what}")
+    check(text in core and not holds(core.replace(text, "")), f"control: without its text the rule fails ({what})")
+
+
+def post_ciso_apart(text):
+    """POST-CISO stands between the security officer's session and phase1-check, and Phase 2 does not name its gate."""
+    one, two = (between(section(V2, text), f"**Phase {n}", f"**Phase {n + 1}") for n in (1, 2))
+    at = [one.find(w) for w in ("The security officer's session", "hold POST-CISO", "record-run.py phase1-check")]
+    return -1 < at[0] < at[1] < at[2] and bool(two) and "post_ciso" not in two
+
+
+check(post_ciso_apart(core), "version 2: POST-CISO comes before phase1-check, and the design review does not set it")
+check(not post_ciso_apart(core.replace("Then hold POST-CISO", "", 1).replace("Phase 1 ends on", "Then hold POST-CISO. Phase 1 ends on", 1)),
+      "control: POST-CISO after phase1-check is found")
+check(not post_ciso_apart(core.replace("sets `post_extraction`,", "sets `post_extraction`, `post_ciso`,", 1)),
+      "control: a design review that sets post_ciso is found")
+
+
+def sends_to_v1(text):
+    return re.findall(r"§2\.[23](?!\d)", section(V2, text))
+
+
+check(section(V2) and not sends_to_v1(core), "version 2: the section does not send its reader to a version 1 section")
+check(sends_to_v1(core.replace("**Phase 2.**", "**Phase 2.** See §2.3.")), "control: a reference to a version 1 section is found")
+
+
+def unknown_commands(text):
+    with open(os.path.join(ROOT, "scripts", "record-run.py"), encoding="utf-8") as fh:
+        source = fh.read()
+    named = re.findall(r"record-run\.py ([a-z0-9-]+)(?: (--[a-z]+))?", section(V2, text))
+    return [" ".join(n) for n in named if f'"{n[0]}"' not in source or (n[1] and f'"{n[1]}"' not in source)]
+
+
+check(not unknown_commands(core), "version 2: every record-run.py command it names exists", str(unknown_commands(core)))
+check(unknown_commands(core.replace("record-plan --plan", "save-plan --plan")), "control: an unknown command is found")
+for name, needles in (("SKILL.md", ["absent means 1", "CRITIC(post-ciso) → phase1-check(script)", "CRITIC(design-review, BLOCKING)", "design --red(script) → CRITIC(post-qa, BLOCKING)", "accepted separately first"]),
+                      ("references/phase-workflows.md", ["does not bring the one-session build back", "§2.11 has the steps",
+                                                       "The gates before the code are POST-CISO,", "Step 3 (POST-CISO) then comes after step 4"]),
+                      ("references/verification-gates.md", ["### PHASE1-READY", "### DESIGN-REVIEW", "At most two rounds",
+                                                          "In process version 2 POST-CISO stays as above", "after POST-CISO; Phase 1 needs both"])):
+    with open(os.path.join(ROOT, "skills", "workflow-reference", name), encoding="utf-8") as fh:
+        text = fh.read()
+    missing = [n for n in needles if n not in text]
+    check(not missing, f"version 2: the workflow-reference skill describes it ({name})", f"missing: {missing}")
+    check(all(n not in text.replace(n, "", 1) for n in needles), f"control: each pinned text stands once ({name})")
+
+# No text may say that POST-CISO is for version 1 only, or that the design review replaces or sets it.
+GIVEN_UP = re.compile(r"POST-CISO\W*\([^)\n]*version 1|(?:in place of|takes the place of|replaces)[^.:;\n]*POST-CISO"
+                      r"|ALIGNED sets[^.;\n]*post_ciso|Version 1: `post_ciso`")
+for name, kept, old in (
+        ("agents/critic.md", "| **POST-CISO** | After security review; in version 2 before `phase1-check` |", "| **POST-CISO** (version 1 only) | After security review |"),
+        ("agents/critic.md", "It replaces POST-BRD-EXTRACTION, POST-ARCHITECT and the", "It replaces POST-BRD-EXTRACTION, POST-ARCHITECT, POST-CISO and the"),
+        ("agents/critic.md", "in place of POST-BRD and POST-ARCH;", "in place of POST-BRD, POST-ARCH and POST-CISO;"),
+        ("agents/critic.md", "### CHECKPOINT 3: POST-CISO\n", "### CHECKPOINT 3: POST-CISO (process version 1 only)\n"),
+        ("agents/ciso.md", "`post_ciso`, set by the critic; its findings come back to you. Version 2 also: `phase1_ready`", "Version 1: `post_ciso`, set by the critic. Version 2: `phase1_ready`"),
+        ("docs/DESIGN-GATE.md", "after the critic's check of the security plan (`post_ciso`); the phase needs both", None),
+        ("skills/workflow-reference/references/phase-workflows.md", "CHECKPOINT: POST-CISO\n", "CHECKPOINT: POST-CISO (version 1)\n"),
+        ("skills/workflow-reference/references/verification-gates.md", "takes the place of POST-BRD and POST-ARCH:", "takes the place of POST-BRD, POST-ARCH and POST-CISO:"),
+        ("skills/workflow-reference/references/verification-gates.md", "ALIGNED sets `post_extraction`, `post_architect`", "ALIGNED sets `post_extraction`, `post_ciso`, `post_architect`")):
+    with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+        text = fh.read()
+    check(text.count(kept) == 1 and not GIVEN_UP.search(text), f"version 2: POST-CISO stays a check of its own ({name}: {kept.strip()[:50]})")
+    if old:
+        check(GIVEN_UP.search(text.replace(kept, old)), f"control: the earlier wording is found ({name}: {old.strip()[:50]})")
+
+# 3. Schema ----------------------------------------------------------------------------------
 try:
     import jsonschema
 except ImportError:

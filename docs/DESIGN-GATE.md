@@ -73,8 +73,45 @@ In all of them, a check that crashes or runs out of its 25 seconds refuses and n
 
 **A run that started before this version** is not refused: the gates record "design tests: not applied, run started before this version". The sign is the kernel's phase record: `.conductor-cache/conductor_run_phase`, or, as long as there is none, `conductor_last_phase` of the version before. Without it (a fresh clone), when it is cut short or damaged, when it names another run, after a failed save (`.conductor-phase-not-saved` is there), or with a state that has neither an id nor a start time, there is no sign and the run is judged: write the rules of the remaining work and record their failing run.
 
+## Process version 2
+
+A run whose state has `"process_version": 2` from its creation on follows these rules as well. Without the field, or with 1, everything above holds and nothing here does. Any other value is refused.
+
+**The version stays.** The hook keeps it in `.conductor/runs/gate-status.json`, beside the tier: `"_process_version:<state file>": {"version": 2, "workflows": [<the run's id and start times>]}`. A write that changes, adds or removes the version of a run is refused; an explicit 1 and no field are the same. A run that gets another id but keeps its start time is the same run. Names that the state file no longer has stay on record with their version, under `"_process_version:<state file>#<version>"`, so a run that is renamed and named back keeps its version too. Version 2 is also refused when that file cannot be read.
+
+**`record-run.py phase1-check --source <file>`** is the last step of Phase 1, after the critic's check of the security plan (`post_ciso`); the phase needs both. The script needs every numbered requirement of the source in `BRD-tracker.json` (as an id or in an entry's text), a description for each requirement, a filled `intent` in the state, a security rule in `.conductor/design.json` (its test can come later), `docs/security-review.md`, and a finished session of the security officer in the state (`completed_tasks` with outcome `success`, or `agent_instances` with status `completed`). Requirements without a number, or a "must" or "shall" on a line without one, are reported as "not verified by script": the design review confirms them by name. The source is a text file inside the project.
+
+When nothing is missing it writes `.conductor/runs/design-phase1.json` (`bulletproof.design-phase1.v1`): under `workflows`, by the run's id, `phase1_ready` (true), `workflow`, `checked_at`, `source` (path, sha256), `tracker_sha256`, `security_review_sha256`, `security_plan` (`id`, `kind` and `rule` of each security and privacy rule), `requirements` (how many), `security_rules` (ids) and `not_verified_by_script` (a list, empty when all was compared). A check that fails removes the run's entry. On the way out of Phase 1, and only there, the phase hook compares the three files and the security and privacy rules with this record. Requirement ids, tests and other rules that are added later change nothing. After any other change, run the check again; a changed security plan goes through `post_ciso` first. In `.conductor/design.json` the rules are enough here: `run`, tests and requirement ids can come later, and everything after Phase 1 needs them.
+
+**`record-run.py design --lint`** reads the design on paper, and `--red` does so first. One line per fault:
+
+- a requirement that no rule names, a rule that names an unknown one, or a `todo_file` that is missing or does not name its requirement;
+- a file in `TODO/` that no requirement and no map names. Maps are `TODO/00-*.md` and `docs/architecture.md`;
+- `docs/architecture.md` or `docs/security-review.md` that is missing;
+- one of the maps `TODO/00-brd-mapping.md`, `TODO/00-page-inventory.md` and `TODO/00-link-matrix.md` that is missing;
+- a page of the inventory (a table with the columns Page and Spec File) that no link leads out of, in a table with Source and Destination. "All Pages" as a source is each of them, and a link to itself is no way out;
+- links of Type `Redirect` that lead in a circle. Pages that link to each other are ordinary navigation;
+- a link without a destination, a link to a file that is not there, a file a map names that is not there, or a row of a `Spec Status` table without a specification. Addresses of other sites and routes that start with `/` are not followed;
+- text still to be written (TBD, FIXME, "TODO:", "lorem ipsum", "coming soon", "to be decided", "[insert ...");
+- the text of a rule (three words or more) in `TODO/`, `docs/architecture.md` or `docs/security-review.md`: write its id there;
+- an id in those files that looks like the design's rule ids and is none. In a specification, FR-, TR-, AR- and AC- numbers are its own.
+
+`--lint` prints a `CHECKED` line for each check it did. An inventory that lists no page is reported as "not verified by script": the design review confirms that the product has none.
+
+**A builder that plans and builds in one session.** On tier STANDARD a dispatch with the lines `MODE: plan-and-implement` and `PLAN-TO: <file>` starts without an accepted plan, when Phase 3 is in the state, the failing tests are recorded, `spec_alignment.verdict` is ALIGNED, and `post_architect`, `post_qa`, `post_ciso` and `post_extraction` have passed. The state's word is not enough: the last design review of this run in `review-rounds.json` must have passed. On every other tier, an unknown one included, the builder needs an accepted plan as before.
+
+**`record-run.py record-plan --plan <file>`** is that builder's first step, before any edit. The plan needs what `accept-plan` needs. It is stored in `design-plans.json` under `self_recorded` (`sha256`, `recorded_at`, `workflow`), apart from the accepted ones under `plans`, and never counts as accepted. Recorded text stays: a change goes into a plan of its own.
+
+**`post_implementation` and `pre_release`** are refused when no plan is on record (on STANDARD a self-recorded or an accepted one, else an accepted one), when the first one is later than the first commit with code after the first failing run, or when its file has changed since. Tests, documents and the build's own files are not code. Code that was never committed has no time, so there only the record itself is checked.
+
+**Exit codes** of `phase1-check` and `design --lint`: 0 in order, 1 something is missing or wrong, 2 cannot be judged.
+
 ## What this does not close
 
+- **What a script could not verify**, in `not_verified_by_script`. The design review confirms each item by name, but its report has no fixed place for them, so `round` does not check that it did.
+- **Whether the critic read a changed security plan again.** After a change, `phase1-check` must run again; it compares files and does not prove a second reading, so ask for the `post_ciso` check again.
+- **A report that contradicts itself in free text.** `round` refuses a second `ALIGNMENT:` line in the usual forms, not in a table or a sentence. An open MEDIUM or higher alignment finding is refused in any case.
+- **A `workflow_id` used again under the other process version** is refused, also for a new run. Give each run its own `workflow_id`.
 - **Whether a test tests its rule**, and fails for the right reason. The QA review reads the test code.
 - **A test changed after its failing run** is named for review, not refused.
 - **Whether the plan was read.** `accept-plan` records an acceptance, not a reading.

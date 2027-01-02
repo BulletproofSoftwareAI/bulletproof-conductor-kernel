@@ -168,6 +168,14 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 ## Status
 
+**v0.8.0** — fewer, broader design reviews for new runs that ask for them, and a closed audit database:
+
+- With `"process_version": 2` in its state, a dev run has one design review in place of three checks; the separate check of the security plan stays. Without the field a run keeps its steps and gates.
+- The gate check takes the last recorded review by its position, not by its time.
+- A stream script closes the audit database to other users before it writes. A reader that runs as another user loses access. `CHANGELOG.md` has the details.
+
+A domain plugin that pins `^0.7.x` does not accept this version: it needs its own release.
+
 **v0.7.2** — less repeated review work, and clearer endings of unattended runs:
 
 - A spec-alignment review with only LOW or INFO findings counts as aligned; they wait in the backlog.

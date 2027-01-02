@@ -110,6 +110,21 @@ jobs:
       - name: Manifest versions agree
         if: needs.changes.outputs.code != 'false'
         run: tests/test-version-sync.sh
+      - name: The SBOM is what the repository gives
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-build-sbom.py
+      - name: The data-flow diagram in SECURITY.md matches the code
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-data-flow-diagram.py
+      - name: The audit database, its side files and the fallback are readable by their owner only
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-audit-db-mode.py
+      - name: The drift detector for copies of the dispatcher prose (fixtures only)
+        if: needs.changes.outputs.code != 'false'
+        run: bash tests/test-dispatcher-diff.sh
+      - name: The check for text that a command file's rendering would replace (fixtures only)
+        if: needs.changes.outputs.code != 'false'
+        run: bash tests/test-canonical-render.sh
       - name: agy-print helper
         if: needs.changes.outputs.code != 'false'
         run: tests/test-agy-print.sh
@@ -129,6 +144,9 @@ jobs:
       - name: Only CRITICAL and HIGH review findings re-dispatch; the rest wait in the review backlog
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-review-backlog.py
+      - name: Design review budget (process version 2)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-review-budget-design.py
       - name: Skill-promote numbered headings
         if: needs.changes.outputs.code != 'false'
         run: tests/test-skill-promote-headings.sh
@@ -220,6 +238,12 @@ jobs:
       - name: Design gate (failing tests before Phase 3 code, passing after it, accepted plans, closed findings)
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-design-gate.py
+      - name: Process version 2, the recorder (design lint, phase 1 check, recorded plan, one-session build, pinned version)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-design-lint-and-plan.py
+      - name: Process version 2, the phase hook (its gate table, recorded design review, kept version, once MAJOR)
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-process-version.py
       - name: The efficiency rules (review budget, scope freeze, spike, review wave, Gemini allowlist, tests as plan, phase timeline) are in the canonical prose and schema
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-orchestration-rules.py

@@ -6,7 +6,7 @@
 #
 # Assertions (R3):
 #   A. Manifest is well-formed and self-consistent.
-#   B. Manifest <-> the hook's PHASE_GATES table (hooks/scripts/post-state-write.sh).
+#   B. Manifest <-> the hook's PHASE_GATES and PHASE_GATES_V2 tables (hooks/scripts/post-state-write.sh).
 #   C. Manifest <-> the dev schema's verification_status property keys (bidirectional).
 #   D. Manifest canonical-eight <-> the fenced list in EVERY file of the canonical
 #      chain — one source, its mirrors, and every consumer — enumerated from
@@ -203,6 +203,12 @@ BAD_SAT="$(jq -r '[.gates[] | select((.satisfied as $s | $satnames | index($s)) 
 BAD_APP="$(jq -r '[.gates[] | select(.applicability != "always" and .applicability != "dev_or_absent") | .id] | join(" ")' "$MANIFEST")"
 [ -z "$BAD_APP" ] || fail "A: gates with an unknown applicability: $BAD_APP"
 
+# Version 2 moves gates, it never loses one.
+V2_ODD="$(jq -r '([.gates[].id] | sort) as $one | .process_versions["2"] as $two | ([$two.phase_exits[]?[]] | sort) as $all
+    | ($two.own_gates // {} | keys) as $own | (($one - $all) + ($all - $one - $own) + ($own - $all)
+       + ($two.design_review.gates - $one) + [$all | group_by(.)[] | select(length > 1)[0]]) | join(" ")' "$MANIFEST")" || V2_ODD="(not readable)"
+[ -z "$V2_ODD" ] || fail "A: process version 2 loses, repeats or does not define: $V2_ODD"
+
 [ "$FAIL" -eq "$FAIL_BEFORE_A" ] && pass "A: manifest is self-consistent ($(jq '.gates|length' "$MANIFEST") gates)"
 
 # ---------------------------------------------------------------------------
@@ -222,6 +228,26 @@ else
     else
         fail "B: hook PHASE_GATES diverges from the manifest:"
         diff <(printf '%s\n' "$MAN_PAIRS") <(printf '%s\n' "$HOOK_PAIRS") | sed 's/^/      /' >&2 || true
+    fi
+
+    # B3. The same for process version 2: its table, the gates of the design review and the sections.
+    HOOK_V2="$(awk '/^PHASE_GATES_V2="/{f=1;next} f&&/^"/{f=0} f&&/^[0-9]/{print}' "$HOOK" \
+        | awk -F: 'NF==2{n=split($2,a,","); for(i=1;i<=n;i++){gsub(/ /,"",a[i]); if(a[i]!="") print a[i]":"$1}}' | sort)"
+    MAN_V2="$(jq -r '.process_versions["2"].phase_exits // {} | to_entries[] | .key as $p | .value[] | "\(.):\($p)"' "$MANIFEST" | sort)"
+    if [ -z "$MAN_V2" ] || [ -z "$HOOK_V2" ]; then
+        fail "B3: the process version 2 table could not be read from the manifest or from $HOOK"
+    elif [ "$HOOK_V2" = "$MAN_V2" ]; then
+        pass "B3: hook PHASE_GATES_V2 matches the manifest (id:phase for all $(printf '%s\n' "$MAN_V2" | wc -l | tr -d ' ') gates)"
+    else
+        fail "B3: hook PHASE_GATES_V2 diverges from the manifest:"
+        diff <(printf '%s\n' "$MAN_V2") <(printf '%s\n' "$HOOK_V2") | sed 's/^/      /' >&2 || true
+    fi
+    HOOK_REVIEW="$(sed -n 's/^DESIGN_REVIEW_GATES="\(.*\)"$/\1/p' "$HOOK" | tr -s ' ' '\n' | grep -v '^$' | sort | tr '\n' ' ')|$(sed -n "s/^DESIGN_REVIEW_SECTIONS='\(.*\)'\$/\1/p" "$HOOK")"
+    MAN_REVIEW="$(jq -r '.process_versions["2"].design_review | "\(.gates // [] | sort | join(" ")) |\(.sections | tojson)"' "$MANIFEST")"
+    if [ "$HOOK_REVIEW" = "$MAN_REVIEW" ]; then
+        pass "B3: the gates and sections of the design review match the manifest"
+    else
+        fail "B3: design review in the hook [$HOOK_REVIEW] != manifest [$MAN_REVIEW]"
     fi
 
     # The fail-closed domain list must match too.

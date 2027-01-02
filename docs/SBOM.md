@@ -2,7 +2,7 @@
 
 ## Summary
 
-`conductor-kernel` v0.7.2 **bundles no third-party packages**. It is composed
+`conductor-kernel` v0.8.0 **bundles no third-party packages**. It is composed
 entirely of:
 
 - **Markdown** — 19 agent definitions (`agents/`), 14 skill definitions (`skills/`),
@@ -63,7 +63,6 @@ dependencies an operator provides, and only some workflows need them:
 | Qdrant | Stream-mode state | Only for stream mode |
 | `n8n` + `n8n-mcp` | Stream-mode subscriptions | Only if used |
 | `gitleaks` / `trufflehog` | `secrets-lifecycle` agent | Only if used |
-| `syft` | SBOM regeneration | Only for SBOM re-gen |
 
 ## Base images
 
@@ -72,15 +71,19 @@ Claude Code process; there is no separate runtime image to attest.
 
 ## Regeneration
 
-This SBOM was hand-authored (Syft was unavailable at authoring time); no CI job
-generates it. Regenerate it with Syft per the CISA minimum-elements guidance
-whenever the composition changes, for example if a bundled dependency is ever
-added:
+`scripts/build-sbom.py` builds the file from `.claude-plugin/plugin.json` and
+`CHANGELOG.md`. CI builds it again and fails when the committed file differs; a
+pull request that changes only `docs/` or `media/` skips this. After a version change, run:
 
 ```bash
-brew install syft   # or: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh
-syft dir:. -o cyclonedx-json > sbom.cdx.json
+python3 scripts/build-sbom.py
 ```
+
+The script stops with an error when there is a tracked file with one of the names listed
+in it (`PACKAGE_FILES`: common package manifests, lock files, vendor folders and image
+recipes). The SBOM then needs a scanner
+such as Syft, and this page and the script have to change. A file with another
+name, and third-party code copied into a source file, are not recognised.
 
 ---
 

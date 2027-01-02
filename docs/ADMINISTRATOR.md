@@ -251,9 +251,11 @@ a public repository. Leaving it out does not block using the kernel.
     types; the destination comes only from the operator-owned file named by
     `CONDUCTOR_AUDIT_SUBSTRATE_CONFIG` (below).
 - **How the kernel writes**: the stream scripts insert rows with plain `sqlite3`
-  `INSERT`s. There is no token, signature or HMAC, and the kernel does not set the
-  database's file mode; any local process that can write the file can add rows.
-  File mode and integrity are governance-plugin's and the operator's concern.
+  `INSERT`s. There is no token, signature or HMAC; any local process that can write
+  the file can add rows. Before each write the database and its side files (`-wal`,
+  `-shm`, `-journal`) are closed to group and others. If that fails, the event goes
+  to the JSONL fallback. A reader that runs as another user loses access: run it as
+  the owner. Integrity is governance-plugin's and the operator's concern.
 - `kernel.audit_emit`, HMAC-token gated writes, per-row Ed25519 signatures and the
   `kernel.audit_verify` integrity checker are specified but **not implemented**
   (see [`../SECURITY.md §17.6`](../SECURITY.md)).
@@ -313,7 +315,7 @@ A missing or failing optional hook (`CONDUCTOR_DOC_SYNC_HOOK`, `CONDUCTOR_NOTIFY
 
 | Path | Egress | Control |
 |---|---|---|
-| Stream-mode audit (`audit.db` / JSONL fallback) | **None** — local files. | Operator verifies file modes post-deploy; the kernel sets none. |
+| Stream-mode audit (`audit.db` / JSONL fallback) | **None** — local files. | The kernel takes all access of group and others off them when it writes. Exception: the target of a symbolic link keeps its mode. A database behind a link is written only when it is closed already, otherwise the event goes to the fallback; a fallback file that is a link still takes the event. The operator verifies the modes post-deploy. |
 | Workflow-mode `audit_sink` | **Yes, when enabled** with a network transport (`syslog-udp` default, `syslog-tcp`, `syslog-tls`, `http`/`https`). | Off by default. Prefer `syslog-tls` or `https` with `auth.hmac_secret_env`; UDP/TCP syslog is cleartext. |
 | `gemini-validator`, `research`, `pentest-coordinator` (via `agy`) | **Yes** — content goes to Google's Gemini service. | No classification check exists. Do not dispatch these agents on content you may not send to Google. `gemini-validator` sends nothing to Google where `agy` is not installed or with `CONDUCTOR_VALIDATOR=claude`. |
 | Memory (`mcp__claude-memory__*` / `mcp__bulletproof-memory__*` tools) | Depends on the external memory server's configuration. | Operator-controlled. |
@@ -333,7 +335,8 @@ hardening checklist in [`../SECURITY.md §17.5`](../SECURITY.md). The load-beari
 items:
 
 1. **Audit file permissions** — verify the resolved `audit.db` (and the JSONL
-   fallback file) is `0600`; `bash scripts/verify-audit-emission.sh` checks the DB.
+   fallback file) is `0600`; `bash scripts/verify-audit-emission.sh` checks the DB
+   and its side files. The kernel closes them only when a stream script writes.
 2. **n8n credentials** live in the `n8n-mcp` MCP server config, never in kernel
    config. Scope the n8n API token to `create_workflow`, `trigger_webhook`,
    `list_executions`, `get_workflow_details` (RC-9). The kernel never stores, logs,

@@ -1,6 +1,6 @@
 # conductor-kernel — Public API Contract
 
-**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.7.2.
+**Status**: Architect deliverable, written for v0.1.0 (Phase 1); kept as the design contract. Current release: 0.8.0.
 **OSS Posture**: This document is the canonical public-facing contract for the open-source release of `conductor-kernel`. Read the implementation status below before relying on any part of it.
 
 > **Implementation status — read this first.** Large parts of this contract are
@@ -966,7 +966,8 @@ UNDERLYING (specified):
   Per-row Ed25519 signatures were reserved for v0.2.0; not implemented.
   (AS SHIPPED: no audit_emit code exists. The stream-mode scripts write their own
   rows with plain sqlite3 INSERTs into the DB scripts/lib/paths.sh resolves, with
-  no token or signature, and fall back to a JSONL file.)
+  no token or signature, after closing the DB and its side files to group and
+  others, and fall back to a JSONL file.)
 
 GUARANTEES:
   Single authoritative trail per REQ-XCT-001
@@ -1303,7 +1304,7 @@ This is the load-bearing failure mode: kernel installation is mandatory for doma
 
 ### 8.3 Version Negotiation
 
-Kernel's `plugin.json` declares its current version (`0.7.2` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
+Kernel's `plugin.json` declares its current version (`0.8.0` at this release). Domain plugins declare a minimum kernel version in their own `plugin.json`:
 
 ```json
 {
@@ -1414,7 +1415,7 @@ Verbatim contents of `conductor-kernel/plugin.json` at this release (the `stabil
 {
   "name": "conductor-kernel",
   "description": "Domain-agnostic orchestration kernel for multi-agent workflows. Exports 19 agents, 14 skills, workflow-mode and stream-mode primitives, audit-emission, memory recall/store, and recovery classification. No slash command — domain plugins (e.g. conductor-dev) export commands that consume this kernel.",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "author": { "name": "bulletproofsoftware-ai" },
   "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel",
   "license": "Apache-2.0",
@@ -1794,8 +1795,8 @@ The disclosure channel is GitHub private vulnerability reporting on this reposit
 ```
 | Version    | Support Status              | Until           |
 |------------|------------------------------|-----------------|
-| 0.7.x      | Active (current: 0.7.2)      | 0.8.0 release   |
-| < 0.7.0    | Not supported                | n/a             |
+| 0.8.x      | Active (current: 0.8.0)      | 0.9.0 release   |
+| < 0.8.0    | Not supported                | n/a             |
 ```
 
 Updated on every release. The 0.5.x line ended with conductor-dev 1.11.0, which accepts 0.6.0.
@@ -1831,4 +1832,4 @@ Items deferred for transparency, each citing the originating CISO finding (F-XX)
 
 ---
 
-*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.7.2). This document is the OSS contract per REQ-XCT-011.*
+*End of conductor-kernel API contract (written for v0.1.0; implementation status annotated at 0.8.0). This document is the OSS contract per REQ-XCT-011.*

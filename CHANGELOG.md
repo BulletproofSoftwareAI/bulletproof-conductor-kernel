@@ -4,7 +4,30 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+## 0.8.0 — 2027-01-02
+
+Update while no run is working, conductor-dev first: an installed conductor-dev 1.13.1 holds this kernel at 0.7.x. Until both are new, conductor-dev is disabled and its hooks check nothing. Way back: finish the runs of process version 2, then install conductor-dev 1.13.1 and conductor-kernel 0.7.2 together.
+
+### Added
+
+- **Process version 2 for the design phases.** A run whose state has `"process_version": 2` from its creation on uses it. Without the field a run keeps its steps and gates, so runs in progress finish as they began; what is listed under Changed and Fixed applies to every run. A run keeps its version: a write that changes, adds or removes it is refused. Domains other than `dev` stay on version 1 ([`docs/DESIGN-GATE.md`](docs/DESIGN-GATE.md)). In version 2:
+  - **One design review (requirements, security, architecture, alignment) replaces two critic checkpoints and the request-versus-plan check; the separate check of the security plan stays.** `post_extraction`, `post_architect` and `spec_alignment` count only when the last design review recorded with `review-budget.py round --gate design_review` passed and covers all four sections. It has at most two rounds.
+  - **Phase 1 ends with a check by a script.** `record-run.py phase1-check` compares the requirements with their source and needs the security officer's finished session. Phase 1 also needs `post_ciso`. When the source, the tracker or the security plan changes before the phase ends, the check must run again.
+  - **`record-run.py design --lint` reads the design on paper**, for example requirements without a rule, dead links and text still to be written. `design --red` does this first.
+  - **On STANDARD one builder can plan and build in one session.** It records its plan with `record-run.py record-plan` before the first edit. MAJOR, CRITICAL and unknown tiers need an accepted plan as before, and so does a run that was MAJOR or CRITICAL at any time.
+- **`SECURITY.md` has a data-flow diagram.** A test compares the stream scripts, audit transports, and Gemini and web agents in it with the code; the rest is kept by hand.
+- **CI builds the SBOM and compares it with `sbom.cdx.json`.** `scripts/build-sbom.py` writes the file. A new version needs a new run of it, and a file with one of the listed names of package files stops it.
+
+### Changed
+
+- **The gate contract is version 2.0.0.** `schemas/gate-contract.json` holds the gate table of process version 2 beside the one of version 1, which is unchanged.
 - **The texts no longer suggest that a person's approval is checked where it is not.** They say what happens: a question to the person, or a stated name and reason. A comment in `skill-promote.sh` says that its terminal check does not prove who typed the answer. A finding dropped by an answer is now listed as "dropped, by a recorded answer".
+- **The instructions of the security and critic agents are rewritten, for both process versions.** The security agent names only the two points where a run starts it: before the architecture, and after the code. Its list of checks per project phase is now advice, not a list of gates.
+- **The audit database is closed to other users when a stream script writes to it.** Group and others lose all access to the database, its side files (`-wal`, `-shm`, `-journal`) and the JSONL fallback file, also when they exist already. If the database cannot be closed, the event goes to the fallback file. That is also so for an open database behind a symbolic link: the mode of a link's target is never changed. **Existing installs:** a reader that runs as another user, or through a group, loses access at the next write; run it as the owner of the database. `verify-audit-emission.sh` now checks the side files too.
+
+### Fixed
+
+- **The gate check takes the last recorded review by its position, not by its time**: a failed review with an earlier clock time no longer leaves the gate open. This also holds for version 1. In version 2 a passed design review that is not named as the source of its gates is refused.
 
 ## 0.7.2 — 2027-01-01
 

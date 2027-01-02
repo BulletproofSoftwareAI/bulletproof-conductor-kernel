@@ -1695,7 +1695,8 @@ def test_design_without_checks():
         data = landed(p, done)[2]
         check("no checks: and noted, as no recorded run backs it", "declares no checks" in json.dumps(data), data)
         kept = get(p, ".conductor/runs/gate-status.json")
-        check("no checks: only the tier is stored", kept == {"_tier:conductor-state.json": "STANDARD"}, kept)
+        check("no checks: only the tier is stored", {k: v for k, v in kept.items() if not k.startswith("_process_version:")}
+              == {"_tier:conductor-state.json": "STANDARD"}, kept)
         put(p, "README.md", "more words\n")
         dec, why, data, _ = write_hook(p, later)
         check("no checks: a gate that is set is judged again at every write", dec == "deny" and "design --green" in why, data)

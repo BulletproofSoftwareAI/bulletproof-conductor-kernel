@@ -50,6 +50,23 @@
       "type": "string",
       "description": "Absolute path to the working directory where state file lives."
     },
+    "process_version": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "The process this run follows (schemas/gate-contract.json, process_versions). Written once, when the run is created; absent is 1. A run keeps the version it began with."
+    },
+    "phase1_ready": {
+      "type": "boolean",
+      "description": "Process version 2, for the reader only: what record-run.py phase1-check last said. The gate reads .conductor/runs/design-phase1.json, never this field."
+    },
+    "operations": {
+      "type": "object",
+      "description": "Process version 2: what running the product needs, decided in Phase 1, such as where it runs, who is told about a failure and how it is rolled back."
+    },
+    "logging": {
+      "type": "object",
+      "description": "Process version 2: what the product logs, where to and for how long, decided in Phase 1."
+    },
     "tier": {
       "type": "string",
       "enum": ["TRIVIAL", "MINOR", "STANDARD", "MAJOR", "CRITICAL"],
@@ -356,11 +373,11 @@
     },
     "spec_alignment": {
       "type": ["object", "null"],
-      "description": "Spec alignment check result. Null until run. ALIGNED opens Phase 3 only when the critic's last recorded review (review_budget, gate spec_alignment) has that verdict."
+      "description": "Spec alignment check result. Null until run. ALIGNED opens Phase 3 only when the critic's last recorded review (review_budget, gate spec_alignment) has that verdict. Process version 2: ALIGNED counts only with the recorded design review that passed it; the review says MISALIGNED where version 1 says DRIFT."
     },
     "builder_readback": {
       "type": ["object", "null"],
-      "description": "Builder readback verification result. Null until builder reads back."
+      "description": "Builder readback verification result. Null until builder reads back. Process version 2, tier STANDARD: verdict PLAN_RECORDED when the builder recorded its plan and built in the same session."
     },
     "review_budget": {
       "type": "object",
