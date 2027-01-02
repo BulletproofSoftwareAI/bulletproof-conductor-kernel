@@ -6,6 +6,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## 0.8.0 — 2027-01-01
 
+Update while no run is working, conductor-dev first: an installed conductor-dev 1.13.1 holds this kernel at 0.7.x. Until both are new, conductor-dev is disabled and its hooks check nothing. Way back: finish the runs of process version 2, then install conductor-dev 1.13.1 and conductor-kernel 0.7.2 together.
+
 ### Added
 
 - **Process version 2 for the design phases.** A run whose state has `"process_version": 2` from its creation on uses it. Without the field nothing changes, so runs in progress finish as they began. A run keeps its version: a write that changes, adds or removes it is refused. Domains other than `dev` stay on version 1 ([`docs/DESIGN-GATE.md`](docs/DESIGN-GATE.md)). In version 2:
