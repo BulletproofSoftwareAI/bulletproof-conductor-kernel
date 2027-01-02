@@ -1438,7 +1438,7 @@ def judge_design(project: Path, state: dict[str, Any], now) -> tuple[list[str], 
     else:
         _drop_summary(project)
     return reasons, [f"{len(rules)} design rules passed", *planned, *review,
-                     *(f"dropped by the operator: {d['finding']} \"{d['words']}\" {d['at']}" for d in dropped)]
+                     *(f"dropped, by a recorded answer: {d['finding']} \"{d['words']}\" {d['at']}" for d in dropped)]
 
 
 def _drop_summary(project: Path) -> None:

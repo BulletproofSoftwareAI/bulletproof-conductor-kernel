@@ -1869,7 +1869,7 @@ def test_findings():
         asked("Drop 3:security_impl:F-1")
         code, out, _ = judged()
         check("findings: the operator's answer drops a HIGH one; the gate shows finding, words and date",
-              code == 0 and 'dropped by the operator: 3:security_impl:F-1 "Drop 3:security_impl:F-1" 20' in out
+              code == 0 and 'dropped, by a recorded answer: 3:security_impl:F-1 "Drop 3:security_impl:F-1" 20' in out
               and json.loads(records.read_text())["answers"][both[1]]["at"] in out, out)
         one = get(p, ".conductor/runs/design-summary.json").get("dropped_by_operator") or []
         check("findings: the summary has the same entry", len(one) == 1 and one[0]["finding"] == both[1]

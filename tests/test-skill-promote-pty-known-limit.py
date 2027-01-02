@@ -171,7 +171,7 @@ rc, prompted = c.run_pty("APPROVE\n")
 rec("KNOWN LIMIT: the prompt is shown to a same-user pseudo-terminal (stdin counts as a terminal)",
     prompted and "stdin is not a terminal" not in c.output(), f"exit={rc} {c.tail()}")
 rec("KNOWN LIMIT: APPROVE written through a same-user pseudo-terminal is accepted, exit 0",
-    rc == 0 and "Operator APPROVED" in c.output(), f"exit={rc} {c.tail()}")
+    rc == 0 and "APPROVE was entered at a terminal" in c.output(), f"exit={rc} {c.tail()}")
 rec("KNOWN LIMIT: the draft is promoted to skills/fx-skill/ without a person at a keyboard",
     c.promoted.is_file() and not c.draft.exists()
     and c.promoted.read_text(encoding="utf-8") == SKILL,

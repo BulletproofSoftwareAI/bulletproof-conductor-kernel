@@ -41,7 +41,8 @@ Domain plugins consume the kernel via the qualified-name dispatch contract
        conductor-kernel   <-- kernel agents, gate hooks, stream-mode
             |                  scripts, opt-in workflow audit emitter
             v
-       governance-plugin  (OPTIONAL: audit trail, human-approval gates, NHI manifests)
+       governance-plugin  (OPTIONAL: audit trail, NHI manifests, an approval step
+                           for the actions it guards, not for conductor gates)
 ```
 
 The kernel is **beneath** domain plugins and **above** the governance-plugin audit

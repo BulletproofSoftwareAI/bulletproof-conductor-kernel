@@ -266,7 +266,9 @@ printf "Operator decision: "
 
 # APPROVE and REJECT are read from a terminal and from nowhere else. An agent
 # running this script through a shell tool has no terminal on stdin, so it cannot
-# answer the prompt; until this was fixed it could, by setting
+# answer the prompt that way. This is no proof of a person: a program that opens a
+# pseudo-terminal can answer (tests/test-skill-promote-pty-known-limit.py). Until
+# this was fixed a plain call could, too, by setting
 # SKILL_PROMOTE_NONINTERACTIVE_DECISION=APPROVE, and the audit trail then recorded
 # an operator approval that never happened.
 #
@@ -289,7 +291,7 @@ fi
 
 case "$DECISION" in
     APPROVE)
-        log "Operator APPROVED — promoting draft."
+        log "APPROVE was entered at a terminal — promoting draft."
         ;;
     REJECT)
         log "Operator REJECTED — archiving draft."

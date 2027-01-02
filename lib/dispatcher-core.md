@@ -300,7 +300,7 @@ PLAN-TO: docs/plans/<name>.md
 
 **Questions.** On `AMBIGUOUS`, or when the builder stops with a question, ask the operator. In an unattended run, answer it from the specifications and list answer and source as an assumption; if they do not answer it, the run stops.
 
-**Not reduced by version 2:** security and threat review before code; no builder approves its own work; an independent security review of the code on the strongest model; tests first; scans and SBOM; the release gate with a person's approval; the audit record.
+**Not reduced by version 2:** security and threat review before code; no builder approves its own work; an independent security review of the code on the strongest model; tests first; scans and SBOM; the release gate and its question to a person; the audit record.
 
 ---
 

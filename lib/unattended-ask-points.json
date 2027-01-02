@@ -132,7 +132,7 @@
     {
       "id": "retrospective-promotion-control",
       "file": "agents/retrospective.md",
-      "anchor": "keeping the operator firmly in control",
+      "anchor": "while leaving the decision to the operator",
       "asks": "The operator's APPROVE before a drafted skill is promoted.",
       "unattended": "hard_stop",
       "risk": "operator_only_command",

@@ -225,7 +225,7 @@ assert_validator_fail_only 8 "skill-promote-patch: '## 12 When To Use' (no dot) 
 # --- the approval gate cannot be answered from the environment ----------------------
 # An agent running these scripts through a shell tool has no terminal on stdin.
 # Before the fix it could set *_NONINTERACTIVE_DECISION=APPROVE and the draft was
-# promoted (or the patch applied) with "Operator APPROVED" in the log. Now only
+# promoted (or the patch applied) with "APPROVE was entered at a terminal" in the log. Now only
 # CANCEL is accepted from the variable; APPROVE and REJECT need a terminal.
 # assert_refused <n> <label> <promote|patch>: exit 1, the refusal is logged, nothing moved.
 assert_refused() {
