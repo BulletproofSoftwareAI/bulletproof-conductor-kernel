@@ -163,8 +163,12 @@ else:
 # No text says that a person's approval is checked --------------------------------------------
 CLAIM = re.compile(r"person['\u2019]s\s+approval|human-approval\s+gates|person\s+(?:who\s+)?approve[ds]|excepted\s+by\s+a\s+person|"
                    r"dropped\s+by\s+the\s+operator|Operator\s+APPROVED|no\s+mandatory\s+step\s+can\s+be\s+skipped")
-PLACES = ("README.md", "docs/OVERVIEW.md", "docs/INSTALL.md", "lib/dispatcher-core.md", "scripts/record-run.py",
-          "scripts/skill-promote.sh", "scripts/skill-promote-patch.sh")
+PLACES = ["README.md"] + sorted(
+    os.path.relpath(os.path.join(folder, name), ROOT)
+    for top in ("agents", "commands", "docs", "hooks", "lib", "scripts", "skills")
+    for folder, _, names in os.walk(os.path.join(ROOT, top))
+    for name in names if name.endswith((".md", ".py", ".sh", ".json", ".yaml")))
+check({"docs/DESIGN-GATE.md", "scripts/record-run.py", "agents/retrospective.md"} <= set(PLACES), "the texts to read are found")
 claims = {}
 for name in PLACES:
     with open(os.path.join(ROOT, name), encoding="utf-8") as fh:

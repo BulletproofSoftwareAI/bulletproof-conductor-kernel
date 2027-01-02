@@ -4,7 +4,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
-- **The texts no longer suggest that a person's approval is checked where it is not.** They say what happens: a question to the person, or a stated name and reason. The skill-promotion scripts say that their terminal check does not prove who typed the answer. A finding dropped by an answer is now listed as "dropped, by a recorded answer".
+- **The texts no longer suggest that a person's approval is checked where it is not.** They say what happens: a question to the person, or a stated name and reason. A comment in `skill-promote.sh` says that its terminal check does not prove who typed the answer. A finding dropped by an answer is now listed as "dropped, by a recorded answer".
 
 ## 0.7.2 — 2027-01-01
 
