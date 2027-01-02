@@ -5,7 +5,7 @@
   "serialNumber": "urn:uuid:b48de99b-f07a-53d2-a6a3-7556e06148f6",
   "version": 1,
   "metadata": {
-    "timestamp": "2027-01-01T00:00:00Z",
+    "timestamp": "2027-01-02T00:00:00Z",
     "component": {
       "type": "library",
       "bom-ref": "pkg:generic/conductor-kernel@0.8.0",
@@ -70,7 +70,7 @@
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:timestamp",
-      "value": "2027-01-01T00:00:00Z"
+      "value": "2027-01-02T00:00:00Z"
     },
     {
       "name": "conductor-kernel:sbom-generation-method",

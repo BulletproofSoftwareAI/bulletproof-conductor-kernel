@@ -4,7 +4,7 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
-## 0.8.0 — 2027-01-01
+## 0.8.0 — 2027-01-02
 
 Update while no run is working, conductor-dev first: an installed conductor-dev 1.13.1 holds this kernel at 0.7.x. Until both are new, conductor-dev is disabled and its hooks check nothing. Way back: finish the runs of process version 2, then install conductor-dev 1.13.1 and conductor-kernel 0.7.2 together.
 
