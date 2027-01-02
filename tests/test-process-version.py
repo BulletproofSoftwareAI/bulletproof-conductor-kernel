@@ -225,6 +225,11 @@ def test_design_review():
     passes("design review: a critic without the plugin's name is the critic", state(2, 3), 2, {ROUNDS: rounds(entry(reviewer="critic"))})
     passes("design review: a PASS after a FAIL", state(2, 3), 2, {ROUNDS: rounds(entry(verdict="FAIL"), entry(round=2, at="2026-12-22T03:00:00Z"), source=2)})
     passes("design review: a record that shares the start time only", state(2, 3), 2, {ROUNDS: rounds(entry(), run={"initiated_at": RUN["initiated_at"]})})
+    earlier = "2026-12-22T01:00:00Z"
+    passes("design review: a PASS after a FAIL, recorded with an earlier time", state(2, 3), 2,
+           {ROUNDS: rounds(entry(verdict="FAIL"), entry(round=2, at=earlier), source=2)})
+    unnamed = rounds(entry())
+    del unnamed["review_budget"]["gates"]["2:design_review"]["source_round"]
     none, last = "without a recorded design review", "against the last recorded design review"
     for name, value, want in (
             ("no record", None, none), ("a damaged record", "{", "could not be read"), ("no round", rounds(), none),
@@ -235,7 +240,9 @@ def test_design_review():
             ("FAIL", rounds(entry(verdict="FAIL")), last), ("no verdict", rounds(entry(verdict="gone")), last),
             ("MISALIGNED", rounds(entry(alignment="MISALIGNED")), last), ("no alignment", rounds(entry(alignment="gone")), last),
             ("a FAIL after a PASS", rounds(entry(), entry(round=2, at="2026-12-22T03:00:00Z", verdict="FAIL")), last),
+            ("a FAIL after a PASS, recorded with an earlier time,", rounds(entry(), entry(round=2, at=earlier, verdict="FAIL")), last),
             ("no list of sections", rounds(entry(sections="gone")), "lacks a section"),
+            ("a PASS that is not named at all", unnamed, "without being named"),
             ("no source_round", rounds(entry(), source={}), "without being named"),
             ("an older source_round", rounds(entry(), entry(round=2, at="2026-12-22T03:00:00Z")), "without being named"),
             *((f"no section {s}", rounds(entry(sections=[x for x in SECTIONS if x != s])), f"lacks a section ({s})") for s in SECTIONS)):
@@ -268,6 +275,43 @@ def test_design_review():
         blocks(f"design review: a PASS does not stand in for the value of {gate} {list(how.values())}", f"gate {gate} is", state(2, 3, **how), 2)
     passes("version 1: no design review is asked", state(1, 3), 2, {ROUNDS: None})
     blocks("version 1: a design review does not stand in for the spec alignment review", "ALIGNED without a recorded review", state(1, 3, review_budget=None), 2)
+    aligned = state(1, 3)
+    drift = json.loads(json.dumps(aligned))
+    history = drift["review_budget"]["gates"]["2:spec_alignment"]["history"]
+    history.append({**history[0], "round": 2, "at": "2026-12-22T00:30:00Z", "verdict": "DRIFT"})
+    blocks("version 1: a DRIFT after ALIGNED, recorded with an earlier time, is the last review", "ALIGNED against the last recorded review", drift, 2)
+    passes("version 1: the control, ALIGNED alone", aligned, 2)
+
+
+def test_design_review_for_real():
+    """What review-budget.py leaves after a passed design review opens the gates, also when the clock went back in between."""
+    report = ("# DESIGN-REVIEW\n\n" + "".join(f"#### Section {n}: {s}\nchecked\n\n" for n, s in enumerate(SECTIONS, 1))
+              + "ALIGNMENT: %s\n\n```json\n%s\n```\n")
+    finding = {"id": "DR-1", "section": "security", "severity": "HIGH", "category": "S-1", "title": "t", "source": "docs/x.md:1"}
+    revise = report % ("ALIGNED", json.dumps({"findings": [finding], "resolved": []}))
+    good, resolved = (report % ("ALIGNED", json.dumps({"findings": [], "resolved": ids})) for ids in ([], ["DR-1"]))
+    for name, reports in (("a first round that passes", [good]), ("a second round that passes", [revise, resolved])):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t).resolve() / "proj"
+            new = {**state(2, 2), "verification_status": {"post_ciso": "pass", "post_qa": "pass"}}
+            del new["review_budget"], new["spec_alignment"], new["hardening"], new["adversarialReview"]
+            for rel, value in {**TEXTS, DESIGN: {"format": "bulletproof.design.v1", "rules": PLAN}, "docs/architecture.md": "# A\n",
+                               "TODO/one.md": "# REQ-001\n", "conductor-state.json": new}.items():
+                put(p, rel, value)
+            for n, text in enumerate(reports, 1):
+                put(p, "report.md", text)
+                code, out, err = L.sh(sys.executable, KERNEL[0] / "scripts/review-budget.py", "round", "--state", p / "conductor-state.json", "--phase", "2", "--gate", "design_review",
+                                      "--reviewer", "conductor-kernel:critic", "--findings", p / "report.md", "--sections", ",".join(SECTIONS))
+                check(f"design review, with the real script: {name}: round {n} is recorded", code == (0 if n == len(reports) else 10), out + err)
+            record = json.loads((p / ROUNDS).read_text())
+            gate = record["review_budget"]["gates"]["2:design_review"]
+            check(f"design review, with the real script: {name} is named as the source of its gates", gate.get("source_round") == {g: len(reports) for g in REVIEWED}, gate)
+            done = {**json.loads((p / "conductor-state.json").read_text()), "current_phase": {"number": 3}}
+            passes(f"design review, with the real script: {name} ends the phase", done, 2, real=p)
+            if len(reports) == 2:
+                gate["history"][0]["at"] = "2999-01-01T00:00:00Z"
+                put(p, ROUNDS, record)
+                passes(f"design review, with the real script: {name} ends it too when the first one has a later time", done, 2, real=p)
 
 
 # ---------- the plan that its own builder recorded ----------
@@ -410,12 +454,15 @@ MUTANTS = [  # (what goes, the file, its text, what takes its place, the cases t
     ("review: this run", HOOK, "($same | all | not) or", "", test_design_review),
     ("review: of some run", HOOK, "$same == [] or", "", test_design_review),
     ("review: of phase 2", HOOK, '.gates?["2:design_review"]? | objects', '.gates?[]? | objects', test_design_review),
-    ("review: the last one", HOOK, "sort_by(.at? | tostring) | last) as $last\n        | if $same", "sort_by(.at? | tostring) | first) as $last\n        | if $same", test_design_review),
+    ("review: the last one", HOOK, "$of.source_round?}] | last) as $last", "$of.source_round?}] | first) as $last", test_design_review),
+    ("review: by position", HOOK, "$of.source_round?}] | last) as $last", "$of.source_round?}] | sort_by(.at? | tostring) | last) as $last", test_design_review),
+    ("version 1: by position", HOOK, "               | last) as $last\n            | if $said", "               | sort_by(.at? | tostring) | last) as $last\n            | if $said", test_design_review),
     ("review: the critic", HOOK, 'elif ($last.reviewer? | tostring | ascii_downcase | split(":") | last) != "critic" then "without a design', 'elif false then "without a design', test_design_review),
     ("review: PASS", HOOK, '$last.verdict? != "PASS" or', "", test_design_review),
     ("review: ALIGNED", HOOK, ' or $last.alignment? != "ALIGNED"', "", test_design_review),
     ("review: sections", HOOK, "or ($need - $last.sections) != []", "", test_design_review),
-    ("review: source_round", HOOK, "or ($last._of? | objects | .[$g]?) != $last.round", "", test_design_review),
+    ("review: source_round", HOOK, "or [$last._of? | objects | .[$g]?] != [$last.round]", "", test_design_review),
+    ("review: no source_round at all", HOOK, "[$last._of? | objects | .[$g]?] != [$last.round]", "($last._of? | objects | .[$g]?) != $last.round", test_design_review),
     ("plan: STANDARD", HOOK, '[ "$TIER" != "STANDARD" ] || [ "$pin"', '[ "$pin"', test_plan_recorded),
     ("plan: once MAJOR", HOOK, '|| [ "$pin" = "major" ] || PLAN', "|| PLAN", test_plan_recorded),
     ("plan: MAJOR a write ago", HOOK, 'case "$PREV_TIER" in MAJOR|CRITICAL) PLAN_COUNTS="" ;; esac', ":", test_plan_recorded),

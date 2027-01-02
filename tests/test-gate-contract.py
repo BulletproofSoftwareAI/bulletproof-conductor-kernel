@@ -729,12 +729,15 @@ def specials():
             ("architect", spec_review({"verdict": "ALIGNED", "reviewer": "conductor-dev:architect"}), "without a review by the critic"),
             ("no-reviewer", spec_review({"verdict": "ALIGNED", "reviewer": None}), "without a review by the critic"),
             ("last-DRIFT", spec_review({"verdict": "ALIGNED"}, {"verdict": "DRIFT"}), "against the last recorded review"),
+            ("last-DRIFT-with-an-earlier-time", spec_review({"verdict": "ALIGNED"}, {"verdict": "DRIFT", "at": "2026-08-11T00:00:00Z"}),
+             "against the last recorded review"),
             ("AMBIGUOUS-not-reviewed-again", spec_review({"verdict": "AMBIGUOUS"}), "against the last recorded review"),
             ("null-verdict", spec_review({"verdict": None}), "against the last recorded review"),
             ("older-kernel-no-verdict", spec_review({}), "against the last recorded review"),
             ("only-a-phase-1-round", {"gates": phase_1}, "without a recorded review"),
             ("DRIFT-then-a-phase-1-ALIGNED", {"gates": {**spec_review({"verdict": "DRIFT"})["gates"], **phase_1}}, "against the last recorded review"),
             ("DRIFT-then-ALIGNED", spec_review({"verdict": "DRIFT"}, {"verdict": "ALIGNED"}), None),
+            ("DRIFT-then-ALIGNED-with-an-earlier-time", spec_review({"verdict": "DRIFT"}, {"verdict": "ALIGNED", "at": "2026-08-11T00:00:00Z"}), None),
             ("AMBIGUOUS-then-ALIGNED", spec_review({"verdict": "AMBIGUOUS"}, {"verdict": "ALIGNED"}), None),
             ("bare-reviewer-name", spec_review({"verdict": "ALIGNED", "reviewer": "critic"}), None)):
         st = base_state(3, "MAJOR")
