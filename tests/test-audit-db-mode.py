@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The audit database, its side files and the JSONL fallback are readable by their owner only.
 
-Runs the real kernel_audit_emit (scripts/lib/paths.sh) against throwaway files. The umask is 022 and the
-files start open, as in an existing install. Exit 0 = all pass, 1 = any failure.
+Runs the real kernel_audit_emit (scripts/lib/paths.sh) against throwaway files. They are created
+open under umask 022 or 002, as in an existing install, and the test checks that they are. Exit 0 = all pass, 1 = any failure.
 """
 import os
 import pathlib
@@ -50,6 +50,11 @@ def make(path, wal=False):
     return con
 
 
+def starts(want, *paths):
+    found = {pathlib.Path(p).name: mode(p) for p in paths}
+    check(f"start: {', '.join(found)} {want}", set(found.values()) == {want}, found)
+
+
 def rows(path):
     con = sqlite3.connect(path)
     try:
@@ -66,23 +71,29 @@ with tempfile.TemporaryDirectory() as d:
     db, fb = tmp / "wal.db", tmp / "wal.jsonl"
     con = make(db, wal=True)
     sides = [pathlib.Path(f"{db}-wal"), pathlib.Path(f"{db}-shm")]
-    for p in [db, *sides]:
-        os.chmod(p, 0o644)
+    starts("0o644", db, *sides)
     r = emit(db, fb)
     check("the event is in the database", r.returncode == 0 and rows(db) == 1 and not fb.exists(), r.stderr)
     for p in [db, *sides]:
         check(f"existing {p.name} is 0600 after a write", mode(p) == "0o600", mode(p))
     check("verify-audit-emission accepts it", verify(db).returncode == 0, verify(db).stdout)
-    os.chmod(sides[0], 0o644)
+    con.close()
+    db = tmp / "side.db"
+    con = make(db, wal=True)
+    os.chmod(db, 0o600)  # closed after its side files came into being, so they are still open
+    starts("0o600", db)
+    starts("0o644", f"{db}-wal")
     v = verify(db)
     check("verify-audit-emission refuses an open side file", v.returncode == 1 and "-wal" in v.stdout, v.stdout)
     con.close()
 
     # A link to the DB: the target keeps its mode. Open, it is not written; closed, it is.
     real, link, fb = tmp / "real.db", tmp / "link.db", tmp / "link.jsonl"
+    os.umask(0o002)
+    real.touch()  # SQLite itself creates 0644 at most; an empty file is a new database to it
     con = make(real, wal=True)
-    os.chmod(real, 0o664)
-    os.chmod(f"{real}-wal", 0o664)
+    os.umask(0o022)
+    starts("0o664", real, f"{real}-wal", f"{real}-shm")
     link.symlink_to(real)
     r = emit(link, fb)
     check("an open database behind a link is not written and keeps its mode, the event is in the fallback",
@@ -100,7 +111,7 @@ with tempfile.TemporaryDirectory() as d:
     db, fb, other = tmp / "bad.db", tmp / "bad.jsonl", tmp / "other"
     make(db).close()
     other.write_text("x")
-    os.chmod(other, 0o644)
+    starts("0o644", other)
     pathlib.Path(f"{db}-shm").symlink_to(other)
     r = emit(db, fb)
     check("a side file that is a link: the database is not written, the event is in the fallback",
@@ -109,8 +120,11 @@ with tempfile.TemporaryDirectory() as d:
 
     # A read-only DB never becomes writable.
     db, fb = tmp / "ro.db", tmp / "ro.jsonl"
-    make(db).close()
-    os.chmod(db, 0o444)
+    make(tmp / "ro-source.db").close()
+    os.umask(0o222)
+    db.write_bytes((tmp / "ro-source.db").read_bytes())
+    os.umask(0o022)
+    starts("0o444", db)
     emit(db, fb)
     check("a read-only database loses only the access of others", mode(db) == "0o400", mode(db))
 
@@ -118,13 +132,17 @@ with tempfile.TemporaryDirectory() as d:
     fb = tmp / "new.jsonl"
     emit(tmp / "absent.db", fb)
     check("a new fallback file is 0600", mode(fb) == "0o600", mode(fb))
-    os.chmod(fb, 0o644)
+    first = fb.read_text()
+    fb = tmp / "existing.jsonl"
+    fb.write_text(first)
+    starts("0o644", fb)
     emit(tmp / "absent.db", fb)
     check("an existing fallback file is 0600 after a write", mode(fb) == "0o600", mode(fb))
-    check("both events are in it", len(fb.read_text().splitlines()) == 2)
+    check("both events are in it", len(first.splitlines()) == 1 and fb.read_text().startswith(first)
+          and len(fb.read_text().splitlines()) == 2)
     target, fb = tmp / "target.jsonl", tmp / "fb-link.jsonl"
     target.write_text("")
-    os.chmod(target, 0o644)
+    starts("0o644", target)
     fb.symlink_to(target)
     emit(tmp / "absent.db", fb)
     check("a fallback that is a link takes the event, its target keeps its mode",
@@ -132,7 +150,7 @@ with tempfile.TemporaryDirectory() as d:
     os.chdir(tmp)
     dash = pathlib.Path("-fb.jsonl")
     dash.write_text("")
-    os.chmod(dash, 0o644)
+    starts("0o644", dash)
     emit(tmp / "absent.db", dash)
     check("a fallback name that starts with a dash", mode(dash) == "0o600" and dash.read_text().count("\n") == 1, mode(dash))
     os.chdir(ROOT)
