@@ -6,6 +6,10 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 - **The texts no longer suggest that a person's approval is checked where it is not.** They say what happens: a question to the person, or a stated name and reason. A comment in `skill-promote.sh` says that its terminal check does not prove who typed the answer. A finding dropped by an answer is now listed as "dropped, by a recorded answer".
 
+- **The audit database is closed to other users when a stream script writes to it.** Group and others lose all access to the database, its side files (`-wal`, `-shm`, `-journal`) and the JSONL fallback file, also when they exist already. If the database cannot be closed, the event goes to the fallback file. **Existing installs:** a reader that runs as another user, or through a group, loses access at the next write; run it as the owner of the database. `verify-audit-emission.sh` now checks the side files too.
+- **`SECURITY.md` has a data-flow diagram.** A test compares the stream scripts, audit transports and Gemini agents in it with the code.
+- **CI builds the SBOM and compares it with `sbom.cdx.json`.** `scripts/build-sbom.py` writes the file. A new version needs a new run of it, and a file that declares packages stops it.
+
 ## 0.7.2 — 2027-01-01
 
 ### Changed

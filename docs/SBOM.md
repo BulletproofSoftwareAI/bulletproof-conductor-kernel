@@ -63,7 +63,6 @@ dependencies an operator provides, and only some workflows need them:
 | Qdrant | Stream-mode state | Only for stream mode |
 | `n8n` + `n8n-mcp` | Stream-mode subscriptions | Only if used |
 | `gitleaks` / `trufflehog` | `secrets-lifecycle` agent | Only if used |
-| `syft` | SBOM regeneration | Only for SBOM re-gen |
 
 ## Base images
 
@@ -72,15 +71,18 @@ Claude Code process; there is no separate runtime image to attest.
 
 ## Regeneration
 
-This SBOM was hand-authored (Syft was unavailable at authoring time); no CI job
-generates it. Regenerate it with Syft per the CISA minimum-elements guidance
-whenever the composition changes, for example if a bundled dependency is ever
-added:
+`scripts/build-sbom.py` builds the file from `.claude-plugin/plugin.json` and
+`CHANGELOG.md`. CI builds it again on every code change and fails when the committed
+file differs. After a version change, run:
 
 ```bash
-brew install syft   # or: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh
-syft dir:. -o cyclonedx-json > sbom.cdx.json
+python3 scripts/build-sbom.py
 ```
+
+The script stops with an error when a tracked file declares or contains packages (a
+manifest, a lock file, a vendor folder, an image recipe). The SBOM then needs a scanner
+such as Syft, and this page and the script have to change. Third-party code copied into
+a source file is not recognised.
 
 ---
 

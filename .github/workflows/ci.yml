@@ -110,6 +110,15 @@ jobs:
       - name: Manifest versions agree
         if: needs.changes.outputs.code != 'false'
         run: tests/test-version-sync.sh
+      - name: The SBOM is what the repository gives
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-build-sbom.py
+      - name: The data-flow diagram in SECURITY.md matches the code
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-data-flow-diagram.py
+      - name: The audit database, its side files and the fallback are readable by their owner only
+        if: needs.changes.outputs.code != 'false'
+        run: python3 tests/test-audit-db-mode.py
       - name: agy-print helper
         if: needs.changes.outputs.code != 'false'
         run: tests/test-agy-print.sh
