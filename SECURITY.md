@@ -72,10 +72,10 @@ Do **not** open a public GitHub issue or pull request for a vulnerability. Use t
 
 | Version    | Support status                | Until           |
 |------------|-------------------------------|-----------------|
-| 0.7.x      | Active (current: 0.7.2)       | 0.8.0 release   |
-| < 0.7.0    | Not supported                 | n/a             |
+| 0.8.x      | Active (current: 0.8.0)       | 0.9.0 release   |
+| < 0.8.0    | Not supported                 | n/a             |
 
-This table is updated on every release. The current 0.7.x line receives security fixes as patch releases. The 0.6.x line ends with conductor-dev 1.13.0, which accepts 0.7.0. The 0.5.x line ended with conductor-dev 1.11.0, which accepts 0.6.0. The 0.4.x line ended with conductor-dev 1.9.0, which accepts 0.5.0. Earlier versions are unsupported.
+This table is updated on every release. The current 0.8.x line receives security fixes as patch releases. The 0.7.x line ends with the conductor-dev release that accepts 0.8.0. The 0.6.x line ends with conductor-dev 1.13.0, which accepts 0.7.0. The 0.5.x line ended with conductor-dev 1.11.0, which accepts 0.6.0. The 0.4.x line ended with conductor-dev 1.9.0, which accepts 0.5.0. Earlier versions are unsupported.
 
 ---
 

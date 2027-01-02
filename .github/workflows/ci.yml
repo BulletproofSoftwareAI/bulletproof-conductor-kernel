@@ -119,6 +119,12 @@ jobs:
       - name: The audit database, its side files and the fallback are readable by their owner only
         if: needs.changes.outputs.code != 'false'
         run: python3 tests/test-audit-db-mode.py
+      - name: The drift detector for copies of the dispatcher prose (fixtures only)
+        if: needs.changes.outputs.code != 'false'
+        run: bash tests/test-dispatcher-diff.sh
+      - name: The check for text that a command file's rendering would replace (fixtures only)
+        if: needs.changes.outputs.code != 'false'
+        run: bash tests/test-canonical-render.sh
       - name: agy-print helper
         if: needs.changes.outputs.code != 'false'
         run: tests/test-agy-print.sh

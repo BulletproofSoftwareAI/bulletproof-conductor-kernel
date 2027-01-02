@@ -315,7 +315,7 @@ A missing or failing optional hook (`CONDUCTOR_DOC_SYNC_HOOK`, `CONDUCTOR_NOTIFY
 
 | Path | Egress | Control |
 |---|---|---|
-| Stream-mode audit (`audit.db` / JSONL fallback) | **None** — local files. | The kernel makes them owner-only when it writes; the operator verifies the modes post-deploy. |
+| Stream-mode audit (`audit.db` / JSONL fallback) | **None** — local files. | The kernel takes all access of group and others off them when it writes. Exception: the target of a symbolic link keeps its mode. A database behind a link is written only when it is closed already, otherwise the event goes to the fallback; a fallback file that is a link still takes the event. The operator verifies the modes post-deploy. |
 | Workflow-mode `audit_sink` | **Yes, when enabled** with a network transport (`syslog-udp` default, `syslog-tcp`, `syslog-tls`, `http`/`https`). | Off by default. Prefer `syslog-tls` or `https` with `auth.hmac_secret_env`; UDP/TCP syslog is cleartext. |
 | `gemini-validator`, `research`, `pentest-coordinator` (via `agy`) | **Yes** — content goes to Google's Gemini service. | No classification check exists. Do not dispatch these agents on content you may not send to Google. `gemini-validator` sends nothing to Google where `agy` is not installed or with `CONDUCTOR_VALIDATOR=claude`. |
 | Memory (`mcp__claude-memory__*` / `mcp__bulletproof-memory__*` tools) | Depends on the external memory server's configuration. | Operator-controlled. |

@@ -2,15 +2,15 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:e256cfbf-0d6c-5aa3-b55f-6f378f061359",
+  "serialNumber": "urn:uuid:b48de99b-f07a-53d2-a6a3-7556e06148f6",
   "version": 1,
   "metadata": {
     "timestamp": "2027-01-01T00:00:00Z",
     "component": {
       "type": "library",
-      "bom-ref": "pkg:generic/conductor-kernel@0.7.2",
+      "bom-ref": "pkg:generic/conductor-kernel@0.8.0",
       "name": "conductor-kernel",
-      "version": "0.7.2",
+      "version": "0.8.0",
       "description": "Domain-agnostic orchestration kernel for multi-agent workflows in Claude Code (a Claude Code plugin).",
       "licenses": [
         {
@@ -19,7 +19,7 @@
           }
         }
       ],
-      "purl": "pkg:generic/conductor-kernel@0.7.2",
+      "purl": "pkg:generic/conductor-kernel@0.8.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -33,13 +33,13 @@
     {
       "aggregate": "complete",
       "assemblies": [
-        "pkg:generic/conductor-kernel@0.7.2"
+        "pkg:generic/conductor-kernel@0.8.0"
       ]
     }
   ],
   "dependencies": [
     {
-      "ref": "pkg:generic/conductor-kernel@0.7.2",
+      "ref": "pkg:generic/conductor-kernel@0.8.0",
       "dependsOn": []
     }
   ],
@@ -54,11 +54,11 @@
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:component-version",
-      "value": "0.7.2"
+      "value": "0.8.0"
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:other-unique-identifier",
-      "value": "pkg:generic/conductor-kernel@0.7.2"
+      "value": "pkg:generic/conductor-kernel@0.8.0"
     },
     {
       "name": "cyclonedx:cisa:minimum-elements:dependency-relationship",

@@ -4,7 +4,7 @@ Per kernel-api.md §1, this directory holds kernel-level test prose and the exec
 
 ## Executable suites
 
-The `test-*.sh` and `test-*.py` files are automated suites; `.github/workflows/ci.yml` lists the ones CI runs (gate-contract behaviour, version sync, `agy-print`, audit-emitter substrate trust / parity / retry, hook and script injection, stream-mode audit fallback, audit-DB path resolution, and others). `test-dispatcher-diff.sh` and `test-canonical-render.sh` are maintainer suites that CI does not run.
+The `test-*.sh` and `test-*.py` files are automated suites; `.github/workflows/ci.yml` lists the ones CI runs (gate-contract behaviour, version sync, `agy-print`, audit-emitter substrate trust / parity / retry, hook and script injection, stream-mode audit fallback, audit-DB path resolution, and others). `test-dispatcher-diff.sh` and `test-canonical-render.sh` test two maintainer scripts with fixtures; CI runs these suites, but not the scripts on the real copies.
 
 ## Prose test specifications
 

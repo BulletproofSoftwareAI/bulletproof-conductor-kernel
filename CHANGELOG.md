@@ -4,6 +4,8 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 ## Unreleased
 
+## 0.8.0 — 2027-01-01
+
 ### Added
 
 - **Process version 2 for the design phases.** A run whose state has `"process_version": 2` from its creation on uses it. Without the field nothing changes, so runs in progress finish as they began. A run keeps its version: a write that changes, adds or removes it is refused. Domains other than `dev` stay on version 1 ([`docs/DESIGN-GATE.md`](docs/DESIGN-GATE.md)). In version 2:

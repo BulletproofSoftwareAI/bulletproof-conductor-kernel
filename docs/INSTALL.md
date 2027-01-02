@@ -72,7 +72,7 @@ pass.
 
 ```bash
 /plugin list | grep conductor-kernel
-# Expected: conductor-kernel  0.7.2  enabled
+# Expected: conductor-kernel  0.8.0  enabled
 ```
 
 ### 2. Every agent declares a tool list (RC-12)
