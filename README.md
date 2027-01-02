@@ -170,7 +170,7 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 
 **v0.8.0** — fewer, broader design reviews for new runs that ask for them, and a closed audit database:
 
-- With `"process_version": 2` in its state, a dev run has one design review in place of three checks; the separate check of the security plan stays. Without the field nothing changes.
+- With `"process_version": 2` in its state, a dev run has one design review in place of three checks; the separate check of the security plan stays. Without the field a run keeps its steps and gates.
 - The gate check takes the last recorded review by its position, not by its time.
 - A stream script closes the audit database to other users before it writes. A reader that runs as another user loses access. `CHANGELOG.md` has the details.
 
