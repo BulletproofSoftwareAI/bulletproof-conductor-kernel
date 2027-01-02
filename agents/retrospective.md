@@ -211,7 +211,7 @@ ki_phrases: []
 
 After completing the standard retrospective output (Steps 1-11), scan the trajectory window for promotable patterns that should become first-class skills under `~/.claude/skills/`. This section implements REQ-CDV-HERMES-009, 010, and 011.
 
-The promotion pipeline is the loop-closer that converts repeated successful agent work into reusable skills, while keeping the operator firmly in control: this agent NEVER writes directly to active skills, only to `~/.claude/skills/_proposed/` and `~/.claude/skills/_patches/`. Promotion to live skills requires explicit operator approval via `/conduct promote-skill` or `/conduct promote-skill-patch`.
+The promotion pipeline is the loop-closer that converts repeated successful agent work into reusable skills, while leaving the decision to the operator: this agent NEVER writes directly to active skills, only to `~/.claude/skills/_proposed/` and `~/.claude/skills/_patches/`. Promotion to live skills goes through `/conduct promote-skill` or `/conduct promote-skill-patch`, which ask for APPROVE at a terminal. Never answer that question yourself; the scripts cannot tell who typed it.
 
 ### Promotion Criteria (ALL must hold)
 
