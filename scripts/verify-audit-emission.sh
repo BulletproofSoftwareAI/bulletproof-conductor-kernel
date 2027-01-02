@@ -104,6 +104,23 @@ if [ "$mode" != "600" ]; then
   exit 1
 fi
 
+# The side files hold the same rows as the database.
+for side in "$AUDIT_DB-wal" "$AUDIT_DB-shm" "$AUDIT_DB-journal"; do
+  [ -e "$side" ] || continue
+  # As above: GNU stat prints something for -f and fails, so the exit code decides.
+  side_mode=""
+  if stat -f '%Mp%Lp' "$side" >/dev/null 2>&1; then
+    side_mode=$(stat -f '%Lp' "$side")
+  elif stat -c '%a' "$side" >/dev/null 2>&1; then
+    side_mode=$(stat -c '%a' "$side")
+  fi
+  if [ -n "$side_mode" ] && [ "$side_mode" != "600" ]; then
+    echo "FAIL (1): $side file mode is $side_mode; expected 600."
+    echo "  Fix: chmod 600 '$side'"
+    exit 1
+  fi
+done
+
 # Best-effort: count rows if sqlite3 is on PATH. This is non-load-bearing.
 if command -v sqlite3 >/dev/null 2>&1; then
   # Look for a likely-named table without assuming the exact governance schema.

@@ -966,7 +966,8 @@ UNDERLYING (specified):
   Per-row Ed25519 signatures were reserved for v0.2.0; not implemented.
   (AS SHIPPED: no audit_emit code exists. The stream-mode scripts write their own
   rows with plain sqlite3 INSERTs into the DB scripts/lib/paths.sh resolves, with
-  no token or signature, and fall back to a JSONL file.)
+  no token or signature, after closing the DB and its side files to group and
+  others, and fall back to a JSONL file.)
 
 GUARANTEES:
   Single authoritative trail per REQ-XCT-001
