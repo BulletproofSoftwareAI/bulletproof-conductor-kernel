@@ -273,7 +273,7 @@ PATCH_BASENAME=$(basename "$PATCH_PATH")
 
 case "$DECISION" in
     APPROVE)
-        log "Operator APPROVED — applying patch."
+        log "APPROVE was entered at a terminal — applying patch."
         if ! cp "$TMP_DIR/SKILL.md.patched" "$TARGET_SKILL_PATH"; then
             die "filesystem error overwriting $TARGET_SKILL_PATH" 4
         fi

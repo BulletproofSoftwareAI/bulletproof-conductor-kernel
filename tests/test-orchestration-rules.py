@@ -160,5 +160,23 @@ else:
         doc = dict(good, **{key: value})
         check(any(True for _ in v.iter_errors(doc)), f"schema: refuses {what}")
 
+# No text says that a person's approval is checked --------------------------------------------
+CLAIM = re.compile(r"person['\u2019]s\s+approval|human-approval\s+gates|person\s+(?:who\s+)?approve[ds]|excepted\s+by\s+a\s+person|"
+                   r"dropped\s+by\s+the\s+operator|Operator\s+APPROVED|no\s+mandatory\s+step\s+can\s+be\s+skipped")
+PLACES = ["README.md"] + sorted(
+    os.path.relpath(os.path.join(folder, name), ROOT)
+    for top in ("agents", "commands", "docs", "hooks", "lib", "scripts", "skills")
+    for folder, _, names in os.walk(os.path.join(ROOT, top))
+    for name in names if name.endswith((".md", ".py", ".sh", ".json", ".yaml")))
+check({"docs/DESIGN-GATE.md", "scripts/record-run.py", "agents/retrospective.md"} <= set(PLACES), "the texts to read are found")
+claims = {}
+for name in PLACES:
+    with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+        claims[name] = CLAIM.findall(fh.read())
+check(not any(claims.values()), "no text claims an approval that nothing checks", str({k: v for k, v in claims.items() if v}))
+check(all(CLAIM.search(t) for t in ("the release gate with a person's approval", "gates, human-approval\ngates", "the version a person approved",
+                                    "the person who approves the release", "dropped by the operator: F-1")),
+      "control: the old wording is found")
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

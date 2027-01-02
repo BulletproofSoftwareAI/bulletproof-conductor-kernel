@@ -99,7 +99,8 @@ The kernel sits beneath domain plugins and above the (optional) governance-plugi
        conductor-kernel  <---- kernel-provided agents, gate hooks,
             |                  stream-mode scripts, opt-in audit emitter
             v
-       governance-plugin (OPTIONAL — audit trail, approval gates, manifests)
+       governance-plugin (OPTIONAL — audit trail, manifests, an approval step for
+                               the actions it guards, not for conductor gates)
                                absent: stream-mode audit falls back to a local
                                JSONL file; workflow-mode audit is opt-in
 ```
@@ -200,7 +201,7 @@ conductor-dev later from the same marketplace reuses this kernel; it does not ad
 - Where `agy` is not installed, a separate Claude process checks the work with the existing subscription sign-in. It is of the same model family as the builder, and the report says so. `CONDUCTOR_VALIDATOR` chooses the reviewer.
 - If the state file of a run loses its stop, or a run that is not stopped loses review rounds or open items, `review-budget.py` refuses it, and `restore` puts them back. This needs an unchanged run id and start time and the mark in `.conductor/runs/`; `docs/UNATTENDED.md` says what is not covered.
 - Only the reviewer that raised a must-fix can close it.
-- A reference to a law that `record-run.py design --red` copies to a requirement is marked as proposed until a person confirms it.
+- A reference to a law that `record-run.py design --red` copies to a requirement stays on a list of proposed references until it is taken off that list. That is for a person to do; nothing checks who did it.
 
 A domain plugin that pins `^0.5.x` does not accept this version: it needs its own release. The 0.5.x line ended with conductor-dev 1.11.0, which accepts 0.6.0. See `CHANGELOG.md`.
 
