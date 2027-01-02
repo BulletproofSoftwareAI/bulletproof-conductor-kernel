@@ -78,15 +78,22 @@ with tempfile.TemporaryDirectory() as d:
     check("verify-audit-emission refuses an open side file", v.returncode == 1 and "-wal" in v.stdout, v.stdout)
     con.close()
 
-    # A link to the DB: the real files are closed.
+    # A link to the DB: the target keeps its mode. Open, it is not written; closed, it is.
     real, link, fb = tmp / "real.db", tmp / "link.db", tmp / "link.jsonl"
     con = make(real, wal=True)
     os.chmod(real, 0o664)
     os.chmod(f"{real}-wal", 0o664)
     link.symlink_to(real)
+    r = emit(link, fb)
+    check("an open database behind a link is not written and keeps its mode, the event is in the fallback",
+          rows(real) == 0 and mode(real) == "0o664" and fb.exists() and "through a link" in r.stderr, r.stderr)
+    os.chmod(real, 0o600)
     emit(link, fb)
-    check("through a link the real database is 0600", mode(real) == "0o600", mode(real))
-    check("through a link the real side file is 0600", mode(f"{real}-wal") == "0o600", mode(f"{real}-wal"))
+    check("an open side file behind a link counts as well", rows(real) == 0 and mode(f"{real}-wal") == "0o664")
+    for p in (f"{real}-wal", f"{real}-shm"):
+        os.chmod(p, 0o600)
+    emit(link, fb)
+    check("a closed database behind a link is written", rows(real) == 1 and len(fb.read_text().splitlines()) == 2)
     con.close()
 
     # The mode cannot be made safe: a side file that is a link. Not written, kept in the fallback.
@@ -115,6 +122,20 @@ with tempfile.TemporaryDirectory() as d:
     emit(tmp / "absent.db", fb)
     check("an existing fallback file is 0600 after a write", mode(fb) == "0o600", mode(fb))
     check("both events are in it", len(fb.read_text().splitlines()) == 2)
+    target, fb = tmp / "target.jsonl", tmp / "fb-link.jsonl"
+    target.write_text("")
+    os.chmod(target, 0o644)
+    fb.symlink_to(target)
+    emit(tmp / "absent.db", fb)
+    check("a fallback that is a link takes the event, its target keeps its mode",
+          mode(target) == "0o644" and len(target.read_text().splitlines()) == 1, mode(target))
+    os.chdir(tmp)
+    dash = pathlib.Path("-fb.jsonl")
+    dash.write_text("")
+    os.chmod(dash, 0o644)
+    emit(tmp / "absent.db", dash)
+    check("a fallback name that starts with a dash", mode(dash) == "0o600" and dash.read_text().count("\n") == 1, mode(dash))
+    os.chdir(ROOT)
 
 print(f"test-audit-db-mode: {'FAIL' if failed else 'ALL PASS'}")
 sys.exit(1 if failed else 0)

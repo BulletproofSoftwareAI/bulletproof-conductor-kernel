@@ -49,11 +49,14 @@ with tempfile.TemporaryDirectory() as d:
           bom["metadata"]["component"]["version"] == "99.0.0" and bom["metadata"]["timestamp"].startswith("2030-01-02")
           and run(copy, "--check").returncode == 0, bom["metadata"])
 
-    (copy / "tools").mkdir()
-    (copy / "tools/requirements.txt").write_text("example==1.0\n")
-    subprocess.run([*git, "add", "."], check=True)
-    r = run(copy, "--check")
-    check("a file that declares packages is refused", r.returncode == 1 and "tools/requirements.txt" in r.stderr, r)
+    for name in ("tools/requirements.txt", "requirements/dev.txt", "environment.yml", "pylock.toml", "app.Dockerfile",
+                 ".gitmodules", "app.csproj", "Package.swift", "pubspec.yaml", "vcpkg.json"):
+        (copy / name).parent.mkdir(exist_ok=True)
+        (copy / name).write_text("")
+        subprocess.run([*git, "add", "--", name], check=True)
+        r = run(copy, "--check")
+        check(f"{name} is refused", r.returncode == 1 and name in r.stderr, r)
+        subprocess.run([*git, "rm", "-q", "-f", "--", name], check=True)
 
 print(f"test-build-sbom: {'FAIL' if failed else 'ALL PASS'}")
 sys.exit(1 if failed else 0)

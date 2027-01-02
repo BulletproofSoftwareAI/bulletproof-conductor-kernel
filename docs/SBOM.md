@@ -72,17 +72,18 @@ Claude Code process; there is no separate runtime image to attest.
 ## Regeneration
 
 `scripts/build-sbom.py` builds the file from `.claude-plugin/plugin.json` and
-`CHANGELOG.md`. CI builds it again on every code change and fails when the committed
-file differs. After a version change, run:
+`CHANGELOG.md`. CI builds it again and fails when the committed file differs; a
+pull request that changes only `docs/` or `media/` skips this. After a version change, run:
 
 ```bash
 python3 scripts/build-sbom.py
 ```
 
-The script stops with an error when a tracked file declares or contains packages (a
-manifest, a lock file, a vendor folder, an image recipe). The SBOM then needs a scanner
-such as Syft, and this page and the script have to change. Third-party code copied into
-a source file is not recognised.
+The script stops with an error when there is a tracked file with one of the names listed
+in it (`PACKAGE_FILES`: common package manifests, lock files, vendor folders and image
+recipes). The SBOM then needs a scanner
+such as Syft, and this page and the script have to change. A file with another
+name, and third-party code copied into a source file, are not recognised.
 
 ---
 

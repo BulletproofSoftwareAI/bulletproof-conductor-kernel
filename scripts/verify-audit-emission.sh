@@ -107,7 +107,13 @@ fi
 # The side files hold the same rows as the database.
 for side in "$AUDIT_DB-wal" "$AUDIT_DB-shm" "$AUDIT_DB-journal"; do
   [ -e "$side" ] || continue
-  side_mode=$(stat -f '%Lp' "$side" 2>/dev/null || stat -c '%a' "$side" 2>/dev/null || true)
+  # As above: GNU stat prints something for -f and fails, so the exit code decides.
+  side_mode=""
+  if stat -f '%Mp%Lp' "$side" >/dev/null 2>&1; then
+    side_mode=$(stat -f '%Lp' "$side")
+  elif stat -c '%a' "$side" >/dev/null 2>&1; then
+    side_mode=$(stat -c '%a' "$side")
+  fi
   if [ -n "$side_mode" ] && [ "$side_mode" != "600" ]; then
     echo "FAIL (1): $side file mode is $side_mode; expected 600."
     echo "  Fix: chmod 600 '$side'"

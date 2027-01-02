@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The data-flow diagram in SECURITY.md names the same stream scripts, audit transports and Gemini agents as
-the code, with the same destinations. The other lines of the diagram are not checked. Exit 0 = pass."""
+"""The data-flow diagram in SECURITY.md names the same stream scripts, audit transports, Gemini agents and
+agents with web tools as the code, with the same destinations. The other lines of the diagram are not checked. Exit 0 = pass."""
 import pathlib
 import re
 import sys
@@ -50,7 +50,11 @@ same("agents that send content to Gemini", sorted(labels.get("agy_agents", [])),
      sorted(p.stem for p in (ROOT / "agents").glob("*.md")
             if re.search(r"scripts/(agy-print|gemini-validate)\.sh", p.read_text(encoding="utf-8"))))
 
-services = {"sink", "n8n", "qdrant", "gemini", "claude", "memory", "ollama"}
+same("agents with web tools", sorted(labels.get("web_agents", [])) if ("web_agents", "web") in edges else [],
+     sorted(p.stem for p in (ROOT / "agents").glob("*.md")
+            if re.search(r'^tools:.*"Web\w+"', p.read_text(encoding="utf-8"), re.M)))
+
+services = {"web", "sink", "n8n", "qdrant", "gemini", "claude", "memory", "ollama"}
 same("services outside the trust boundary",
      sorted(s for s in services if s in labels and not re.search(rf"^ +{s}[\[(]", inside, re.M)), sorted(services))
 

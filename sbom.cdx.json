@@ -74,7 +74,7 @@
     },
     {
       "name": "conductor-kernel:sbom-generation-method",
-      "value": "scripts/build-sbom.py; CI compares it on every change"
+      "value": "scripts/build-sbom.py; CI compares it, except for changes to docs/ and media/ only"
     },
     {
       "name": "conductor-kernel:operator-provided-tools",

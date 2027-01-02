@@ -3,10 +3,10 @@
 
 The kernel bundles no third-party package, so the SBOM has one component: the kernel. Name, version,
 licence and repository come from .claude-plugin/plugin.json, the date from that version's heading in
-CHANGELOG.md, so the same commit always gives the same file. A tracked file that declares or contains
-packages (a manifest, a lock file, a vendor folder, an image recipe) ends the run with an error: then
-"no packages" is no longer true and a scanner such as Syft has to write the list. Code that somebody
-copies into a source file is not recognised.
+CHANGELOG.md, so the same commit always gives the same file. A tracked file with one of the names in
+PACKAGE_FILES (package manifests, lock files, vendor folders, image recipes) ends the run with an error:
+then a scanner such as Syft has to write the list. Other names, and code that somebody copies into a
+source file, are not recognised.
 
 Usage: scripts/build-sbom.py            write sbom.cdx.json
        scripts/build-sbom.py --check    exit 1 when sbom.cdx.json is not what the repository gives
@@ -22,9 +22,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SBOM = ROOT / "sbom.cdx.json"
 PACKAGE_FILES = re.compile(
     r"(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|"
-    r"requirements[^/]*\.(txt|in)|pyproject\.toml|setup\.(py|cfg)|Pipfile(\.lock)?|poetry\.lock|uv\.lock|"
+    r"[^/]*requirements[^/]*\.(txt|in)|requirements/[^/]+\.(txt|in)|environment\.ya?ml|pylock(\.[^/]+)?\.toml|pyproject\.toml|setup\.(py|cfg)|Pipfile(\.lock)?|poetry\.lock|uv\.lock|"
     r"go\.(mod|sum)|Cargo\.(toml|lock)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?|"
-    r"(Dockerfile|Containerfile)[^/]*|[^/]+\.(whl|jar|tgz|gem|so|dylib|dll|exe))$"
+    r"\.gitmodules|[^/]+\.csproj|Package\.(swift|resolved)|pubspec\.(yaml|lock)|vcpkg\.json|"
+    r"(Dockerfile|Containerfile)[^/]*|[^/]+\.Dockerfile|[^/]+\.(whl|jar|tgz|gem|so|dylib|dll|exe))$"
     r"|(^|/)(node_modules|vendor|third_party|site-packages)/", re.I)
 
 
@@ -40,7 +41,7 @@ def build():
         fail("cannot list the tracked files (a git checkout is needed)")
     packages = [f for f in files if PACKAGE_FILES.search(f)]
     if packages:
-        fail("these files declare or contain packages, so the SBOM needs a scanner: " + ", ".join(packages[:10]))
+        fail("these files have a name that stands for packages, so the SBOM needs a scanner: " + ", ".join(packages[:10]))
 
     plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     name, version = plugin["name"], plugin["version"]
@@ -75,7 +76,7 @@ def build():
         "compositions": [{"aggregate": "complete", "assemblies": [purl]}],
         "dependencies": [{"ref": purl, "dependsOn": []}],
         "properties": [{"name": f"cyclonedx:cisa:minimum-elements:{k}", "value": v} for k, v in elements]
-        + [{"name": f"{name}:sbom-generation-method", "value": "scripts/build-sbom.py; CI compares it on every change"},
+        + [{"name": f"{name}:sbom-generation-method", "value": "scripts/build-sbom.py; CI compares it, except for changes to docs/ and media/ only"},
            {"name": f"{name}:operator-provided-tools", "value": "not bundled, listed in docs/SBOM.md"}],
     }
 

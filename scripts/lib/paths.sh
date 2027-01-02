@@ -98,7 +98,7 @@ kernel_audit_db_path() {
 }
 
 # Local append-only fallback used when the audit DB is unavailable. Keeping
-# events here means a missing governance-plugin never loses an event.
+# events here keeps them when governance-plugin is missing.
 kernel_audit_fallback_path() {
   if [ -n "${CONDUCTOR_AUDIT_FALLBACK:-}" ]; then
     printf '%s\n' "${CONDUCTOR_AUDIT_FALLBACK}"
@@ -108,7 +108,7 @@ kernel_audit_fallback_path() {
 }
 
 # Append one event to the JSONL fallback. Used by kernel_audit_emit when the
-# audit DB is absent or its INSERT fails, so no event is dropped. Returns
+# audit DB is absent or its INSERT fails, instead of dropping it. Returns
 # non-zero when the fallback file cannot be written.
 # Usage: kernel_audit_fallback_append <event_type> <payload_json> [event_id] [timestamp]
 #
@@ -135,9 +135,9 @@ print(json.dumps(rec, separators=(",", ":")))
 ' "$event_id" "$ts" "$event_type" "$payload_json")" || return 1
   local fallback
   fallback="$(kernel_audit_fallback_path)"
-  # Owner-only, like the DB. A file that cannot be closed (another owner) still takes the event:
-  # refusing here would lose it.
-  if [ -f "$fallback" ]; then chmod go-rwx "$fallback" 2>/dev/null || true; fi
+  # Owner-only, like the DB. A file that cannot be closed (another owner), or is a link (its target
+  # keeps its mode), still takes the event: this is the last place for it.
+  if [ -f "$fallback" ] && [ ! -L "$fallback" ]; then chmod -- go-rwx "$fallback" 2>/dev/null || true; fi
   ( umask 077; printf '%s\n' "$line" >> "$fallback" )
 }
 
@@ -182,7 +182,9 @@ print(json.dumps(out, separators=(",", ":")))
 # side files (-wal, -shm, -journal). The owner's bits stay as they are: a
 # read-only DB stays read-only. SQLite gives new side files the mode of the DB.
 # When that fails (another owner, a side file that is a link), the DB is not
-# written and the event goes to the fallback. ACLs are neither read nor changed.
+# written and the event goes to the fallback. A DB reached through a link is
+# written only when it is closed already: the mode of a link's target is never
+# changed. ACLs are neither read nor changed.
 # Running `sqlite3 ... 2>/dev/null || true` would lose the event of an existing
 # DB whose INSERT failed and still return success.
 #
@@ -215,9 +217,12 @@ def owner_only(path):
     if not stat.S_ISREG(st.st_mode):
         raise RuntimeError(f"{path} is not a regular file")
     if stat.S_IMODE(st.st_mode) & 0o077:
+        if linked:
+            raise RuntimeError(f"{path} is open to other users and reached through a link, so its mode is not changed")
         os.chmod(path, stat.S_IMODE(st.st_mode) & 0o700)
 try:
     # SQLite keeps the side files beside the real file, not beside a link to it.
+    linked = os.path.islink(db)
     db = os.path.realpath(db)
     # The DB first: a side file created from then on takes its closed mode.
     for suffix in ("", "-wal", "-shm", "-journal"):
