@@ -99,7 +99,8 @@ The kernel sits beneath domain plugins and above the (optional) governance-plugi
        conductor-kernel  <---- kernel-provided agents, gate hooks,
             |                  stream-mode scripts, opt-in audit emitter
             v
-       governance-plugin (OPTIONAL — audit trail, approval gates, manifests)
+       governance-plugin (OPTIONAL — audit trail, manifests, an approval step for
+                               the actions it guards, not for conductor gates)
                                absent: stream-mode audit falls back to a local
                                JSONL file; workflow-mode audit is opt-in
 ```

@@ -289,7 +289,7 @@ fi
 
 case "$DECISION" in
     APPROVE)
-        log "Operator APPROVED — promoting draft."
+        log "APPROVE was entered at a terminal — promoting draft."
         ;;
     REJECT)
         log "Operator REJECTED — archiving draft."

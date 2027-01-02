@@ -2,6 +2,10 @@
 
 All notable changes to `conductor-kernel` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) per `API.md §11`.
 
+## Unreleased
+
+- **The texts no longer suggest that a person's approval is checked where it is not.** They say what happens: a question to the person, or a stated name and reason. A finding dropped by an answer is now listed as "dropped, by a recorded answer".
+
 ## 0.7.2 — 2027-01-01
 
 ### Changed

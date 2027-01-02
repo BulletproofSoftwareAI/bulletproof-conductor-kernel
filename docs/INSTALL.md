@@ -12,7 +12,7 @@ nothing to compile. Installation is registering the plugin with Claude Code.
 |---|---|---|
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) `>= 1.0.0` | The runtime that loads the plugin, resolves qualified agent names, and runs hooks. | **Yes** |
 | `bash`, `python3` | Verification scripts, hooks, and stream-mode scripts are Bash; several embed Python (the audit emitter and schema checks are Python). | **Yes** (present on macOS/Linux by default) |
-| [`governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin) `>= 0.1.0` | Provides the audit database (`audit.db`) that the stream-mode scripts write to and `verify-audit-emission.sh` checks, and its own human-approval gates. | **Optional** — the rest of the kernel works unchanged without it. Stream-mode audit events fall back to a local JSONL file; workflow-mode audit emission is opt-in (`audit_sink`) and has no file fallback. Its repository is public; leaving it out does not block using this kernel. |
+| [`governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin) `>= 0.1.0` | Provides the audit database (`audit.db`) that the stream-mode scripts write to and `verify-audit-emission.sh` checks, and an approval step for the actions it guards (not for conductor gates). | **Optional** — the rest of the kernel works unchanged without it. Stream-mode audit events fall back to a local JSONL file; workflow-mode audit emission is opt-in (`audit_sink`) and has no file fallback. Its repository is public; leaving it out does not block using this kernel. |
 | An external memory MCP server exposing `memory_recall` / `memory_store` tools (not shipped with the kernel), and Qdrant (default REST port `6333`) | The memory server only for the agents that declare `mcp__claude-memory__*` / `mcp__bulletproof-memory__*` tools (either registration name works); Qdrant only for stream-mode state persistence. | Optional |
 | `agy` (Antigravity CLI) on `PATH` | Gemini as the second reviewer (`gemini-validator`) and in the `research` agents; they call it through `scripts/agy-print.sh`. Without it, `gemini-validator` uses a separate Claude process, which needs `claude` 2.1.248 or later on `PATH` and a Claude subscription sign-in. | Optional |
 | `jq`, `sqlite3`, `curl`, `uuidgen` | `jq` is needed by the phase-gate hook (without it gate enforcement is disabled, with a warning); the `sqlite3` CLI by the audit-emission verifier and by `stream-health.sh`'s metrics (stream-mode audit writes use Python's `sqlite3` module); `curl` by the stream-mode n8n/Qdrant calls. Operator-provided; not bundled. | Optional (`jq` strongly recommended) |
@@ -48,7 +48,8 @@ single-plugin marketplace: that is a second, separate copy. If you have it, remo
 `claude plugin uninstall conductor-kernel@conductor-kernel`.
 
 `governance-plugin` is an **optional** dependency — install it separately only if
-you want the full audit trail and human-approval gates (see Prerequisites above).
+you want the full audit trail and an approval step for the actions it guards, not for
+conductor gates (see Prerequisites above).
 Its repository lives at
 [`BulletproofSoftwareAI/bulletproof-governance-plugin`](https://github.com/BulletproofSoftwareAI/bulletproof-governance-plugin)
 (public). Without it, stream-mode audit events are appended to a local JSONL file
