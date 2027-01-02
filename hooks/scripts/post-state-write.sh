@@ -502,7 +502,7 @@ _gate_status() {
         # A round without a verdict (an older kernel) does not: the reviewer may have said AMBIGUOUS.
         spec_alignment)      expr='.spec_alignment?.verdict? as $said
             | ([.review_budget?.gates?[]? | objects | select(.gate? == "spec_alignment" and (.phase? | tostring) == "2") | .history? | arrays | .[] | objects]
-               | sort_by(.at? | tostring) | last) as $last
+               | last) as $last
             | if $said != "ALIGNED" then $said
               elif $last == null then "ALIGNED without a recorded review"
               elif ($last.reviewer? | tostring | ascii_downcase | split(":") | last) != "critic" then "ALIGNED without a review by the critic"
@@ -581,12 +581,12 @@ _design_round() {
         | (same($s[0]; $run; ["workflow_id", "initiated_at"])
            | if . == [] then same($s[0]; $run; ["session_started_at", "started_at", "created_at"])[:1] else . end) as $same
         | ([$r[0].review_budget?.gates?["2:design_review"]? | objects | . as $of | $of.history? | arrays | .[] | objects
-            | . + {_of: $of.source_round?}] | sort_by(.at? | tostring) | last) as $last
+            | . + {_of: $of.source_round?}] | last) as $last
         | if $same == [] or ($same | all | not) or $last == null then "without a recorded design review"
           elif ($last.reviewer? | tostring | ascii_downcase | split(":") | last) != "critic" then "without a design review by the critic"
           elif $last.verdict? != "PASS" or $last.alignment? != "ALIGNED" then "against the last recorded design review"
           elif ($last.sections? | type) != "array" or ($need - $last.sections) != [] then "with a design review that lacks a section (\($need - ($last.sections? | arrays // []) | join(", ")))"
-          elif ($last.round? | type) != "number" or ($last._of? | objects | .[$g]?) != $last.round then "without being named by the last recorded design review"
+          elif ($last.round? | type) != "number" or [$last._of? | objects | .[$g]?] != [$last.round] then "without being named by the last recorded design review"
           else empty end' 2>/dev/null
 }
 

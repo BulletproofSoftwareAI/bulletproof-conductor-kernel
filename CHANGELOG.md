@@ -16,6 +16,10 @@ All notable changes to `conductor-kernel` are recorded here. The format follows 
 
 - **The gate contract is version 2.0.0.** `schemas/gate-contract.json` holds the gate table of process version 2 beside the one of version 1, which is unchanged.
 
+### Fixed
+
+- **The gate check takes the last recorded review by its position, not by its time**: a failed review with an earlier clock time no longer leaves the gate open. This also holds for version 1. In version 2 a passed design review that is not named as the source of its gates is refused.
+
 ## 0.7.2 — 2027-01-01
 
 ### Changed
